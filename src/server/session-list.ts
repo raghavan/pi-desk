@@ -10,6 +10,8 @@
  * the server does not pay for it.
  */
 
+import { realpathSync } from "node:fs";
+
 export interface StoredSession {
   path: string;
   id: string;
@@ -19,8 +21,16 @@ export interface StoredSession {
   firstMessage: string;
 }
 
-export async function listStoredSessions(cwd: string): Promise<StoredSession[]> {
+export async function listStoredSessions(projectDir: string): Promise<StoredSession[]> {
   const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+  // Pi files a session under the folder it was started in, as the system reports it (symlinks
+  // resolved: on a Mac, /tmp is really /private/tmp). Ask for the same spelling or nothing matches.
+  let cwd = projectDir;
+  try {
+    cwd = realpathSync(projectDir);
+  } catch {
+    // The folder is gone: let Pi answer for the path as given.
+  }
   // The same override Pi itself honours, so tests (and you) can point both at another folder.
   const sessions = await SessionManager.list(cwd, process.env["PI_CODING_AGENT_SESSION_DIR"] || undefined);
   return sessions.map((s) => ({ path: s.path, id: s.id, modified: s.modified, messageCount: s.messageCount, firstMessage: s.firstMessage, ...(s.name !== undefined ? { name: s.name } : {}) }));

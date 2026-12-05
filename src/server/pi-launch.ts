@@ -17,6 +17,8 @@ export interface PiLaunchOptions {
   ephemeral: boolean;
   /** Resume this session file instead of starting a new session. */
   resumeSessionFile?: string;
+  /** With no file to resume: continue the project's most recent session (Pi's `--continue`) rather than start an empty one. */
+  continueLast?: boolean;
 }
 
 const PERMISSION_GATE = fileURLToPath(new URL("../pi-extension/permission-gate.ts", import.meta.url));
@@ -50,6 +52,7 @@ export function buildPiLaunch(options: PiLaunchOptions): PiLaunch {
   const args = [resolvePiCli(), "--mode", "rpc", ...safetyArgs()];
   if (options.ephemeral) args.push("--no-session");
   else if (options.resumeSessionFile && existsSync(options.resumeSessionFile)) args.push("--session", options.resumeSessionFile);
+  else if (options.continueLast) args.push("--continue");
   return {
     // Run Pi with the same Node binary that runs this server.
     command: process.execPath,

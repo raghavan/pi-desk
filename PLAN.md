@@ -1,6 +1,6 @@
 # PLAN — "Pi Desk": a local Claude-Code-style web UI on top of Pi
 
-Status: **Phases 1 to 3 built (sections 9 to 11). Section 12 (Mac app with a code reader) approved; R1 to R4 built — see sections 13 to 15.**
+Status: **Phases 1 to 3 built (sections 9 to 11). Section 12 (Mac app with a code reader) approved; R1 to R5 built — see sections 13 to 16. Nothing in the plan is left unbuilt.**
 
 ## 0. What I found (facts from the installed docs, not memory)
 
@@ -335,3 +335,21 @@ Also finishes the two items left over from R2 (open by name, follow Pi).
 - **Open by name** ranks by subsequence match with bonuses for the file name, word starts and adjacent characters. Two fits are tried per file and the better kept: everything inside the file name, and the latest fit over the whole path. A test caught the first version failing "ios reader": it committed to the file name too early.
 - **Follow Pi is off by default.** The plan said on. You described the reader as something used on demand to understand the code in front of you; a view that moves by itself while you read works against that. It follows only calls that start after you switch it on, and only while the reader is open.
 - **Not built:** Allow and Deny buttons inside the reader (the mock had them); they are on the card only.
+
+## 16. R5 as built — sessions and polish
+
+- **Listing sessions uses Pi's SDK; everything else stays RPC.** Pi's RPC can switch to a session and start a new one but cannot list them. `SessionManager.list` from the SDK does, read-only, as section 1 planned. The SDK is loaded on first use (about 0.6 s, once); a listing then takes about 5 ms. Sessions stay where Pi stores them.
+- **Switching is validated.** The browser names a session file; the host switches only if that file is one Pi lists for this project. Without the check, a page could have made Pi open any file as a session.
+- **Not under a running turn.** New session, switch, model and thinking level are refused while Pi is working, with a message that says so.
+- **Grants do not carry over.** The permission gate keeps "allow for the session" per Pi session id. `npm run smoke` checks against real Pi that a grant given in one session is not honoured in a new one.
+- **Model and thinking level are per session.** Checked in Pi's source: through RPC, `set_model` and `set_thinking_level` do not write your defaults (`persist` is off). Pi refuses a model of a provider you are not logged in to; the refusal is shown.
+- **Usage comes from Pi** (`get_session_stats`), asked for at start, after each model turn, and when a run ends. The header shows the context percentage and the session's total tokens; the tooltip has the breakdown and the cost at list prices.
+- **Markdown: parse with a library, render ourselves** (`Markdown.tsx`). `marked` turns the text into a token tree; our code turns known token types into React elements. No HTML string is built or injected, so text from the model cannot become markup; raw HTML in a reply is shown as characters. Only `http`, `https` and `mailto` links are links. A file name in backticks or in plain text becomes a link into the reader when the project has that file.
+- **Keys for permission answers** use the Command key (⌘↵, ⇧⌘↵, ⌘D), not bare letters, so typing your next prompt cannot answer a question by accident.
+- **A path bug found by the smoke test:** Pi files sessions under the folder's real path (`/private/tmp/...` on a Mac for `/tmp/...`). The listing now asks for the same spelling; before, a project opened through a symlinked path showed no sessions.
+
+### What the plan listed and is not built
+
+- Navigation for languages other than TypeScript and JavaScript (each needs its language server).
+- Allow and Deny buttons inside the reader; they are on the card only.
+- Links to web pages in replies open a browser tab in the browser form; in the Mac app they do nothing, because the window is not allowed to open anything.

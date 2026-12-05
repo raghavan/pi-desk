@@ -56,6 +56,14 @@ app.on("web-contents-created", (_event, contents) => {
   contents.on("will-attach-webview", (event) => event.preventDefault());
 });
 
+// Every browser session the app ever has, not only the window's: a request to
+// anywhere but our own server is cancelled before it is made. Nothing in this
+// app uses another session; this is so that nothing can start to, unnoticed.
+app.on("session-created", (created) => {
+  created.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !mayRequest(details.url, origin) }));
+  created.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+});
+
 function makeSession(): Session {
   // No "persist:" prefix: cookies and cache live in memory and end with the app.
   const ses = session.fromPartition(`pi-desk-${process.pid}`);
@@ -114,7 +122,7 @@ async function openProject(dir: string): Promise<boolean> {
 
   let started: RunningServer;
   try {
-    started = await startServer({ projectDir: dir, node: args.node, demo: args.demo, onOutput: log });
+    started = await startServer({ projectDir: dir, node: args.node, demo: args.demo, fresh: args.fresh, onOutput: log });
   } catch (err) {
     await win?.loadURL(page("No project open. Choose File → Open Folder… (⌘O)."));
     return report("Pi Desk could not start", err instanceof ServerStartError ? err.message : String(err));

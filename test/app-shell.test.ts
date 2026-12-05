@@ -57,6 +57,10 @@ describe("window lock-down rules", () => {
   it("stops the browser side from resolving any host name except the loopback", () => {
     const rules = new Map(CHROMIUM_SWITCHES.map(([name, value]) => [name, value]));
     expect(rules.get("host-resolver-rules")).toBe("MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost");
+    // And anything addressed by number goes to a proxy that is not there; only this machine is reached directly.
+    expect(rules.get("proxy-server")).toBe("127.0.0.1:9");
+    expect(rules.get("proxy-bypass-list")).toBe("127.0.0.1;localhost");
+    expect(rules.has("disable-crash-reporter")).toBe(true);
     for (const name of ["disable-background-networking", "disable-component-update", "disable-sync", "no-pings"]) expect(rules.has(name), name).toBe(true);
   });
 });
@@ -64,13 +68,13 @@ describe("window lock-down rules", () => {
 describe("parseAppArgs", () => {
   it("reads our flags and ignores Chromium's", () => {
     const argv = ["/Apps/Pi Desk.app/Contents/MacOS/Electron", "--no-sandbox-and-elevated", "--project", "/code/my app", "--node", "/usr/local/bin/node", "--demo"];
-    expect(parseAppArgs(argv)).toEqual({ project: "/code/my app", node: "/usr/local/bin/node", demo: true });
+    expect(parseAppArgs(argv)).toEqual({ project: "/code/my app", node: "/usr/local/bin/node", demo: true, fresh: false });
   });
 
   it("treats a flag with no value as absent, rather than swallowing the next flag", () => {
-    expect(parseAppArgs(["electron", "--project", "--demo"])).toEqual({ demo: true });
-    expect(parseAppArgs(["electron", "--project"])).toEqual({ demo: false });
-    expect(parseAppArgs(["electron"])).toEqual({ demo: false });
+    expect(parseAppArgs(["electron", "--project", "--demo"])).toEqual({ demo: true, fresh: false });
+    expect(parseAppArgs(["electron", "--project", "--new"])).toEqual({ demo: false, fresh: true });
+    expect(parseAppArgs(["electron"])).toEqual({ demo: false, fresh: false });
   });
 });
 
@@ -169,8 +173,9 @@ describe.runIf(process.platform === "darwin")("the app itself, started hidden", 
       "PASS the page has no Node or Electron access",
       "PASS the page cannot open another window",
       "PASS device permissions are refused",
-      "PASS requests from the window to any other address are cancelled",
+      "PASS requests from any browser session to any other address are cancelled",
       "PASS the browser side of the app cannot look up any host name",
+      "PASS anything not on this machine would be sent to a proxy that does not exist",
       "PASS our own server on 127.0.0.1 is still reachable",
       "PASS the reader opens a project file with colouring and an outline from the language server",
       "PASS what the reader shows is offered to go with the next prompt",

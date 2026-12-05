@@ -230,9 +230,10 @@ export class CodeIntel {
       if (m.error) pending.reject(new CodeIntelError(m.error.message ?? "The language server reported an error."));
       else pending.resolve(m.result);
     } else if (m.id !== undefined) {
-      // The server asking us something (settings, capability registration). We
-      // have no settings to give; an answer is still owed or it may wait for one.
-      const result = m.method === "workspace/configuration" ? (m.params?.items ?? []).map(() => null) : null;
+      // The server asking us something (settings, capability registration). An
+      // answer is owed or it may wait for one. The one setting we do give:
+      // never download type packages (see `no-network.ts` for the enforcement).
+      const result = m.method === "workspace/configuration" ? (m.params?.items ?? []).map((item) => settingsFor(item)) : null;
       this.write(connection, { jsonrpc: "2.0", id: m.id, result });
     }
     // Notifications (logs, diagnostics) are not needed by a reader.
@@ -258,6 +259,19 @@ export class CodeIntel {
     const stdin = connection.child.stdin;
     if (stdin && !stdin.destroyed && connection.child.exitCode === null) stdin.write(encodeLspMessage(message));
   }
+}
+
+/**
+ * The settings the language server asks its client for, by section. It asks
+ * for "js/ts", "typescript", "javascript" and "editor". Both spellings of the
+ * switch are given: the current one and the one older servers read.
+ */
+export function settingsFor(item: unknown): unknown {
+  const section = typeof item === "object" && item !== null ? (item as { section?: unknown }).section : undefined;
+  if (section === "js/ts" || section === "typescript" || section === "javascript") {
+    return { tsserver: { automaticTypeAcquisition: { enabled: false } }, disableAutomaticTypeAcquisition: true };
+  }
+  return null;
 }
 
 // ---- conversions between LSP (0-based) and the reader (1-based) -----------------

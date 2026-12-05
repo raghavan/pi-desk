@@ -58,11 +58,20 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
     const camera = await inPage<string>("navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'granted', (e) => e.name)");
     check("device permissions are refused", permission === "denied" && camera !== "granted", `geolocation ${permission}, camera ${camera}`);
 
-    // Two separate layers, tested from the app's side so the page's own content policy is not what stops them.
+    // Three separate layers, each tested from the app's side, so that the page's own content policy is not what stops them.
+    // (203.0.113.9 is an address reserved for examples: nothing is there, and nothing is sent to it.)
     const viaWindowSession = await ses.fetch("https://example.com/").then((r) => `reached (${r.status})`, (e: Error) => e.message);
-    check("requests from the window to any other address are cancelled", /ERR_BLOCKED_BY_CLIENT/.test(viaWindowSession), viaWindowSession);
-    const viaBrowser = await net.fetch("https://example.com/").then((r) => `reached (${r.status})`, (e: Error) => e.message);
-    check("the browser side of the app cannot look up any host name", /ERR_NAME_NOT_RESOLVED/.test(viaBrowser), viaBrowser);
+    const viaDefaultSession = await net.fetch("https://203.0.113.9/").then((r) => `reached (${r.status})`, (e: Error) => e.message);
+    check(
+      "requests from any browser session to any other address are cancelled",
+      /ERR_BLOCKED_BY_CLIENT/.test(viaWindowSession) && /ERR_BLOCKED_BY_CLIENT/.test(viaDefaultSession),
+      `window session: ${viaWindowSession}; default session: ${viaDefaultSession}`,
+    );
+    const lookup = await net.resolveHost("example.com").then((r) => `resolved to ${r.endpoints.length} address(es)`, (e: Error) => e.message);
+    check("the browser side of the app cannot look up any host name", /ERR_NAME_NOT_RESOLVED/.test(lookup), lookup);
+    const outside = await ses.resolveProxy("https://203.0.113.9/");
+    const inside = await ses.resolveProxy(`${origin}/`);
+    check("anything not on this machine would be sent to a proxy that does not exist", outside === "PROXY 127.0.0.1:9" && inside === "DIRECT", `outside: ${outside}; our server: ${inside}`);
     const loopback = await ses.fetch(`${origin}/`).then((r) => `reached (${r.status})`, (e: Error) => e.message);
     check("our own server on 127.0.0.1 is still reachable", /^reached/.test(loopback), loopback);
 

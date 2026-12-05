@@ -23,6 +23,8 @@ export interface ServerOptions {
    */
   node?: string | undefined;
   demo?: boolean;
+  /** Start with a new session instead of reopening the last one. */
+  fresh?: boolean;
   /** Receives everything the server prints (for the log file). */
   onOutput?: (text: string) => void;
   startupTimeoutMs?: number;
@@ -47,7 +49,7 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
   const viaElectron = options.node === undefined;
   const child: ChildProcess = spawn(
     options.node ?? process.execPath,
-    [SERVER_ENTRY, "--project", options.projectDir, "--port", "0", ...(options.demo ? ["--demo"] : [])],
+    [SERVER_ENTRY, "--project", options.projectDir, "--port", "0", ...(options.demo ? ["--demo"] : []), ...(options.fresh ? ["--new"] : [])],
     {
       cwd: options.projectDir,
       env: { ...process.env, ...(viaElectron ? { ELECTRON_RUN_AS_NODE: "1" } : {}) },

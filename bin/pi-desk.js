@@ -91,7 +91,7 @@ if (wantsHelp || useBrowser) {
   // environment, so commands Pi runs later find the same tools you have here.
   // `--node` tells the app which Node to run the server with: this one.
   const { ELECTRON_RUN_AS_NODE: _unused, ...env } = process.env;
-  const app = spawn(join(APP_PATH, "Contents", "MacOS", "Electron"), ["--project", project, "--node", process.execPath, ...(asked.has("--demo") ? ["--demo"] : [])], {
+  const app = spawn(join(APP_PATH, "Contents", "MacOS", "Electron"), ["--project", project, "--node", process.execPath, ...(asked.has("--demo") ? ["--demo"] : []), ...(asked.has("--new") ? ["--new"] : [])], {
     cwd: project,
     env,
     detached: true,

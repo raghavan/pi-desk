@@ -39,16 +39,29 @@ export function mayRequest(url: string, origin: string | null): boolean {
 /**
  * Chromium switches set before the app starts.
  *
- * `host-resolver-rules` is the hard stop: with every host name mapped to "not
- * found", the browser side of the app cannot reach any server by name, whatever
- * feature asks. The loopback address is excluded because that is where our
- * server is. The rest switch off background services that would otherwise try.
+ * Two hard stops, each enough alone:
+ *  - `host-resolver-rules`: every host name maps to "not found", so the
+ *    browser side of the app cannot reach any server by name, whatever
+ *    feature asks. The loopback address is excluded: our server is there.
+ *  - `proxy-server`: anything that is not loopback is sent to a proxy that
+ *    does not exist (port 9 on this machine, the "discard" port, where nothing
+ *    listens). That also covers a request made to a bare IP address, which
+ *    needs no name looked up.
+ * The rest switch off background services that would otherwise try, including
+ * crash reporting.
  *
  * None of this touches the agent: Pi runs in its own process and makes the
  * model calls from there.
  */
+/** Where non-loopback traffic is pointed: a port on this machine where nothing listens. */
+export const DEAD_PROXY = "127.0.0.1:9";
+
 export const CHROMIUM_SWITCHES: ReadonlyArray<readonly [name: string, value?: string]> = [
   ["host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"],
+  ["proxy-server", DEAD_PROXY],
+  ["proxy-bypass-list", "127.0.0.1;localhost"],
+  ["disable-crash-reporter"],
+  ["disable-breakpad"],
   ["disable-background-networking"],
   ["disable-component-update"],
   ["disable-domain-reliability"],
@@ -80,6 +93,8 @@ export interface AppArgs {
   node?: string;
   /** Replay the recording instead of running Pi. */
   demo: boolean;
+  /** Start with a new session instead of reopening the project's last one. */
+  fresh: boolean;
   /** Run the built-in self-check, write its report to this file, and quit. */
   selfCheck?: string;
 }
@@ -96,6 +111,7 @@ export function parseAppArgs(argv: readonly string[]): AppArgs {
   const selfCheck = valueOf("--self-check");
   return {
     demo: argv.includes("--demo"),
+    fresh: argv.includes("--new"),
     ...(project !== undefined ? { project } : {}),
     ...(node !== undefined ? { node } : {}),
     ...(selfCheck !== undefined ? { selfCheck } : {}),

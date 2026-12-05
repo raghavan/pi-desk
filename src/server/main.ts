@@ -25,6 +25,7 @@ const { values } = parseArgs({
     project: { type: "string" },
     ephemeral: { type: "boolean", default: false },
     demo: { type: "boolean", default: false },
+    new: { type: "boolean", default: false },
     open: { type: "boolean", default: false },
     help: { type: "boolean", short: "h", default: false },
   },
@@ -37,11 +38,12 @@ Usage: pi-desk                  open the Mac app for the folder you are in
        pi-desk --browser [options]   run the server here and use a browser tab instead
        npm start -- [options]        the same server, from the Pi Desk folder
 
-The app takes --project <dir> and --demo. The options below are for the browser form.
+The app takes --project <dir>, --new and --demo. The options below are for the browser form.
 
   --project <dir>   Folder the agent works in (default: current directory)
   --port <n>        Port on 127.0.0.1 (default: ${DEFAULT_PORT}, or a free one if that is taken)
   --open            Open the page in your browser (the pi-desk command does this; --no-open turns it off)
+  --new             Start with a new session instead of reopening the last one
   --ephemeral       Do not save the session to disk
   --demo            Replay a recording instead of running Pi (no model, no tools)
   --dev             Serve the UI with hot reload (same as "npm run dev")
@@ -64,7 +66,8 @@ const agent = new AgentHost({
   launch: (resumeSessionFile) =>
     values.demo
       ? buildDemoLaunch()
-      : buildPiLaunch({ ephemeral: values.ephemeral, ...(resumeSessionFile !== undefined ? { resumeSessionFile } : {}) }),
+      : // First start: reopen the project's last session unless asked not to. A restart of the agent resumes the session it had.
+        buildPiLaunch({ ephemeral: values.ephemeral, continueLast: !values.new, ...(resumeSessionFile !== undefined ? { resumeSessionFile } : {}) }),
 });
 
 // Registered before anything is started or announced: a stop request that

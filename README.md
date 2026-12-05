@@ -3,7 +3,59 @@
 A local, single-user Mac app for the [Pi coding agent](https://pi.dev), in the style of Claude Code.
 Everything except model inference runs on this machine; the app's server listens on `127.0.0.1` only.
 
-Status: **R4 (reader and agent working together)** on top of the reader, the Mac app shell and Phases 1 to 3. See [PLAN.md](PLAN.md).
+Status: **all planned phases built** — the agent (Phases 1 to 3), the Mac app (R1), the reader with navigation
+(R2, R3), the reader tied to the agent (R4), and sessions and polish (R5). See [PLAN.md](PLAN.md).
+
+## The header
+
+| Part | What it does |
+|---|---|
+| Session title | Click for this project's sessions, newest first: continue one, or start a new one |
+| `context 18% · 105k tokens` | How full the model's context window is, and tokens used this session. Hover for the breakdown. Turns amber at 80% |
+| Model name | Click to choose another model, or how much the current one thinks |
+| Status | `ready`, `working`, `needs your answer`, or what went wrong |
+
+A model or thinking level chosen here applies to the session. It does not change your Pi defaults.
+Sessions and the model cannot be changed while Pi is working. Sessions are stored where Pi keeps them.
+
+## Keys
+
+| Key | Does |
+|---|---|
+| Enter, ⇧Enter | Send; new line |
+| Esc | Stop the run |
+| ⌘↵, ⇧⌘↵, ⌘D | Answer a permission question: allow once, allow for the session, deny |
+| ⌘P | Open a file by name |
+| ⌘L | Ask Pi about what the reader shows |
+| ⌘\ | Hide and show the reader |
+
+Pi's replies are drawn as Markdown: headings, lists, code blocks, tables. A file name in a reply opens in the reader.
+
+## What leaves your machine
+
+**The app sends nothing about you, or about how you use it, to anyone.** There is no telemetry, no analytics, no
+crash reporting, no update check and no feedback channel, and the app has no server of its own to send them to.
+
+One thing uses the network, and only when you send a prompt: **Pi's request to the model provider you signed in
+to.** It carries your prompt, the conversation so far, and whatever files and command output the agent read on
+the way. Pi may also contact that provider to renew your sign-in. What the provider keeps is a matter between you
+and them; this app cannot see or change it.
+
+Commands you approve can use the network too (`npm install`, `curl`). You are shown each command before it runs.
+
+| Part of the app | What stops it reaching the network | How that is checked |
+|---|---|---|
+| The window (Electron) | Every request to anything but the app's own local server is cancelled, in every browser session. Host names cannot be looked up. Anything addressed by number is sent to a proxy that does not exist. Crash reporting is off and there is no updater. | The app's self-check tries each of these from the inside (`npm run app:check`) |
+| The local server | It has no code that connects to anything. It listens on `127.0.0.1` only. | A test lists every network call in the app's own source and fails if one is added (`npm test`) |
+| The TypeScript language server | It runs inside macOS's sandbox with all network access denied by the kernel, and is told not to download type packages. | A test starts a program in that sandbox and watches a connection be refused |
+| Pi | It is started with its own start-up requests off (`PI_OFFLINE`: no version check, no model list refresh), with no extensions and no MCP servers. Pi's terminal command for uploading a session is not available through this app. | Watched: idle, it opens no connection. During one prompt it opened one, to an address of `chatgpt.com` |
+| Logs | One file on this machine, `~/Library/Logs/Pi Desk/server.log`. It is never sent anywhere. | — |
+
+`npm run check:network` starts the app, lets it open a file, start the language server and switch projects, and
+lists the sockets of every process it started, ten times a second. It passes only if every one was to this machine.
+
+Outside the app's control: macOS may contact Apple when any app is first opened; installing (`npm install`)
+downloads the dependencies; `npm run smoke` deliberately makes model calls.
 
 ## The reader
 
@@ -71,6 +123,8 @@ The Pi Desk app opens on that folder and the terminal is free again. `Enter` sen
 
 - The project is the folder you are in (or `--project <dir>`). It will not start in your home folder or a folder
   that contains it: the agent can read everything in its project without asking.
+- It reopens the project's last session. `pi-desk --new` starts with a new one instead; the session menu in
+  the header switches at any time.
 - **File → Open Folder… (⌘O)** and **File → Open Recent** switch the window to another project.
 - Each `pi-desk` starts its own app instance, so several projects can be open side by side.
 - `pi-desk --browser` runs the server in the terminal and uses a browser tab instead of the app.
@@ -125,7 +179,8 @@ What counts as a finding:
 | Command | What it does |
 |---|---|
 | `npm run check:pii` | Check every file git would track |
-| `npm run ci` | The whole local CI: the PII check, the type check, the tests |
+| `npm run ci` | The whole local CI: the PII check, the type check, the tests, the network check |
+| `npm run check:network` | Start the app and watch its sockets: nothing may leave this machine |
 | `node scripts/pii-check.ts --history` | Check every commit of every branch. **Run this before making the repository public**: history becomes public too |
 
 Something that is meant to be there goes in `pii-allow.json` with a reason, or gets a comment containing
@@ -157,12 +212,14 @@ src/server/     Node process
   web-server.ts       HTTP + WebSocket on 127.0.0.1, Host/Origin/token checks
   pi-launch.ts        how Pi is started (flags, tool allowlist, environment)
   startup.ts          project-folder check, opening the browser
+  session-list.ts     lists Pi's stored sessions for the project (through Pi's SDK, read-only)
   parent-link.ts      what the server tells the app that started it
   reader/             the reader's server side
     file-service.ts     reads files, inside the project only
     lsp-framing.ts      message framing of the Language Server Protocol
     code-intel.ts       client for the TypeScript language server
     file-list.ts        the project's files (git's list, or a bounded walk)
+    no-network.ts       starts the language server with no network access
     reader-service.ts   answers the reader's questions
 src/pi-extension/     code Pi loads into its own process
   policy.ts           what may run, what is refused, what must ask (pure)
@@ -173,10 +230,16 @@ src/client/     browser
   state/              store + UI reducer (replica of the server state)
   view-model/         what a tool card says, how a diff is laid out, which text is a file link (pure)
   reader/             loads the Monaco editor, lazily
-  view/               React components
+  view/               React components (Markdown.tsx draws replies; Header.tsx has the session and model menus)
 scripts/        smoke test, app check, app bundle and icon builders, recording tools
   pii-check.ts        the PII check (files, staged changes, commits)
   pii/                its rules, and what it reads about this machine
+  network-check.ts    watches the running app's sockets
 .githooks/      pre-commit and pre-push: the local CI
 test/           Vitest; fixtures are recorded real Pi output
 ```
+
+## License
+
+[MIT](LICENSE). Use it, change it and share it, for any purpose, at no cost. The dependencies keep their own
+licenses (all MIT, except TypeScript, which is Apache-2.0).

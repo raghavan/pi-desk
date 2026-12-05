@@ -27,7 +27,7 @@ export interface AppCheckResult {
  *               running the source through the Electron binary. `npm run app:check -- --bundle`.
  * @param realPi Start the real Pi instead of the recording. `npm run app:check -- --real-pi`.
  */
-export function runAppCheck(options: { bundle?: boolean; realPi?: boolean; timeoutMs?: number } = {}): Promise<AppCheckResult> {
+export function runAppCheck(options: { bundle?: boolean; realPi?: boolean; timeoutMs?: number; onSpawn?: (pid: number) => void } = {}): Promise<AppCheckResult> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-desk-app-check-")));
   const project = join(dir, "project");
   mkdirSync(join(project, "src"), { recursive: true });
@@ -49,6 +49,7 @@ export function runAppCheck(options: { bundle?: boolean; realPi?: boolean; timeo
     env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, PI_CODING_AGENT_SESSION_DIR: join(dir, "sessions") },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  if (child.pid !== undefined) options.onSpawn?.(child.pid);
   let output = "";
   child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
   child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));

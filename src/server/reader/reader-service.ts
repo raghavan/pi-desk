@@ -7,6 +7,7 @@ import type { Answers, CodeLocation, Query, ReferenceHit } from "../../shared/qu
 import { CodeIntel, isNavigable, locateTypeScript } from "./code-intel.ts";
 import { listProjectFiles } from "./file-list.ts";
 import { FileService } from "./file-service.ts";
+import { withoutNetwork } from "./no-network.ts";
 
 /** The questions about files and code. Questions about sessions and models go to the agent host. */
 export type ReaderQuery = Exclude<Query, { type: "sessions" | "models" }>;
@@ -18,6 +19,8 @@ export class ReaderService {
   readonly files: FileService;
   readonly intel: CodeIntel;
   private readonly projectDir: string;
+  /** Is the language server barred from the network by the operating system (not just asked nicely)? */
+  readonly languageServerOffline: boolean = false;
 
   constructor(projectDir: string, parts?: { files: FileService; intel: CodeIntel }) {
     this.projectDir = projectDir;
@@ -28,7 +31,10 @@ export class ReaderService {
     }
     const typescript = locateTypeScript();
     this.files = new FileService(projectDir, [typescript.libDir]);
-    this.intel = new CodeIntel({ projectDir, command: typescript.command });
+    // The language server only ever reads local files, so it is started with no network access.
+    const launch = withoutNetwork(typescript.command, ["--lsp", "--stdio"]);
+    this.languageServerOffline = launch.networkBlocked;
+    this.intel = new CodeIntel({ projectDir, command: launch.command, args: launch.args });
   }
 
   async answer<Q extends ReaderQuery>(query: Q): Promise<Answers[Q["type"]]>;

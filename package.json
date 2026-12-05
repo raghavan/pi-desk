@@ -2,6 +2,7 @@
   "name": "pi-desk",
   "version": "0.1.0",
   "description": "Local web UI for the Pi coding agent",
+  "license": "MIT",
   "bin": {
     "pi-desk": "bin/pi-desk.js"
   },
@@ -16,8 +17,9 @@
     "app:check": "node scripts/app-check.ts",
     "app:build": "node scripts/make-mac-app.ts",
     "check:pii": "node scripts/pii-check.ts",
-    "ci": "npm run check:pii && npm run typecheck && npm test",
-    "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true"
+    "ci": "npm run check:pii && npm run typecheck && npm test && npm run check:network",
+    "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true",
+    "check:network": "node scripts/network-check.ts"
   },
   "type": "module",
   "dependencies": {

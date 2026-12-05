@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -226,6 +227,15 @@ describe("how Pi is launched", () => {
     expect(launch.env["PI_OFFLINE"]).toBe("1");
     expect(launch.args).toContain("--no-session");
     expect(buildPiLaunch({ ephemeral: false }).args).not.toContain("--no-session");
+  });
+
+  it("reopens the last session when asked, but never for a throwaway run or over a session to resume", () => {
+    expect(buildPiLaunch({ ephemeral: false, continueLast: true }).args).toContain("--continue");
+    expect(buildPiLaunch({ ephemeral: false }).args).not.toContain("--continue");
+    expect(buildPiLaunch({ ephemeral: true, continueLast: true }).args).not.toContain("--continue");
+    const resumed = buildPiLaunch({ ephemeral: false, continueLast: true, resumeSessionFile: fileURLToPath(import.meta.url) }).args;
+    expect(resumed).toContain("--session");
+    expect(resumed).not.toContain("--continue");
   });
 
   it("the demo starts the recorded stand-in, not Pi", () => {
