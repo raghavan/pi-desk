@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -199,17 +201,28 @@ describe("CodeIntel, against the real TypeScript language server", () => {
     expect(fresh.starts).toBe(0);
   });
 
-  it("recovers when the server dies: the pending question fails, the next one starts a new server", async () => {
-    const fragile = new CodeIntel({ projectDir: project, command: locateTypeScript().command });
+  it("recovers when the server dies: the next question starts a new server", async () => {
+    // The test starts the process itself, so that it kills exactly that one and no other
+    // language server that happens to be running on this machine.
+    const started: ChildProcess[] = [];
+    const fragile = new CodeIntel({
+      projectDir: project,
+      command: locateTypeScript().command,
+      spawn: (command, args, cwd) => {
+        const child = spawn(command, [...args], { cwd, stdio: ["pipe", "pipe", "ignore"] });
+        started.push(child);
+        return child;
+      },
+    });
     await fragile.outline(greetPath(), GREET);
-    const { execFileSync } = await import("node:child_process");
-    // Kill the server this instance started (the newest tsc --lsp for this project).
-    const pids = execFileSync("pgrep", ["-n", "-f", "typescript-.*/lib/tsc --lsp --stdio"]).toString().trim();
-    process.kill(Number(pids), "SIGKILL");
-    await new Promise((r) => setTimeout(r, 200));
+    const first = started[0]!;
+    const gone = new Promise((resolve) => first.once("exit", resolve));
+    first.kill("SIGKILL");
+    await gone;
     const outline = await fragile.outline(greetPath(), GREET);
     expect(outline.some((o) => o.name === "greet")).toBe(true);
     expect(fragile.starts).toBe(2);
+    expect(started).toHaveLength(2);
     await fragile.stop();
   }, 30_000);
 
