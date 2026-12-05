@@ -3014,3 +3014,257 @@ button.icon:focus-visible,
   flex: 0 1 auto;
   min-width: 0;
 }
+
+/* ---- the artifacts panel: there when there is something to show ------------------------ */
+
+.split {
+  position: relative; /* the floating panel and its edge tab are placed against the conversation */
+}
+
+.dock {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface);
+  font-size: 12.5px;
+}
+
+/* Docked: a column of its own, beside the conversation. */
+.dock-docked {
+  flex: none;
+  width: min(30rem, 42%);
+  border-left: 1px solid var(--border);
+}
+
+/* Floating: over the right edge of the conversation, taking no room from it. */
+.dock-floating {
+  position: absolute;
+  z-index: 12;
+  top: 0.75rem;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  width: min(30rem, calc(100% - 1.5rem));
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  box-shadow:
+    0 0 0 1px rgb(111 194 164 / 0.12),
+    0 0 28px rgb(111 194 164 / 0.16),
+    0 18px 48px rgb(0 0 0 / 0.45);
+  overflow: hidden;
+  animation: dock-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes dock-in {
+  from {
+    opacity: 0;
+    transform: translateX(1.5rem);
+  }
+}
+
+.dock-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.45rem 0.5rem 0.45rem 0.8rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.dock-bar h2 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.1em;
+}
+
+.dock-count {
+  margin-left: 0.3rem;
+  padding: 0 0.35rem;
+  border-radius: 3px;
+  background: var(--add-bg);
+  color: var(--accent);
+  letter-spacing: 0;
+}
+
+.dock-button {
+  min-height: 1.6rem;
+  padding: 0 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.dock-button:hover,
+.dock-button[aria-pressed="true"] {
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.dock-strip {
+  display: flex;
+  flex: none;
+  gap: 0.35rem;
+  padding: 0.5rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.dock-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 13rem;
+  min-height: 1.75rem;
+  padding: 0 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.dock-chip.current {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.dock-chip-glyph {
+  color: var(--accent);
+}
+
+.dock-chip-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dock-chip-new,
+.dock-tab-new {
+  flex: none;
+  padding: 0 0.3rem;
+  border-radius: 3px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.dock-view {
+  flex: 1;
+  min-height: 0;
+  padding: 0.6rem 0.8rem 0.9rem;
+  overflow-y: auto;
+}
+
+.dock-meta {
+  margin: 0 0 0.5rem;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.dock-empty {
+  margin: 0;
+  padding: 1rem 0.9rem;
+  color: var(--muted);
+}
+
+.dock .explainer-stage {
+  min-height: 13rem;
+}
+
+.dock .explainer {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+/* How long it stays when nobody touches it: a line that runs out along the bottom. */
+.dock-timer {
+  flex: none;
+  height: 2px;
+  background: var(--accent);
+  transform-origin: left;
+  animation: dock-timer 12s linear forwards;
+}
+
+@keyframes dock-timer {
+  to {
+    transform: scaleX(0);
+  }
+}
+
+/* What is left when it is away: a tab on the window's edge. */
+.dock-tab {
+  position: absolute;
+  z-index: 11;
+  top: 0.9rem;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2rem;
+  padding: 0 0.6rem 0 0.5rem;
+  border: 1px solid var(--border);
+  border-right: 0;
+  border-radius: 8px 0 0 8px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.dock-tab:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.dock-tab-count {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.dock-tab-fresh {
+  border-color: var(--accent);
+  box-shadow: 0 0 16px rgb(111 194 164 / 0.25);
+}
+
+.dock-button:focus-visible,
+.dock-chip:focus-visible,
+.dock-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dock-floating {
+    animation: none;
+  }
+
+  .dock-timer {
+    animation: none;
+    transform: scaleX(0);
+  }
+}
+
+/* With the reader and a docked panel both open, the conversation keeps a readable width; the reader gives way. */
+.chat {
+  min-width: min(24rem, 100%);
+}
+
+.reader {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.dock-strip {
+  scrollbar-width: thin;
+}

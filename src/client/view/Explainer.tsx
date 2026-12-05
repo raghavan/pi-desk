@@ -44,6 +44,10 @@ export function Explainer({ answer, onNarrate, narrating }: { answer: ExplainerA
   /** Seconds into the current line, for the progress bar. */
   const [within, setWithin] = useState(0);
   const audio = useRef<HTMLAudioElement | null>(null);
+  /** Pictures that could not be shown (not drawn yet, or never): the scene's title stands in for them. */
+  const [missing, setMissing] = useState<ReadonlySet<string>>(new Set());
+  // Read again (Pi may have drawn it since): every picture gets another chance.
+  useEffect(() => setMissing(new Set()), [answer]);
   const line = lines[Math.min(index, lines.length - 1)];
 
   // Play the current line, then go to the next. Runs again when the line or the play state changes; a line is
@@ -119,7 +123,7 @@ export function Explainer({ answer, onNarrate, narrating }: { answer: ExplainerA
   return (
     <div className="explainer">
       <div className="explainer-stage">
-        {scene?.image !== undefined ? <img className="explainer-image" src={`${answer.base}/${encodeURIComponent(scene.image)}`} alt={`Picture for the scene "${scene.title}"`} /> : <p className="explainer-title">{scene?.title}</p>}
+        {scene?.image !== undefined && !missing.has(scene.image) ? <img className="explainer-image" onError={() => setMissing((had) => new Set([...had, scene.image ?? ""]))} src={`${answer.base}/${encodeURIComponent(scene.image)}`} alt={`Picture for the scene "${scene.title}"`} /> : <p className="explainer-title">{scene?.title}</p>}
         <p className="explainer-caption" aria-live="polite">
           {line.text}
         </p>

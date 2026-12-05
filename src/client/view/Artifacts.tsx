@@ -10,7 +10,7 @@ import { Markdown } from "./Markdown.tsx";
 export const kbUrl = (rel: string): string => `/kb/${rel.split("/").map(encodeURIComponent).join("/")}`;
 
 const KIND_ONE: Record<ArtifactInfo["kind"], string> = { explainer: "explainer", diagram: "diagram", problems: "problems and solutions", snapshot: "snapshot", note: "note" };
-const GLYPH: Record<ArtifactInfo["kind"], string> = { explainer: "▶", diagram: "◇", problems: "☑", snapshot: "◷", note: "▤" };
+export const GLYPH: Record<ArtifactInfo["kind"], string> = { explainer: "▶", diagram: "◇", problems: "☑", snapshot: "◷", note: "▤" };
 const noop = () => undefined;
 
 /** One artifact, as a card in a shelf or a grid. A picture shows itself; the rest show their kind. */
@@ -29,19 +29,50 @@ export function ArtifactCard({ artifact, onOpen, now }: { artifact: ArtifactInfo
 }
 
 /** One artifact, opened over the page: markdown as markdown, a picture as a picture, an explainer in its player. */
-export function ArtifactView({ artifact, connection, onClose, onOpenThread }: { artifact: ArtifactInfo; connection: Connection; onClose: () => void; onOpenThread?: ((threadId: string) => void) | undefined }) {
+/**
+ * What an artifact holds, drawn by its kind: markdown as markdown, a picture
+ * as a picture, an explainer in its player. Read again when the file changes
+ * (`modified`), so an artifact Pi is still writing shows its latest state.
+ */
+export function ArtifactBody({ artifact, connection, onNarrate, narrating }: { artifact: ArtifactInfo; connection: Connection; onNarrate?: (() => void) | undefined; narrating?: boolean }) {
   const [text, setText] = useState<string | null>(null);
   const [explainer, setExplainer] = useState<ExplainerAnswer | null>(null);
   const [error, setError] = useState("");
+  const { path, rel, view, modified } = artifact;
 
   useEffect(() => {
-    setText(null);
-    setExplainer(null);
+    let current = true;
     setError("");
-    if (artifact.view === "markdown" || artifact.view === "text") connection.query({ type: "artifact", path: artifact.path }).then((answer) => setText(answer.text), (err: Error) => setError(err.message));
-    else if (artifact.view === "explainer") connection.query({ type: "explainer", rel: artifact.rel }).then(setExplainer, (err: Error) => setError(err.message));
-  }, [artifact, connection]);
+    if (view === "markdown" || view === "text") {
+      connection.query({ type: "artifact", path }).then(
+        (answer) => current && setText(answer.text),
+        (err: Error) => current && setError(err.message),
+      );
+    } else if (view === "explainer") {
+      connection.query({ type: "explainer", rel }).then(
+        (answer) => current && setExplainer(answer),
+        (err: Error) => current && setError(err.message),
+      );
+    }
+    return () => {
+      current = false; // an answer for the artifact shown before must not land on this one
+    };
+  }, [path, rel, view, modified, narrating, connection]);
 
+  return (
+    <div className="artifact-body">
+      {error !== "" && <p className="panel-note panel-error">{error}</p>}
+      {view === "image" && <img className="artifact-image" src={`${kbUrl(rel)}?v=${encodeURIComponent(modified)}`} alt={artifact.title} />}
+      {view === "markdown" && text !== null && <Markdown text={text} fileIndex={null} onOpenFile={noop} />}
+      {view === "text" && text !== null && <pre className="output artifact-text">{text}</pre>}
+      {view === "explainer" && explainer !== null && <Explainer answer={explainer} onNarrate={onNarrate} narrating={narrating === true} />}
+      {error === "" && view !== "image" && text === null && explainer === null && <p className="reader-note">Opening…</p>}
+    </div>
+  );
+}
+
+/** One artifact, opened over the page. */
+export function ArtifactView({ artifact, connection, onClose, onOpenThread }: { artifact: ArtifactInfo; connection: Connection; onClose: () => void; onOpenThread?: ((threadId: string) => void) | undefined }) {
   return (
     <div className="quick-open" role="dialog" aria-label={artifact.title} onMouseDown={(event) => event.target === event.currentTarget && onClose()} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), onClose())}>
       <div className="dialog artifact-view">
@@ -65,14 +96,7 @@ export function ArtifactView({ artifact, connection, onClose, onOpenThread }: { 
           </button>
         </div>
         <p className="artifact-path">{tildePath(artifact.path)}</p>
-        <div className="artifact-body">
-          {error !== "" && <p className="panel-note panel-error">{error}</p>}
-          {artifact.view === "image" && <img className="artifact-image" src={kbUrl(artifact.rel)} alt={artifact.title} />}
-          {artifact.view === "markdown" && text !== null && <Markdown text={text} fileIndex={null} onOpenFile={noop} />}
-          {artifact.view === "text" && text !== null && <pre className="output artifact-text">{text}</pre>}
-          {artifact.view === "explainer" && explainer !== null && <Explainer answer={explainer} />}
-          {error === "" && artifact.view !== "image" && text === null && explainer === null && <p className="reader-note">Opening…</p>}
-        </div>
+        <ArtifactBody key={artifact.rel} artifact={artifact} connection={connection} />
       </div>
     </div>
   );

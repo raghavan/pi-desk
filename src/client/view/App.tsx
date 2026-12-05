@@ -16,6 +16,7 @@ import { cardFile, parseOpenHash } from "../view-model/links.ts";
 import type { UiAction, UiState } from "../state/ui-reducer.ts";
 import { Banners } from "./Banners.tsx";
 import { Composer } from "./Composer.tsx";
+import { ArtifactDock } from "./ArtifactDock.tsx";
 import { ArtifactView } from "./Artifacts.tsx";
 import { Header } from "./Header.tsx";
 import type { HubView } from "./Header.tsx";
@@ -308,6 +309,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
   const fileIndex = useMemo(() => (files ? buildFileIndex(files, cwd) : null), [files, cwd]);
 
   // What the reader is showing goes with the next prompt, unless switched off.
+  const [dockToggle, setDockToggle] = useState(0);
   const [attached, setAttached] = useState(true);
   const [focusSignal, setFocusSignal] = useState(0);
   const viewing = reader.visible && reader.current !== null && reader.current.proposal === undefined ? reader.viewing : null;
@@ -413,6 +415,9 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
         const lasting = offered.find((choice) => choice === "session" || choice === "project");
         const choice = event.key !== "Enter" ? "deny" : event.shiftKey ? lasting : "once";
         if (choice !== undefined) connection.answerPermission(question.requestId, choice);
+      } else if (command && !event.shiftKey && event.key.toLowerCase() === "j" && chrome?.thread) {
+        event.preventDefault();
+        setDockToggle((n) => n + 1); // ⌘J: the artifacts panel
       } else if (command && event.key === "\\") {
         event.preventDefault();
         readerDispatch({ type: "toggle" });
@@ -424,11 +429,13 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [busy, stop, refreshFiles, question, connection, view]);
+  }, [busy, stop, refreshFiles, question, connection, view, chrome?.thread]);
 
   // The overview and the knowledge base are read again when a run ends: Pi may have saved something.
   const refreshKey = `${chrome?.refreshKey ?? ""}:${runPhase === "idle" ? "idle" : "busy"}:${chrome?.thread?.folders.length ?? 0}`;
   const canAsk = canPrompt(ui);
+  // The artifacts panel looks again whenever a tool finishes: Pi saves artifacts with its tools, in the middle of a run.
+  const toolsDone = Object.values(tools).filter((run) => run.status === "done").length;
 
   return (
     <div className={chrome ? "main" : "app"}>
@@ -474,6 +481,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
           <Composer canSend={canPrompt(ui)} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} focusSignal={focusSignal} />
         </div>
         {reader.visible && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} onAskPi={askPi} cwd={cwd} />}
+        {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} onExpand={chrome.onOpenArtifact} />}
       </div>
       {quickOpen && <QuickOpen files={files} onPick={(path) => openFile({ path })} onClose={() => setQuickOpen(false)} />}
     </div>

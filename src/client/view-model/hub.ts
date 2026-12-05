@@ -194,3 +194,11 @@ export function suggestedBranch(title: string): string {
 export function tildePath(path: string): string {
   return path.replace(/^\/(?:Users|home)\/[^/]+/, "~");
 }
+
+/** What changed between two listings: artifacts that are new, or were written again. */
+export function freshArtifacts(before: readonly ArtifactInfo[] | null, now: readonly ArtifactInfo[]): string[] {
+  if (before === null) return []; // the first look at a thread: what is there was there before
+  const seen = new Map(before.map((artifact) => [artifact.rel, artifact.modified]));
+  return now.filter((artifact) => seen.get(artifact.rel) !== artifact.modified).map((artifact) => artifact.rel);
+}
+

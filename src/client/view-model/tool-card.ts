@@ -216,10 +216,42 @@ export function resultNote(run: ToolRun | undefined, kind: ToolKind): string {
   return notes.join(" · ");
 }
 
+/**
+ * A shell command that ran to its end and returned a non-zero exit code.
+ *
+ * Pi reports that as an error, and for the model it is one. For the reader it
+ * often is not: `grep` that found nothing, `ls` of a name that may not exist,
+ * `test -f`. The card shows such a run as what it is ("exit 1"), without the
+ * red of a tool that failed. A command that did not run to its end (denied,
+ * blocked, timed out, stopped) is not this, and stays "failed".
+ */
+export interface ShellExit {
+  code: number;
+  /** The output without Pi's closing "Command exited with code N", which the card's status now says. */
+  output: string;
+}
+
+/** Pi's closing line, and after it whatever Pi Desk added for the model (see `NO_INTERNET_HINT`). */
+const EXIT_LINE = /(^|\n)Command exited with code (\d+)(\[Pi Desk\][\s\S]*)?$/;
+
+export function shellExit(run: ToolRun | undefined, kind: ToolKind): ShellExit | null {
+  if (!run || kind !== "shell" || run.status !== "error") return null;
+  if (run.permission === "denied" || run.permission === "blocked") return null;
+  const match = EXIT_LINE.exec(run.output);
+  if (match) {
+    const output = [run.output.slice(0, match.index).trimEnd(), match[3] ?? ""].filter((part) => part !== "").join("\n\n");
+    return { code: Number(match[2]), output };
+  }
+  // The end of a very long output is not kept, and the line with it; the code may still have come separately.
+  return run.exitCode !== undefined && run.exitCode !== 0 ? { code: run.exitCode, output: run.output } : null;
+}
+
 /** The right-hand status of a card: what happened, in words. */
 export function statusText(phase: ToolPhase, run: ToolRun | undefined, kind: ToolKind): string {
   const note = resultNote(run, kind);
   if (phase === "done") return note;
+  const exit = phase === "error" ? shellExit(run, kind) : null;
+  if (exit) return [`exit ${exit.code}`, run?.durationMs !== undefined && run.durationMs >= 1000 ? formatDuration(run.durationMs) : ""].filter(Boolean).join(" · ");
   if (phase === "error" && run?.permission === "denied") return "denied";
   if (phase === "error" && run?.permission === "blocked") return "blocked";
   return phase === "error" || phase === "interrupted" ? [PHASE_LABEL[phase], note].filter(Boolean).join(" · ") : PHASE_LABEL[phase];

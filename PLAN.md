@@ -534,3 +534,12 @@ dialogs have no focus trap; archived threads cannot be restored from the page.
 - Rendering the explainer to a video file.
 - Removing a worktree or a branch from Pi Desk.
 - Read-only folders are not enforced on shell commands (see the README's limits).
+
+## 21. A non-zero exit code is not a failed tool (2026-12-05)
+
+Asked for: no red "failed" card for a command like `ls -d ~/.pi/agent ~/.config/pi* 2>/dev/null`, which printed what was wanted and exited with 1 because one of the names does not exist. The owner read the card as Pi lacking access to a folder.
+
+- **A shell command that ran to its end and returned a non-zero code is shown as `○ … exit N`**, in the muted colour, with its output in the ordinary colour (`shellExit` in `tool-card.ts`). Pi's closing line "Command exited with code N" is taken out of the shown output, since the status says it.
+- **Still "failed", in red:** a command that did not run to its end (timed out, stopped), one that was denied or blocked, and every other tool's error.
+- **The cost, accepted:** a real failure that is only an exit code, such as failing tests, is quieter too. The output is still there, and Pi is told the same as before; only the card changed.
+- **Checked:** unit tests for the reading of the result, a rendering test for both cases, and one real run in a scratch project (`ls -d notes.txt no-such-file-xyz`).

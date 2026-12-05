@@ -74,10 +74,23 @@ describe("ToolCard", () => {
     expect(text(html)).toContain("Show all 30 lines");
   });
 
-  it("reports a failed command with its exit code and output", () => {
+  it("shows a command that returned a non-zero exit code as that, not as a failed tool", () => {
     const html = render(call("bash", { command: "make" }), ran("bash", { status: "error", output: "boom\n\nCommand exited with code 2", exitCode: 2 }));
-    expect(text(html)).toContain("failed · exit 2");
-    expect(text(html)).toContain("boom Command exited with code 2");
+    expect(html).toContain('class="tool tool-exit"');
+    expect(html).not.toContain("tool-error");
+    expect(html).not.toContain("output-error");
+    expect(text(html)).toContain("○ bash $ make exit 2");
+    expect(text(html)).not.toContain("failed");
+    expect(text(html)).toContain("boom");
+    // The status says it; the output does not repeat it.
+    expect(text(html)).not.toContain("Command exited with code");
+  });
+
+  it("still reports a command that did not run to its end as failed", () => {
+    const html = render(call("bash", { command: "sleep 99" }), ran("bash", { status: "error", output: "Command timed out after 30 seconds" }));
+    expect(html).toContain('class="tool tool-error"');
+    expect(html).toContain('class="output output-error"');
+    expect(text(html)).toContain("✕ bash $ sleep 99 failed");
   });
 
   it("shows a written file as its new contents, without claiming to know what changed", () => {

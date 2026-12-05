@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ToolRun } from "../src/shared/state/app-state.ts";
-import { displayPath, excerpt, formatDuration, permissionPrompt, permissionRemark, resultNote, statusText, summarizeCall, toolPhase } from "../src/client/view-model/tool-card.ts";
+import { displayPath, excerpt, formatDuration, permissionPrompt, permissionRemark, resultNote, shellExit, statusText, summarizeCall, toolPhase } from "../src/client/view-model/tool-card.ts";
 
 const CWD = "/home/me/proj";
 const run = (extra: Partial<ToolRun> = {}): ToolRun => ({ toolCallId: "c1", name: "bash", status: "done", output: "", clippedChars: 0, images: 0, ...extra });
@@ -93,7 +93,8 @@ describe("resultNote and statusText", () => {
   it("words the status for every phase", () => {
     expect(statusText("running", run({ status: "running" }), "shell")).toBe("running");
     expect(statusText("done", run({ output: "a\n" }), "list")).toBe("1 line");
-    expect(statusText("error", run({ status: "error", exitCode: 3 }), "shell")).toBe("failed · exit 3");
+    expect(statusText("error", run({ status: "error", exitCode: 3 }), "shell")).toBe("exit 3");
+    expect(statusText("error", run({ status: "error", output: "Command timed out after 30 seconds" }), "shell")).toBe("failed");
     expect(statusText("error", run({ status: "error" }), "edit")).toBe("failed");
     expect(statusText("skipped", undefined, "read")).toBe("did not run");
     expect(statusText("preparing", undefined, "read")).toBe("writing the call");
@@ -104,6 +105,39 @@ describe("resultNote and statusText", () => {
     expect(formatDuration(1500)).toBe("1.5 s");
     expect(formatDuration(42_000)).toBe("42 s");
     expect(formatDuration(125_000)).toBe("2 min 5 s");
+  });
+});
+
+describe("a command that returned a non-zero exit code", () => {
+  const exited = (output: string, extra: Partial<ToolRun> = {}) => run({ status: "error", output, ...extra });
+
+  it("is shown as its exit code, with Pi's closing line taken out of the output", () => {
+    const listing = exited("/home/me/.pi/agent\n\n\nCommand exited with code 1");
+    expect(shellExit(listing, "shell")).toEqual({ code: 1, output: "/home/me/.pi/agent" });
+    expect(statusText("error", listing, "shell")).toBe("exit 1");
+    expect(shellExit(exited("Command exited with code 2"), "shell")).toEqual({ code: 2, output: "" });
+    expect(statusText("error", exited("x\n\nCommand exited with code 2", { durationMs: 4200 }), "shell")).toBe("exit 2 · 4.2 s");
+  });
+
+  it("keeps what Pi Desk added after the closing line", () => {
+    const hint = "[Pi Desk] This command ran with internet access switched off.";
+    expect(shellExit(exited(`curl: (6) Could not resolve host\n\nCommand exited with code 6${hint}`), "shell")).toEqual({ code: 6, output: `curl: (6) Could not resolve host\n\n${hint}` });
+  });
+
+  it("is not a command that did not run to its end, or another tool", () => {
+    expect(shellExit(exited("Command timed out after 30 seconds. The shell exited with code 143 after 31 seconds"), "shell")).toBeNull();
+    expect(shellExit(exited("partial\n\nCommand aborted"), "shell")).toBeNull();
+    expect(shellExit(exited("x\n\nCommand exited with code 1", { permission: "denied" }), "shell")).toBeNull();
+    expect(shellExit(exited("x\n\nCommand exited with code 1", { permission: "blocked" }), "shell")).toBeNull();
+    expect(shellExit(exited("Command exited with code 1"), "read")).toBeNull();
+    expect(shellExit(run({ output: "Command exited with code 1" }), "shell")).toBeNull();
+    // Printed by the command itself, in the middle of its output: not Pi's closing line.
+    expect(shellExit(exited("Command exited with code 9\nmore"), "shell")).toBeNull();
+    expect(shellExit(undefined, "shell")).toBeNull();
+  });
+
+  it("takes the code Pi sent separately when the closing line was cut off", () => {
+    expect(shellExit(exited("a very long output", { exitCode: 3, clippedChars: 10 }), "shell")).toEqual({ code: 3, output: "a very long output" });
   });
 });
 

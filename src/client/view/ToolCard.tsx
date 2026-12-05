@@ -6,7 +6,7 @@ import { diffStats, newFileRows, parseUnifiedPatch, previewEdits, splitLines } f
 import type { DiffRow } from "../view-model/diff.ts";
 import { cardFile, outputLineLink } from "../view-model/links.ts";
 import type { LineLink } from "../view-model/links.ts";
-import { PHASE_LABEL, PREVIEW_LINES, excerpt, permissionPrompt, permissionRemark, plural, statusText, summarizeCall, toolPhase } from "../view-model/tool-card.ts";
+import { PHASE_LABEL, PREVIEW_LINES, excerpt, permissionPrompt, permissionRemark, plural, shellExit, statusText, summarizeCall, toolPhase } from "../view-model/tool-card.ts";
 import type { ToolPhase } from "../view-model/tool-card.ts";
 
 type ToolCallBlock = Extract<Block, { type: "toolCall" }>;
@@ -21,6 +21,9 @@ const GLYPH: Record<ToolPhase, string> = {
   interrupted: "–",
   skipped: "–",
 };
+
+/** A command that ran and returned a non-zero exit code: neither a tick nor a cross. */
+const EXIT_GLYPH = "○";
 
 /** The keys that answer a permission question (handled in `App.tsx`). */
 const KEY_HINT: Record<PermissionChoice, string> = { once: "⌘↵", session: "⇧⌘↵", project: "⇧⌘↵", all: "", deny: "⌘D" };
@@ -57,8 +60,11 @@ export function ToolCard(props: ToolCardProps) {
   const args = run?.args ?? block.args;
   const phase = toolPhase(run, messageStatus, live, permission !== undefined);
   const call = summarizeCall(name, args, cwd);
-  const output = run?.output ?? "";
-  const failed = phase === "error";
+  // A command that returned a non-zero exit code is shown as that, not as a failed tool.
+  const exit = phase === "error" ? shellExit(run, call.kind) : null;
+  const output = exit ? exit.output : (run?.output ?? "");
+  const failed = phase === "error" && exit === null;
+  const label = exit ? `exit ${exit.code}` : PHASE_LABEL[phase];
 
   const rows = changeRows(call.kind, args, run);
   // +/− counts are shown for an edit that happened or is proposed. Not for a
@@ -70,10 +76,10 @@ export function ToolCard(props: ToolCardProps) {
   const linkFor = onOpenFile ? (line: string) => outputLineLink(name, args, line, cwd) : undefined;
 
   return (
-    <section className={`tool tool-${phase}`} aria-label={`${name} ${call.target} — ${PHASE_LABEL[phase]}`}>
+    <section className={`tool tool-${exit ? "exit" : phase}`} aria-label={`${name} ${call.target} — ${label}`}>
       <header className="tool-head">
         <span className={`tool-glyph${phase === "running" ? " pulse" : ""}`} aria-hidden="true">
-          {GLYPH[phase]}
+          {exit ? EXIT_GLYPH : GLYPH[phase]}
         </span>
         <span className="tool-name">{name}</span>
         {call.kind === "shell" && call.target !== "" && <span className="tool-prompt">$</span>}
