@@ -24,6 +24,8 @@ mkdirSync(join(project, "src"), { recursive: true });
 writeFileSync(join(project, "AGENTS.md"), "# Feed reader\n\nA small reader that saves articles. Saves go through `src/queue.ts`.\n");
 writeFileSync(join(project, "src", "queue.ts"), "/** Saves waiting to be sent. Kept in memory only. */\nconst queue: string[] = [];\n\nexport function enqueue(articleId: string): void {\n  queue.push(articleId);\n}\n\nexport function pending(): readonly string[] {\n  return queue;\n}\n");
 writeFileSync(join(project, "src", "sync.ts"), 'import { enqueue } from "./queue.ts";\n\n/** Save an article. Offline, the save waits in the queue. Nothing replays the queue yet. */\nexport async function save(articleId: string, online: boolean): Promise<"sent" | "queued"> {\n  if (!online) {\n    enqueue(articleId);\n    return "queued";\n  }\n  await fetch(`/api/save/${articleId}`, { method: "POST" });\n  return "sent";\n}\n');
+// As a real project has: it tells the language server which files belong together, so "references" finds callers in files not yet opened.
+writeFileSync(join(project, "tsconfig.json"), `${JSON.stringify({ compilerOptions: { target: "es2022", module: "esnext", moduleResolution: "bundler", allowImportingTsExtensions: true, noEmit: true, strict: true, lib: ["es2022", "dom"] }, include: ["src"] }, null, 2)}\n`);
 const git = (...args: string[]) => execFileSync("git", ["-C", project, "-c", "user.name=Tour", "-c", "user.email=tour", "-c", "commit.gpgsign=false", ...args], { stdio: "pipe" });
 git("init", "-q", "-b", "main");
 git("add", "-A");

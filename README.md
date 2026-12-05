@@ -102,6 +102,10 @@ the top.
 - The permission mode is kept per working folder, so a thread in a worktree starts in the default mode, not in
   the mode chosen for the repository.
 - Go to definition works in the thread's working folder, not in its added folders.
+- "References" finds callers across the project when the project has a `tsconfig.json`. Without one the
+  language server knows only the files it has been shown, and lists the callers in those.
+- The knowledge base view (⌘B) lists the artifacts of the thread you are in. "All threads" there shows every
+  work folder of every project.
 - Two Pi Desk windows share the list of threads. Opening the same thread in both starts two Pi processes on one
   session; do not do that. The list is saved without a lock, so two windows saving in the same instant can
   lose one change.

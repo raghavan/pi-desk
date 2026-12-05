@@ -3268,3 +3268,8 @@ button.icon:focus-visible,
 .dock-strip {
   scrollbar-width: thin;
 }
+
+.library-scope {
+  align-self: flex-start;
+  margin-bottom: 0.5rem;
+}

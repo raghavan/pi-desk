@@ -102,6 +102,29 @@ export async function runTour(win: BrowserWindow, dir: string): Promise<boolean>
     win.webContents.sendInputEvent({ type: "keyUp", keyCode, modifiers });
     await sleep(600);
   };
+  /** Click in the editor on the first place `text` is written, as a mouse would: the cursor then stands on that name. */
+  const clickCode = async (text: string, nth = 0) => {
+    const at = await inPage<{ x: number; y: number } | null>(`(() => {
+      const walker = document.createTreeWalker(document.querySelector(".reader-code .view-lines") ?? document.body, NodeFilter.SHOW_TEXT);
+      let seen = 0;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        // The editor writes spaces as no-break spaces; the names themselves are as in the file.
+        const index = (node.textContent ?? "").indexOf(${JSON.stringify(text)});
+        if (index === -1 || seen++ < ${nth}) continue;
+        const range = document.createRange();
+        range.setStart(node, index + 1);
+        range.setEnd(node, index + 2);
+        const box = range.getBoundingClientRect();
+        return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+      }
+      return null;
+    })()`);
+    if (!at) throw new Error(`not in the code shown: ${text}`);
+    win.webContents.sendInputEvent({ type: "mouseMove", x: at.x, y: at.y });
+    win.webContents.sendInputEvent({ type: "mouseDown", x: at.x, y: at.y, button: "left", clickCount: 1 });
+    win.webContents.sendInputEvent({ type: "mouseUp", x: at.x, y: at.y, button: "left", clickCount: 1 });
+    await sleep(400);
+  };
   const status = () => inPage<string>(`document.querySelector(".header .status")?.textContent ?? ""`);
   /** Pi was given something to do: wait until it has started, then until it is done. Questions are allowed as they come. */
   const untilDone = async (what: string, timeoutMs = 8 * 60_000) => {
@@ -151,6 +174,36 @@ export async function runTour(win: BrowserWindow, dir: string): Promise<boolean>
     await key("Enter");
     await untilDone("the question");
     await sleep(2000);
+
+    // The code reader: a file named in the conversation opens beside it, and names in the code lead on.
+    await caption("Every file Pi names is a link. Click one and the code opens beside the conversation", "Every file Pie names is a link. Click one, and the code opens beside the conversation.");
+    await sleep(1500);
+    await click(".timeline .filelink, .tool .filelink", "sync.ts");
+    await until("the reader shows sync.ts", `/sync\\.ts/.test(document.querySelector(".reader-path")?.textContent ?? "") && document.querySelector(".reader-code .view-line")`, 30_000);
+    await sleep(2500);
+    await caption("It is an editor with the language server behind it: the outline, types on hover", "It is a real code editor with the language server behind it.");
+    await sleep(3500);
+    await caption("F12 or ⌘-click on a name goes to where it is defined", "Press F twelve, or command click, on a name, and it goes to where that name is defined.");
+    await clickCode("enqueue", 1); // the call, not the import above it
+    await sleep(900);
+    await key("F12");
+    await until("the definition in queue.ts", `/queue\\.ts/.test(document.querySelector(".reader-path")?.textContent ?? "")`, 30_000);
+    await sleep(3500);
+    await caption("References: every caller of a function, across the project", "Ask for references, and it lists every caller of the function, across the project.");
+    await clickCode("enqueue");
+    await sleep(600);
+    await click(".reader-bar .link", "references");
+    await until("the list of references", `document.querySelectorAll(".reader-refs li").length > 0`, 30_000);
+    await sleep(3500);
+    await caption("Click a caller and you are there. Back takes you back", "Click a caller, and you are there. Back takes you back.");
+    await click(".reader-refs li button", "sync.ts");
+    await until("back in sync.ts", `/sync\\.ts/.test(document.querySelector(".reader-path")?.textContent ?? "")`, 30_000);
+    await sleep(3000);
+    await click(".reader-bar .icon", "Back");
+    await sleep(2500);
+    await caption("⌘\\ puts the reader away", "Command backslash puts the reader away.");
+    await click(".reader-bar .icon", "Hide reader");
+    await sleep(1500);
 
     await caption("Ask for a data flow diagram: Pi draws it and saves it to the knowledge base", "Ask for a data flow diagram. Pie draws it and saves it to the knowledge base.");
     await click(".thread-actions .link-button", "Data flow diagram");
@@ -206,7 +259,7 @@ export async function runTour(win: BrowserWindow, dir: string): Promise<boolean>
     await click(".view-tabs button", "Overview");
     await sleep(6000);
 
-    await caption("⌘B: the knowledge base, every artifact of every thread", "Command B opens the knowledge base. Every artifact of every thread.");
+    await caption("⌘B: the knowledge base shows what this thread has saved", "Command B opens the knowledge base. It shows what this thread has saved, and nothing else.");
     await key("b", ["meta"]);
     await sleep(5000);
 

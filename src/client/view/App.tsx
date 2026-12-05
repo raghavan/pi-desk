@@ -441,7 +441,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
     <div className={chrome ? "main" : "app"}>
       <Header ui={ui} connection={connection} busy={busy} chrome={chrome} />
       <Banners ui={ui} onRestart={connection.restartAgent} onDismissError={() => store.dispatch({ type: "dismiss_error" })} />
-      {chrome && view === "library" && <Library hub={chrome.hub} connection={connection} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} onOpenThread={chrome.onOpenThread} />}
+      {chrome && view === "library" && <Library hub={chrome.hub} thread={chrome.thread} connection={connection} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} onOpenThread={chrome.onOpenThread} />}
       {chrome?.thread && view === "overview" && (
         <Overview hub={chrome.hub} thread={chrome.thread} connection={connection} refreshKey={refreshKey} canAsk={canAsk} onOpenArtifact={chrome.onOpenArtifact} onMake={chrome.onMake} onSnapshot={chrome.onSnapshot} />
       )}
