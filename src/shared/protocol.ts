@@ -15,7 +15,7 @@ import { parseQuery } from "./queries.ts";
 import type { Query } from "./queries.ts";
 import type { AppAction, AppState } from "./state/app-state.ts";
 
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 
 export type ServerMsg =
   | { kind: "snapshot"; protocol: number; seq: number; state: AppState }
@@ -41,6 +41,11 @@ export type ClientMsg =
   | { kind: "switch_session"; reqId: string; path: string }
   | { kind: "set_model"; reqId: string; provider: string; modelId: string }
   | { kind: "set_thinking"; reqId: string; level: string }
+  /** Ask the app to show its folder dialog and add what is chosen (the Mac app only; the page never names the path). */
+  | { kind: "choose_folder"; reqId: string }
+  /** Add a folder by path (the browser form only, where there is no dialog to ask). */
+  | { kind: "add_folder"; reqId: string; path: string }
+  | { kind: "remove_folder"; reqId: string; path: string }
   /** A question from the reader pane or the header. Answered with one `answer`, not a `result`. */
   | { kind: "query"; reqId: string; query: Query }
   | { kind: "resync" };
@@ -91,6 +96,13 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     case "set_thinking": {
       const level = shortString(value["level"], 20);
       return level === null || !/^[a-z]+$/.test(level) ? null : { kind: "set_thinking", reqId, level };
+    }
+    case "choose_folder":
+      return { kind: "choose_folder", reqId };
+    case "add_folder":
+    case "remove_folder": {
+      const path = shortString(value["path"], 4096);
+      return path === null ? null : { kind: value["kind"], reqId, path };
     }
     case "query": {
       const query = parseQuery(value["query"]);

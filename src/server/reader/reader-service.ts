@@ -3,6 +3,7 @@
  * FileService, navigation from CodeIntel. This is the only thing the web
  * server knows about the reader.
  */
+import { join } from "node:path";
 import type { Answers, CodeLocation, Query, ReferenceHit } from "../../shared/queries.ts";
 import { CodeIntel, isNavigable, locateTypeScript } from "./code-intel.ts";
 import { listProjectFiles } from "./file-list.ts";
@@ -19,6 +20,7 @@ export class ReaderService {
   readonly files: FileService;
   readonly intel: CodeIntel;
   private readonly projectDir: string;
+  private folders: readonly string[] = [];
   /** Is the language server barred from the network by the operating system (not just asked nicely)? */
   readonly languageServerOffline: boolean = false;
 
@@ -37,9 +39,21 @@ export class ReaderService {
     this.intel = new CodeIntel({ projectDir, command: launch.command, args: launch.args });
   }
 
+  /** The folders added to the conversation: their files are listed and may be opened. */
+  setFolders(folders: readonly string[]): void {
+    this.folders = [...folders];
+    this.files.setFolders(folders);
+  }
+
+  /** The project's files by relative path, then each added folder's by full path. */
+  private async listFiles(): Promise<string[]> {
+    const lists = await Promise.all([listProjectFiles(this.projectDir), ...this.folders.map(async (folder) => (await listProjectFiles(folder)).map((file) => join(folder, file)))]);
+    return lists.flat();
+  }
+
   async answer<Q extends ReaderQuery>(query: Q): Promise<Answers[Q["type"]]>;
   async answer(query: ReaderQuery): Promise<Answers[ReaderQuery["type"]]> {
-    if (query.type === "files") return listProjectFiles(this.projectDir);
+    if (query.type === "files") return this.listFiles();
     const file = this.files.read(query.path);
     switch (query.type) {
       case "file":

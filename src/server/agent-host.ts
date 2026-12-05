@@ -18,6 +18,8 @@ import type { PiRecord, RpcExtensionUIRequest, RpcSessionState } from "../shared
 import { PROTOCOL_VERSION } from "../shared/protocol.ts";
 import type { ServerMsg } from "../shared/protocol.ts";
 import { appReducer } from "../shared/state/app-reducer.ts";
+import { FOLDERS_FILE_ENV, MAX_FOLDERS, checkFolder, writeFolderList } from "../pi-extension/folder-list.ts";
+import { formatFolderNote } from "../shared/folders.ts";
 import { initialAppState } from "../shared/state/app-state.ts";
 import type { ModelsAnswer, SessionSummary } from "../shared/queries.ts";
 import type { AppAction, AppState, SessionInfo, SessionUsage } from "../shared/state/app-state.ts";
@@ -41,6 +43,16 @@ export interface AgentHostOptions {
   listSessions?: (cwd: string) => Promise<StoredSession[]>;
   /** Where image bytes are kept. A fresh store unless one is passed in (tests). */
   blobs?: BlobStore;
+  /** The conversation has no project folder: `projectDir` is Pi Desk's own empty folder. */
+  noFolder?: boolean;
+  /** The page may ask for the app's folder dialog (and may then not name a path itself). */
+  folderDialog?: boolean;
+  /** The file through which the permission gate learns the added folders (see `folder-list.ts`). Without it, folders cannot be added. */
+  foldersFile?: string;
+  /** Remembers each session's folders between runs. Without it they last as long as this process. */
+  folderStore?: { load(sessionId: string): string[]; save(sessionId: string, folders: readonly string[]): void };
+  /** Told the new list whenever it changes (the reader lists the folders' files). */
+  onFolders?: (folders: readonly string[]) => void;
 }
 
 /** How much of a session's first message is sent to the browser as a reminder of what it was about. */
@@ -64,6 +76,10 @@ export class AgentHost {
   /** Has the current process's permission gate announced itself? */
   private gateSeen = false;
   private gateWaiters: Array<() => void> = [];
+  /** The list of folders as Pi was last told it (JSON), "" if never. */
+  private foldersTold = "";
+  /** The session the current list belongs to. */
+  private foldersSession: string | null = null;
 
   /** Image bytes, kept out of the state. The web server serves them and takes uploads into it. */
   readonly blobs: BlobStore;
@@ -71,7 +87,11 @@ export class AgentHost {
   constructor(options: AgentHostOptions) {
     this.options = options;
     this.blobs = options.blobs ?? new BlobStore();
-    this.state = initialAppState({ cwd: options.projectDir });
+    this.state = initialAppState({
+      cwd: options.projectDir,
+      ...(options.noFolder ? { noFolder: true } : {}),
+      ...(options.folderDialog ? { folderDialog: true } : {}),
+    });
   }
 
   // ---- subscriptions ------------------------------------------------------
@@ -116,7 +136,8 @@ export class AgentHost {
       {
         command: launch.command,
         args: launch.args,
-        env: launch.env,
+        // The gate inside Pi reads the added folders from this file.
+        env: { ...launch.env, ...(this.options.foldersFile !== undefined ? { [FOLDERS_FILE_ENV]: this.options.foldersFile } : {}) },
         cwd: this.options.projectDir,
         ...(this.options.spawn ? { spawn: this.options.spawn } : {}),
         ...(this.options.shutdownGraceMs !== undefined ? { shutdownGraceMs: this.options.shutdownGraceMs } : {}),
@@ -147,6 +168,7 @@ export class AgentHost {
       if (generation !== this.generation) return;
       this.dispatch({ type: "history_loaded", messages: this.blobs.externalize(messages), isStreaming: rpcState.isStreaming });
       this.dispatch({ type: "agent_status", status: { phase: "ready" }, session: toSessionInfo(rpcState) });
+      this.restoreFolders();
       void this.refreshUsage();
     } catch (err) {
       if (generation !== this.generation) return;
@@ -186,8 +208,13 @@ export class AgentHost {
       if (!image) throw new HostError("An attached image is no longer available. Attach it again.");
       return { type: "image" as const, data: image.bytes.toString("base64"), mimeType: image.mimeType };
     });
+    // Pi cannot see the list of added folders. When it has changed since Pi was last told, the prompt says so first.
+    const folders = JSON.stringify(this.state.folders);
+    const tell = folders !== this.foldersTold && !(this.state.folders.length === 0 && this.foldersTold === "");
+    const message = tell ? formatFolderNote(this.state.folders, text) : text;
     // Pi itself rejects a prompt sent while it is streaming; we do not second-guess it here.
-    await pi.request({ type: "prompt", message: text, ...(images.length > 0 ? { images } : {}) });
+    await pi.request({ type: "prompt", message, ...(images.length > 0 ? { images } : {}) });
+    if (tell) this.foldersTold = folders;
   }
 
   async abort(): Promise<void> {
@@ -281,6 +308,68 @@ export class AgentHost {
   // ---- internals ----------------------------------------------------------
 
   /** Pi, and only while it is doing nothing: sessions and models are not changed under a running turn. */
+  /** Show a line in the conversation that is not from Pi (for example why a folder could not be added). */
+  notice(level: "info" | "warning" | "error", text: string): void {
+    this.dispatch({ type: "notice", level, text });
+  }
+
+  // ---- folders added to the conversation -------------------------------------
+
+  /**
+   * Let Pi work in one more folder, from now on, in this session. Allowed at
+   * any time, also while Pi is working: the gate reads the list before every
+   * tool call. `path` must already have been chosen by the user (the app's
+   * dialog, or typed in the browser form); it is checked again here.
+   */
+  addFolder(path: string): void {
+    const sessionId = this.sessionIdForFolders();
+    const checked = checkFolder(path);
+    if (!checked.ok) throw new HostError(checked.problem);
+    const cwd = checkFolder(this.options.projectDir);
+    if (!this.options.noFolder && cwd.ok && (checked.real === cwd.real || checked.real.startsWith(`${cwd.real}/`))) {
+      throw new HostError("That folder is inside the project folder, which Pi can already work in.");
+    }
+    if (this.state.folders.includes(checked.real)) return;
+    if (this.state.folders.length >= MAX_FOLDERS) throw new HostError(`A conversation can have at most ${MAX_FOLDERS} added folders.`);
+    this.setFolders(sessionId, [...this.state.folders, checked.real]);
+  }
+
+  removeFolder(path: string): void {
+    const sessionId = this.sessionIdForFolders();
+    if (!this.state.folders.includes(path)) return;
+    this.setFolders(sessionId, this.state.folders.filter((folder) => folder !== path));
+  }
+
+  private sessionIdForFolders(): string {
+    const sessionId = this.state.session?.sessionId;
+    if (this.options.foldersFile === undefined) throw new HostError("This server was started without support for added folders.");
+    if (this.state.agent.phase !== "ready" || sessionId === undefined) throw new HostError("The agent is not running.");
+    return sessionId;
+  }
+
+  /** The one place the list changes: the gate's file first, so the state never claims a folder the gate would refuse. */
+  private setFolders(sessionId: string, folders: string[]): void {
+    if (this.options.foldersFile !== undefined) writeFolderList(this.options.foldersFile, sessionId, folders);
+    this.options.folderStore?.save(sessionId, folders);
+    this.dispatch({ type: "folders_changed", folders });
+    this.options.onFolders?.(folders);
+  }
+
+  /** A session was opened (start, restart, new, switch): bring back its folders, dropping any that are gone. */
+  private restoreFolders(): void {
+    const sessionId = this.state.session?.sessionId;
+    if (sessionId === undefined || this.options.foldersFile === undefined) return;
+    const folders = (this.options.folderStore?.load(sessionId) ?? (sessionId === this.foldersSession ? this.state.folders : [])).flatMap((folder) => {
+      const checked = checkFolder(folder);
+      return checked.ok ? [checked.real] : [];
+    });
+    this.foldersSession = sessionId;
+    this.foldersTold = ""; // a freshly opened session is told again with its next prompt
+    writeFolderList(this.options.foldersFile, sessionId, folders);
+    if (JSON.stringify(folders) !== JSON.stringify(this.state.folders)) this.dispatch({ type: "folders_changed", folders });
+    this.options.onFolders?.(folders);
+  }
+
   private idlePi(): PiProcess {
     const pi = this.readyPi();
     if (this.state.run.phase !== "idle") throw new HostError("Pi is working. Stop it, or wait until it is done.");
@@ -293,6 +382,7 @@ export class AgentHost {
     const { messages } = await pi.request({ type: "get_messages" });
     this.dispatch({ type: "history_loaded", messages: this.blobs.externalize(messages), isStreaming: rpcState.isStreaming });
     this.dispatch({ type: "agent_status", status: { phase: "ready" }, session: toSessionInfo(rpcState) });
+    this.restoreFolders();
     await this.refreshUsage();
   }
 

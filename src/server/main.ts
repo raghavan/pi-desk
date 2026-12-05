@@ -2,13 +2,14 @@
  * Entry point: parse flags, start the agent host and the web server, and shut
  * both down cleanly on Ctrl+C.
  */
-import { existsSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { AgentHost } from "./agent-host.ts";
-import { hasParent, onParentGone, tellParent } from "./parent-link.ts";
+import { FolderStore } from "./folder-store.ts";
+import { hasParent, onParentGone, onParentMessage, tellParent } from "./parent-link.ts";
 import { buildDemoLaunch, buildPiLaunch } from "./pi-launch.ts";
 import { ReaderService } from "./reader/reader-service.ts";
 import { openInBrowser, projectFolderProblem } from "./startup.ts";
@@ -26,6 +27,7 @@ const { values } = parseArgs({
     ephemeral: { type: "boolean", default: false },
     demo: { type: "boolean", default: false },
     new: { type: "boolean", default: false },
+    "without-folder": { type: "boolean", default: false },
     open: { type: "boolean", default: false },
     help: { type: "boolean", short: "h", default: false },
   },
@@ -46,6 +48,7 @@ The app takes --project <dir>, --new and --demo. The options below are for the b
   --new             Start with a new session instead of reopening the last one
   --ephemeral       Do not save the session to disk
   --demo            Replay a recording instead of running Pi (no model, no tools)
+  --without-folder  The conversation has no project: --project is Pi Desk's own folder, and folders are added later
   --dev             Serve the UI with hot reload (same as "npm run dev")
 `);
   process.exit(0);
@@ -55,14 +58,26 @@ const port = values.port === undefined ? Number(process.env["PORT"] ?? DEFAULT_P
 if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`Invalid port: ${values.port}`);
 
 const projectDir = resolve(values.project ?? process.cwd());
+// Without a project the conversation lives in Pi Desk's own folder, which is made on first use.
+if (values["without-folder"]) mkdirSync(projectDir, { recursive: true });
 if (!existsSync(projectDir) || !statSync(projectDir).isDirectory()) fail(`Project folder not found: ${projectDir}`);
 const problem = projectFolderProblem(projectDir, homedir());
 if (problem) fail(problem);
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
+const reader = new ReaderService(projectDir);
+
+// The list of added folders, for the permission gate inside Pi. In a private folder of its own, removed on exit.
+const foldersDir = mkdtempSync(join(tmpdir(), "pi-desk-folders-"));
+
 const agent = new AgentHost({
   projectDir,
+  noFolder: values["without-folder"],
+  folderDialog: hasParent(),
+  foldersFile: join(foldersDir, "folders.json"),
+  ...(values.ephemeral || values.demo ? {} : { folderStore: new FolderStore() }),
+  onFolders: (folders) => reader.setFolders(folders),
   launch: (resumeSessionFile) =>
     values.demo
       ? buildDemoLaunch()
@@ -80,14 +95,24 @@ async function shutdown(): Promise<void> {
   if (shuttingDown) process.exit(1); // second Ctrl+C: leave immediately
   shuttingDown = true;
   await Promise.allSettled([agent.stop(), stopWeb?.(), stopReader?.()]);
+  rmSync(foldersDir, { recursive: true, force: true });
   process.exit(0);
 }
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
 onParentGone(() => void shutdown());
 
-const reader = new ReaderService(projectDir);
-const serve = (onPort: number) => startWebServer({ port: onPort, agent, reader, dev: values.dev, clientDir: join(repoRoot, "dist", "client") });
+// Started by the app, "Add folder" is the app's dialog; the chosen folder comes back over the same link.
+const chooseFolder = hasParent() ? () => tellParent({ type: "choose-folder" }) : undefined;
+onParentMessage((message) => {
+  try {
+    agent.addFolder(message.path);
+  } catch (err) {
+    agent.notice("error", err instanceof Error ? err.message : String(err));
+  }
+});
+const serve = (onPort: number) =>
+  startWebServer({ port: onPort, agent, reader, dev: values.dev, clientDir: join(repoRoot, "dist", "client"), ...(chooseFolder ? { chooseFolder } : {}) });
 const portWasChosen = values.port !== undefined || process.env["PORT"] !== undefined;
 
 let web: RunningWebServer;

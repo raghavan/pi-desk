@@ -29,6 +29,8 @@ export interface ReadFile {
 export class FileService {
   private readonly projectDir: string;
   private readonly extraRoots: string[];
+  /** Folders the user added to the conversation: readable like the project. */
+  private folders: readonly string[] = [];
 
   /** @param extraRoots folders outside the project that may be read too (already-trusted, read-only material). */
   constructor(projectDir: string, extraRoots: readonly string[] = []) {
@@ -42,9 +44,13 @@ export class FileService {
     });
   }
 
+  setFolders(folders: readonly string[]): void {
+    this.folders = [...folders];
+  }
+
   /** Where `raw` leads, if the reader may open it. Throws `FileError` otherwise. */
   resolve(raw: string): string {
-    const checked = resolveInProject(raw, { cwd: this.projectDir });
+    const checked = resolveInProject(raw, { cwd: this.projectDir, folders: this.folders });
     if (checked.inside) return checked.path;
     if (this.inExtraRoot(raw)) return realpathSync(raw);
     throw new FileError(`${raw} is outside the project folder, so the reader will not open it.`);

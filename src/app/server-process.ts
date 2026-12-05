@@ -29,6 +29,12 @@ export interface ServerOptions {
   demo?: boolean;
   /** Start with a new session instead of reopening the last one. */
   fresh?: boolean;
+  /** `projectDir` is Pi Desk's own folder for conversations that have no project. */
+  noFolder?: boolean;
+  /** Where the server keeps what it remembers between runs. */
+  stateDir?: string;
+  /** The page asked for the folder dialog ("Add folder"). */
+  onChooseFolder?: () => void;
   /** Receives everything the server prints (for the log file). */
   onOutput?: (text: string) => void;
   startupTimeoutMs?: number;
@@ -40,6 +46,8 @@ export interface RunningServer {
   projectDir: string;
   /** The server's process id (the agent and the language server are its children). */
   pid: number | null;
+  /** Add a folder the user chose in the app's dialog to the conversation. */
+  addFolder(path: string): void;
   /** Resolves when the process has gone, however that happened. */
   exited: Promise<{ code: number | null; signal: string | null }>;
   /** Ask it to shut down (it stops Pi first), and force it if it does not. */
@@ -61,10 +69,10 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
   const viaElectron = options.node === undefined;
   const child: ChildProcess = spawn(
     options.node ?? ownNode(),
-    [SERVER_ENTRY, "--project", options.projectDir, "--port", "0", ...(options.demo ? ["--demo"] : []), ...(options.fresh ? ["--new"] : [])],
+    [SERVER_ENTRY, "--project", options.projectDir, "--port", "0", ...(options.demo ? ["--demo"] : []), ...(options.fresh ? ["--new"] : []), ...(options.noFolder ? ["--without-folder"] : [])],
     {
       cwd: options.projectDir,
-      env: { ...process.env, ...(viaElectron ? { ELECTRON_RUN_AS_NODE: "1" } : {}) },
+      env: { ...process.env, ...(viaElectron ? { ELECTRON_RUN_AS_NODE: "1" } : {}), ...(options.stateDir !== undefined ? { PI_DESK_STATE_DIR: options.stateDir } : {}) },
       // The fourth channel is Node's message pipe: it gives the child `process.send`.
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     },
@@ -107,10 +115,12 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
     child.on("message", (message: unknown) => {
       if (!isToParent(message)) return;
       if (message.type === "failed") return fail(message.message);
+      if (message.type === "choose-folder") return void options.onChooseFolder?.();
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ url: message.url, projectDir: message.projectDir, pid: child.pid ?? null, exited, stop });
+      const addFolder = (path: string) => void (child.connected && child.send({ type: "add-folder", path }));
+      resolve({ url: message.url, projectDir: message.projectDir, pid: child.pid ?? null, addFolder, exited, stop });
     });
     // Exited before saying "ready": its last words are the best explanation there is.
     void exited.then(({ code }) => fail(outputTail.trim().split("\n").at(-1) || `The Pi Desk server exited with code ${code}.`));

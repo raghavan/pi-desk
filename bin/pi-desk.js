@@ -74,11 +74,21 @@ if (wantsHelp || useBrowser) {
     const index = process.argv.indexOf(flag);
     return index === -1 ? undefined : process.argv[index + 1];
   };
-  const project = resolve(flagValue("--project") ?? process.cwd());
+  const named = flagValue("--project");
+  const project = resolve(named ?? process.cwd());
   if (!existsSync(project) || !statSync(project).isDirectory()) fail(`project folder not found: ${project}`);
   const { projectFolderProblem } = await load("src/server/startup.ts");
   const problem = projectFolderProblem(project, homedir());
-  if (problem) fail(problem);
+  // A folder named with --project must be usable. Run from the home folder with
+  // no folder named, the app opens a conversation without one instead: folders
+  // can be added there at any time.
+  if (problem && named !== undefined) fail(problem);
+  const withoutFolder = problem !== null;
+  // For the tests: say what would be opened and stop, so that no window appears.
+  if (asked.has("--dry-run")) {
+    console.log(withoutFolder ? "  Would open Pi Desk without a folder." : `  Would open Pi Desk for ${project}`);
+    process.exit(0);
+  }
 
   const { APP_PATH, appIsCurrent, buildMacApp } = await load("scripts/make-mac-app.ts");
   if (!appIsCurrent()) {
@@ -91,7 +101,7 @@ if (wantsHelp || useBrowser) {
   // environment, so commands Pi runs later find the same tools you have here.
   // `--node` tells the app which Node to run the server with: this one.
   const { ELECTRON_RUN_AS_NODE: _unused, ...env } = process.env;
-  const app = spawn(join(APP_PATH, "Contents", "MacOS", "Electron"), ["--project", project, "--node", process.execPath, ...(asked.has("--demo") ? ["--demo"] : []), ...(asked.has("--new") ? ["--new"] : [])], {
+  const app = spawn(join(APP_PATH, "Contents", "MacOS", "Electron"), [...(withoutFolder ? [] : ["--project", project]), "--node", process.execPath, ...(asked.has("--demo") ? ["--demo"] : []), ...(asked.has("--new") ? ["--new"] : [])], {
     cwd: project,
     env,
     detached: true,
@@ -99,5 +109,5 @@ if (wantsHelp || useBrowser) {
   });
   app.on("error", (err) => fail(`could not start the app: ${err.message}`));
   app.unref();
-  console.log(`  Opened Pi Desk for ${project}`);
+  console.log(withoutFolder ? "  Opened Pi Desk without a folder. Add one from the header (or File → Add Folder to Conversation) when you need it." : `  Opened Pi Desk for ${project}`);
 }

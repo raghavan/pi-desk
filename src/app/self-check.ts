@@ -26,6 +26,10 @@ export interface SelfCheckHooks {
   openProject(dir: string): Promise<boolean>;
   /** The process id of the server the app started, or null if there is none. */
   serverPid(): number | null;
+  /** Was the app started without a project (as from the Dock)? */
+  withoutProject(): boolean;
+  /** Answer the "add folder" dialog in the user's place. Null restores the real dialog. */
+  answerFolderDialog(answer: (() => string | null) | null): void;
   /** The folder the "attach images" dialog must start in. */
   desktopDir(): string;
   /** Answer the "attach images" dialog in the user's place (a hidden app cannot click one). Null restores the real dialog. */
@@ -67,6 +71,30 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
   /** Run code in the page, the way the page's own scripts would. */
   const inPage = <T>(code: string): Promise<T> => win.webContents.executeJavaScript(code, true) as Promise<T>;
 
+  /**
+   * Press "+ folder": the app's dialog must be asked (here a stand-in answers
+   * it), and the folder chosen there must appear on the conversation. The page
+   * names no path at any point.
+   */
+  const addFolderCheck = async (): Promise<void> => {
+    const folder = join(dirname(reportFile), "added-folder");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "notes.md"), "# Notes\n");
+    let asked = 0;
+    hooks.answerFolderDialog(() => {
+      asked++;
+      return folder;
+    });
+    await inPage("document.querySelector('.folder-add')?.click()");
+    let chips = "";
+    for (let i = 0; i < 50 && !chips.includes("added-folder"); i++) {
+      await sleep(100);
+      chips = await inPage<string>("[...document.querySelectorAll('.folder-chip')].map((chip) => chip.getAttribute('title')).join(' | ')").catch(() => "");
+    }
+    hooks.answerFolderDialog(null);
+    check("Add folder asks the app's dialog once and the chosen folder joins the conversation", asked === 1 && chips.includes("added-folder"), `dialog asked ${asked} time(s); folders: ${chips || "(none)"}`);
+  };
+
   // What the page itself complains about, to explain a failed check.
   const complaints: string[] = [];
   win.webContents.on("console-message", (details) => {
@@ -88,6 +116,15 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
     await sleep(1500);
     const dockApps = dockAppsUnder(hooks.serverPid());
     check("nothing the app starts shows up in the Dock as an app of its own", dockApps.length === 0, dockApps.length === 0 ? "none" : dockApps.join(", "));
+
+    if (hooks.withoutProject()) {
+      // Started as from the Dock, with no project. Getting this far already shows that no
+      // folder dialog was put up: the app is hidden, so a dialog would never be answered.
+      check("started without a project, the app opens a conversation and asks for no folder", /no folder/.test(text) && /Add a folder from the header/.test(text), text.replace(/\s+/g, " ").slice(0, 160));
+      await addFolderCheck();
+      writeFileSync(reportFile, `${JSON.stringify(checks, null, 2)}\n`);
+      return checks.every((c) => c.ok);
+    }
 
     const powers = await inPage<string>("[typeof require, typeof process, typeof module, typeof Buffer, typeof globalThis.electron].join(',')");
     check("the page has no Node or Electron access", powers === "undefined,undefined,undefined,undefined,undefined", powers);
@@ -195,6 +232,8 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
       dialogSeen?.defaultPath === hooks.desktopDir() && /^\/blob\/[0-9a-f]{64}$/.test(attachedImage),
       `dialog ${dialogSeen ? `at ${dialogSeen.defaultPath === hooks.desktopDir() ? "the Desktop" : "another folder"}` : "never opened"}, image ${attachedImage ? "attached" : "not attached"}`,
     );
+
+    await addFolderCheck();
 
     // Last, because it tries to leave the page.
     await inPage("void (location.href = 'https://example.com/')").catch(() => undefined);

@@ -80,12 +80,12 @@ export class FakeChild extends EventEmitter implements ChildLike {
 /** A spawn function that hands out FakeChild instances and remembers them. */
 export function fakeSpawner(configure: (child: FakeChild, index: number) => void = () => {}) {
   const children: FakeChild[] = [];
-  const calls: Array<{ command: string; args: readonly string[]; cwd: string }> = [];
+  const calls: Array<{ command: string; args: readonly string[]; cwd: string; env: NodeJS.ProcessEnv }> = [];
   const spawn: SpawnFn = (command, args, options) => {
     const child = new FakeChild();
     configure(child, children.length);
     children.push(child);
-    calls.push({ command, args, cwd: options.cwd });
+    calls.push({ command, args, cwd: options.cwd, env: options.env });
     return child;
   };
   return { spawn, children, calls };

@@ -26,9 +26,10 @@ export interface AppCheckResult {
  * @param bundle Check the built `Pi Desk.app` (what the `pi-desk` command opens) instead of
  *               running the source through the Electron binary. `npm run app:check -- --bundle`.
  * @param realPi Start the real Pi instead of the recording. `npm run app:check -- --real-pi`.
+ * @param noProject Start the app with no project folder, as from the Dock or Finder. `-- --no-project`.
  * @param fromDock Start the app the way the Dock does, without naming a Node to run the server with. `-- --from-dock`.
  */
-export function runAppCheck(options: { bundle?: boolean; realPi?: boolean; fromDock?: boolean; timeoutMs?: number; onSpawn?: (pid: number) => void } = {}): Promise<AppCheckResult> {
+export function runAppCheck(options: { bundle?: boolean; realPi?: boolean; fromDock?: boolean; noProject?: boolean; timeoutMs?: number; onSpawn?: (pid: number) => void } = {}): Promise<AppCheckResult> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-desk-app-check-")));
   const project = join(dir, "project");
   mkdirSync(join(project, "src"), { recursive: true });
@@ -39,7 +40,8 @@ export function runAppCheck(options: { bundle?: boolean; realPi?: boolean; fromD
   const main = fileURLToPath(new URL("../src/app/main.ts", import.meta.url));
   // `realPi` starts the real agent instead of the recording (no prompt is sent, so no model call).
   // `fromDock` leaves out `--node`, as when the app is opened from the Dock or Finder rather than by the `pi-desk` command.
-  const flags = ["--project", project, ...(options.fromDock ? [] : ["--node", process.execPath]), ...(options.realPi ? [] : ["--demo"]), "--self-check", report];
+  // `noProject` names no folder at all: the app must open a conversation without one, and without asking.
+  const flags = [...(options.noProject ? [] : ["--project", project]), ...(options.fromDock ? [] : ["--node", process.execPath]), ...(options.realPi ? [] : ["--demo"]), "--self-check", report];
   const [binary, args] = options.bundle
     ? [fileURLToPath(new URL("../dist/mac/Pi Desk.app/Contents/MacOS/Electron", import.meta.url)), flags]
     : [electronBinary as unknown as string, [main, ...flags]];
@@ -48,7 +50,8 @@ export function runAppCheck(options: { bundle?: boolean; realPi?: boolean; fromD
     cwd: dir,
     // The app must start as an app, even if this script was itself started from one.
     // Sessions go to the temp folder too, so a `--real-pi` run leaves nothing in your Pi session store.
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, PI_CODING_AGENT_SESSION_DIR: join(dir, "sessions") },
+    // So does everything Pi Desk itself remembers (added folders, the folder for conversations without a project).
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, PI_CODING_AGENT_SESSION_DIR: join(dir, "sessions"), PI_DESK_STATE_DIR: join(dir, "state") },
     stdio: ["ignore", "pipe", "pipe"],
   });
   if (child.pid !== undefined) options.onSpawn?.(child.pid);
@@ -68,7 +71,7 @@ export function runAppCheck(options: { bundle?: boolean; realPi?: boolean; fromD
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const result = await runAppCheck({ bundle: process.argv.includes("--bundle"), realPi: process.argv.includes("--real-pi"), fromDock: process.argv.includes("--from-dock") });
+  const result = await runAppCheck({ bundle: process.argv.includes("--bundle"), realPi: process.argv.includes("--real-pi"), fromDock: process.argv.includes("--from-dock"), noProject: process.argv.includes("--no-project") });
   for (const check of result.checks) console.log(`${check.ok ? "PASS" : "FAIL"}  ${check.name}  — ${check.detail}`);
   if (result.checks.length === 0) console.log(`FAIL  the app did not produce a report (exit code ${result.exitCode})\n${result.output.slice(-1500)}`);
   if (result.screenshot) console.log(`screenshot: ${result.screenshot}`);

@@ -16,7 +16,24 @@ export type ToParent =
   /** Listening. `url` carries the one-time token; the app opens it and keeps it out of logs. */
   | { type: "ready"; url: string; projectDir: string }
   /** Could not start. `message` is safe to show to the user. */
-  | { type: "failed"; message: string };
+  | { type: "failed"; message: string }
+  /** The user pressed "Add folder": show the folder dialog. The answer comes back as `FromParent`. */
+  | { type: "choose-folder" };
+
+/** What the app tells the server it started. */
+export type FromParent =
+  /** The folder the user chose in the app's own dialog, to be added to the conversation. */
+  { type: "add-folder"; path: string };
+
+/** Listen for the app's messages. Anything that is not a well-formed `FromParent` is ignored. */
+export function onParentMessage(handle: (message: FromParent) => void): void {
+  if (typeof process.send !== "function") return;
+  process.on("message", (value: unknown) => {
+    if (typeof value !== "object" || value === null) return;
+    const v = value as Record<string, unknown>;
+    if (v["type"] === "add-folder" && typeof v["path"] === "string") handle({ type: "add-folder", path: v["path"] });
+  });
+}
 
 export function hasParent(): boolean {
   return typeof process.send === "function";
@@ -38,5 +55,6 @@ export function isToParent(value: unknown): value is ToParent {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
   if (v["type"] === "ready") return typeof v["url"] === "string" && typeof v["projectDir"] === "string";
+  if (v["type"] === "choose-folder") return true;
   return v["type"] === "failed" && typeof v["message"] === "string";
 }

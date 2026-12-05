@@ -27,6 +27,11 @@ export interface Connection {
   switchSession(path: string): void;
   setModel(provider: string, modelId: string): void;
   setThinking(level: string): void;
+  /** Ask the app for its folder dialog; what is chosen there is added to the conversation. */
+  chooseFolder(): void;
+  /** Add a folder by path (the browser form, which has no folder dialog). */
+  addFolder(path: string): void;
+  removeFolder(path: string): void;
   /** Ask the server a question for the reader pane. Rejects with a message fit to show. */
   query<Q extends Query>(query: Q): Promise<AnswerFor<Q>>;
   close(): void;
@@ -112,6 +117,9 @@ export function connect(store: Store<UiState, UiAction>, url = defaultUrl()): Co
     switchSession: (path) => send({ kind: "switch_session", path }),
     setModel: (provider, modelId) => send({ kind: "set_model", provider, modelId }),
     setThinking: (level) => send({ kind: "set_thinking", level }),
+    chooseFolder: () => send({ kind: "choose_folder" }),
+    addFolder: (path) => send({ kind: "add_folder", path }),
+    removeFolder: (path) => send({ kind: "remove_folder", path }),
     query<Q extends Query>(query: Q): Promise<AnswerFor<Q>> {
       return new Promise<AnswerFor<Q>>((resolve, reject) => {
         if (ws === null || ws.readyState !== WebSocket.OPEN) return reject(new Error("Not connected to the server."));

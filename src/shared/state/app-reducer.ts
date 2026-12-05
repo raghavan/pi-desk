@@ -45,6 +45,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     }
     case "history_loaded":
       return loadHistory(state, action.messages, action.isStreaming);
+    case "folders_changed":
+      return { ...state, folders: action.folders };
     case "pi_event":
       return reducePiEvent(state, action.event);
     case "session_usage":

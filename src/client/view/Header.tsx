@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { folderName, parseFolderNote } from "../../shared/folders.ts";
 import type { ModelsAnswer, SessionSummary } from "../../shared/queries.ts";
 import { parseViewing } from "../../shared/viewing.ts";
 import type { Connection } from "../net/connection.ts";
@@ -8,6 +9,60 @@ import { groupModels, relativeTime, sessionTitle, usageSummary } from "../view-m
 import { plural } from "../view-model/tool-card.ts";
 
 type Open = "sessions" | "model" | null;
+
+/**
+ * The folders added to this conversation, and the way to add one. In the Mac
+ * app the button opens the Mac's folder dialog. In a browser there is no such
+ * dialog to ask, so the button turns into a box for the folder's path.
+ */
+function Folders({ folders, dialog, connection }: { folders: string[]; dialog: boolean; connection: Connection }) {
+  const [typing, setTyping] = useState(false);
+  const [path, setPath] = useState("");
+  const close = () => {
+    setTyping(false);
+    setPath("");
+  };
+  return (
+    <span className="folders">
+      {folders.map((folder) => (
+        <span key={folder} className="folder-chip" title={folder}>
+          {folderName(folder)}
+          <button type="button" className="folder-remove" aria-label={`Remove ${folder} from this conversation`} title="Remove from this conversation" onClick={() => connection.removeFolder(folder)}>
+            ×
+          </button>
+        </span>
+      ))}
+      {typing ? (
+        <form
+          className="folder-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (path.trim() !== "") connection.addFolder(path.trim());
+            close();
+          }}
+        >
+          <input
+            autoFocus
+            value={path}
+            placeholder="/full/path/to/a/folder"
+            aria-label="Folder to add to this conversation"
+            onChange={(event) => setPath(event.target.value)}
+            onBlur={close}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.stopPropagation(); // Esc here closes the box; it must not also stop a run
+              close();
+            }}
+          />
+        </form>
+      ) : (
+        <button type="button" className="folder-add" title="Let Pi work in another folder too. Folders can be added and removed at any time." onClick={() => (dialog ? connection.chooseFolder() : setTyping(true))}>
+          + folder
+        </button>
+      )}
+    </span>
+  );
+}
 
 export function Header({ ui, connection, busy }: { ui: UiState; connection: Connection; busy: boolean }) {
   const app = ui.app;
@@ -19,14 +74,15 @@ export function Header({ ui, connection, busy }: { ui: UiState; connection: Conn
 
   // What this session is about: its name, or the first thing you asked in it.
   const first = app?.timeline.find((item) => item.kind === "user");
-  const title = app?.session?.sessionName ?? (first?.kind === "user" ? parseViewing(first.text).message.trim().split("\n")[0] : "") ?? "";
+  const title = app?.session?.sessionName ?? (first?.kind === "user" ? parseViewing(parseFolderNote(first.text).message).message.trim().split("\n")[0] : "") ?? "";
 
   return (
     <header className="header">
       <span className="brand">π desk</span>
-      <span className="project" title={app?.project.cwd}>
-        {app ? shortPath(app.project.cwd) : ""}
+      <span className="project" title={app?.project.noFolder ? "This conversation has no project folder. Add folders as you need them." : app?.project.cwd}>
+        {app ? (app.project.noFolder ? "no folder" : shortPath(app.project.cwd)) : ""}
       </span>
+      {ready && app && <Folders folders={app.folders} dialog={app.project.folderDialog === true} connection={connection} />}
       {ready && (
         <Dropdown label={title === "" ? "new session" : title} title="Sessions of this project" className="session-button" open={open === "sessions"} onToggle={() => setOpen(open === "sessions" ? null : "sessions")} onClose={() => setOpen(null)}>
           <SessionMenu connection={connection} busy={busy} onDone={() => setOpen(null)} />

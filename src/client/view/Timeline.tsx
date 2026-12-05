@@ -1,4 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { folderName, parseFolderNote } from "../../shared/folders.ts";
 import { blobPath } from "../../shared/images.ts";
 import type { ImageRef } from "../../shared/images.ts";
 import type { PermissionChoice } from "../../shared/permission-wire.ts";
@@ -21,6 +22,8 @@ export interface TimelineProps {
   tools: Tools;
   permissions: PermissionRequest[];
   cwd: string;
+  /** The conversation has no project folder (see `ProjectInfo.noFolder`). */
+  noFolder?: boolean;
   run: RunState | null;
   loaded: boolean;
   onPermission: OnPermission;
@@ -30,7 +33,7 @@ export interface TimelineProps {
 }
 
 export function Timeline(props: TimelineProps) {
-  const { items, tools, permissions, cwd, run, loaded, onPermission, onOpenFile, fileIndex } = props;
+  const { items, tools, permissions, cwd, run, loaded, onPermission, onOpenFile, fileIndex, noFolder } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
 
@@ -58,7 +61,7 @@ export function Timeline(props: TimelineProps) {
   return (
     <div className="timeline" ref={scroller}>
       <div className="column" role="log" aria-live="polite">
-        {loaded && items.length === 0 && <p className="empty">Ask Pi something about this project to begin.</p>}
+        {loaded && items.length === 0 && <p className="empty">{noFolder ? "Ask Pi anything to begin. Add a folder from the header when Pi should work with files." : "Ask Pi something about this project to begin."}</p>}
         {items.map((item) => (
           <Item key={item.id} item={item} tools={tools} permissions={permissions} cwd={cwd} live={busy && item.id === lastId} onPermission={onPermission} onOpenFile={onOpenFile} fileIndex={fileIndex} />
         ))}
@@ -136,10 +139,18 @@ function Lightbox({ image, onClose }: { image: ImageRef; onClose: () => void }) 
 }
 
 function UserBody({ text, images, onOpenFile }: { text: string; images: ImageRef[] | undefined; onOpenFile: OnOpenFile }) {
-  const { viewing, message } = parseViewing(text);
+  // The server may have put a line about added folders in front; it is drawn as a label, like the viewing header.
+  const note = parseFolderNote(text);
+  const { viewing, message } = parseViewing(note.message);
   const [enlarged, setEnlarged] = useState<ImageRef | null>(null);
   return (
     <div className="body">
+      {note.folders && (
+        <span className="viewing-chip sent folder-note" title={note.folders.join("\n")}>
+          <span className="viewing-label">folders</span>
+          {note.folders.length === 0 ? "none" : note.folders.map(folderName).join(", ")}
+        </span>
+      )}
       {images && images.length > 0 && (
         <div className="msg-images">
           {images.map((image, i) => (

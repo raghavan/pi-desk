@@ -100,7 +100,7 @@ describe("the pi-desk command", () => {
   }, 20_000);
 
   it("in its app form, checks the folder in the terminal before any window opens", async () => {
-    // No --browser here. Both cases stop at the check, so no app is started.
+    // No --browser here. Every case stops before the app is started (`--dry-run` where it would be).
     const appForm = (cwd: string, args: string[]) =>
       new Promise<{ output: string; exit: number | null }>((done) => {
         const child = spawn(process.execPath, [launcher, ...args], { cwd, env: { ...process.env, HOME: join(base, "home") } });
@@ -110,11 +110,17 @@ describe("the pi-desk command", () => {
         child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
         child.on("exit", (code) => done({ output, exit: code }));
       });
-    const atHome = await appForm(join(base, "home"), []);
-    expect(atHome).toMatchObject({ exit: 1, output: expect.stringContaining("is your home folder") });
+    // Run from the home folder with no folder named: a conversation without a folder, not an error.
+    const atHome = await appForm(join(base, "home"), ["--dry-run"]);
+    expect(atHome).toMatchObject({ exit: 0, output: expect.stringContaining("Would open Pi Desk without a folder.") });
+    const inProject = await appForm(join(base, "home/code/app"), ["--dry-run"]);
+    expect(inProject).toMatchObject({ exit: 0, output: expect.stringContaining(`Would open Pi Desk for ${join(base, "home/code/app")}`) });
+    // Naming the home folder as the project is still refused.
+    const homeNamed = await appForm(join(base, "home/code/app"), ["--project", join(base, "home")]);
+    expect(homeNamed).toMatchObject({ exit: 1, output: expect.stringContaining("is your home folder") });
     const missing = await appForm(join(base, "home/code/app"), ["--project", join(base, "no-such-folder")]);
     expect(missing).toMatchObject({ exit: 1, output: expect.stringContaining("project folder not found") });
-    expect(atHome.output + missing.output).not.toContain("Opened Pi Desk");
+    expect(atHome.output + inProject.output + homeNamed.output + missing.output).not.toContain("Opened Pi Desk");
   }, 20_000);
 
   it("takes a free port when the usual one is busy, so two projects can run side by side", async () => {

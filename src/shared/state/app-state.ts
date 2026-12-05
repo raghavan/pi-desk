@@ -35,6 +35,15 @@ export interface ModelRef {
   imageInput?: boolean;
 }
 
+export interface ProjectInfo {
+  /** Pi's working folder. */
+  cwd: string;
+  /** The conversation was started without a project: `cwd` is Pi Desk's own empty folder, and work happens in added folders. */
+  noFolder?: boolean;
+  /** "Add folder" opens the Mac's folder dialog (the app). Otherwise the page asks for a path (the browser form). */
+  folderDialog?: boolean;
+}
+
 export interface SessionInfo {
   sessionId: string;
   sessionFile?: string;
@@ -180,7 +189,9 @@ export interface Diagnostics {
 }
 
 export interface AppState {
-  project: { cwd: string };
+  project: ProjectInfo;
+  /** Folders added to the conversation besides the project folder: real, absolute paths. */
+  folders: string[];
   agent: AgentStatus;
   session: SessionInfo | null;
   /** `null` until Pi has been asked. */
@@ -211,11 +222,14 @@ export type AppAction =
   | { type: "permission_closed"; requestId: string }
   /** The gate reports what it decided for one tool call. */
   | { type: "tool_permission"; toolCallId: string; decision: GateDecision }
-  | { type: "notice"; level: NoticeItem["level"]; text: string };
+  | { type: "notice"; level: NoticeItem["level"]; text: string }
+  /** The whole list of added folders, after one was added or removed, or another session was opened. */
+  | { type: "folders_changed"; folders: string[] };
 
-export function initialAppState(project: { cwd: string }): AppState {
+export function initialAppState(project: ProjectInfo): AppState {
   return {
     project,
+    folders: [],
     agent: { phase: "starting" },
     session: null,
     usage: null,

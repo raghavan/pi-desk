@@ -51,6 +51,11 @@ export function App({ store, connection }: { store: Store<UiState, UiAction>; co
   useEffect(() => {
     if (ready && runPhase === "idle") refreshFiles();
   }, [ready, runPhase, refreshFiles]);
+  // A folder was added or removed: its files join or leave the list.
+  const folderList = app?.folders.join("\n") ?? "";
+  useEffect(() => {
+    if (ready) refreshFiles();
+  }, [ready, folderList, refreshFiles]);
   const fileIndex = useMemo(() => (files ? buildFileIndex(files, cwd) : null), [files, cwd]);
 
   // What the reader is showing goes with the next prompt, unless switched off.
@@ -169,6 +174,7 @@ export function App({ store, connection }: { store: Store<UiState, UiAction>; co
         <div className="chat">
           <Timeline
             items={app?.timeline ?? []}
+            noFolder={app?.project.noFolder === true}
             tools={tools}
             permissions={permissions}
             onPermission={connection.answerPermission}

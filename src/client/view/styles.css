@@ -1539,3 +1539,82 @@ button.icon:focus-visible,
   border-radius: 6px;
   box-shadow: 0 20px 60px #000a;
 }
+
+/* ---- folders added to the conversation ---- */
+
+.folders {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.folder-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  max-width: 12rem;
+  padding: 0 0.15rem 0 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.folder-remove {
+  flex: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.folder-remove:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.folder-add {
+  padding: 0 0.5rem;
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.folder-add:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.folder-add:focus-visible,
+.folder-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.folder-form input {
+  width: 18rem;
+  padding: 0.05rem 0.5rem;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  outline: 0;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.folder-note {
+  cursor: default;
+}

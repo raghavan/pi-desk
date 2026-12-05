@@ -51,7 +51,11 @@ export function relativeTime(iso: string, now: number): string {
 /** What a session is called in the list: its name if it has one, else how it began. */
 export function sessionTitle(session: Pick<SessionSummary, "name" | "firstMessage">): string {
   // A first message may start with the "viewing" header; the question after it is the better title.
-  const began = session.firstMessage.replace(/^\[Viewing [^\]]*\]\s*/, "").trim();
+  // Leave out what the app put in front of the message: the note about added folders, then the viewing header.
+  const began = session.firstMessage
+    .replace(/^\[(?:Folders added to this conversation: [^\]]*|No folders are added to this conversation any more\.)\]\s*/, "")
+    .replace(/^\[Viewing [^\]]*\]\s*/, "")
+    .trim();
   return session.name?.trim() || began || "Empty session";
 }
 

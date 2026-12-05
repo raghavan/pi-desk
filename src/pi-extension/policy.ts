@@ -68,6 +68,10 @@ export interface PolicyEnv {
   cwd: string;
   /** For `~`. Defaults to the real home directory. */
   home?: string;
+  /** Folders the user added to the conversation. File tools may work in them as in the project folder. */
+  folders?: readonly string[];
+  /** Places no file tool may touch, even inside an added folder: where Pi Desk keeps the list of added folders. */
+  sealed?: readonly string[];
 }
 
 export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grants: ReadonlySet<string>): Verdict {
@@ -84,7 +88,7 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
       return block(`The path given to "${toolName}" is not text.`);
     } else {
       const checked = resolveInProject(raw, env);
-      if (!checked.inside) return block(outsideReason(checked.shown, env.cwd));
+      if (!checked.inside) return block(outsideReason(checked.shown, env));
       path = checked.path;
     }
   }
@@ -145,12 +149,12 @@ export function resolveInProject(raw: string, env: PolicyEnv): PathCheck {
   }
   if (absolute.includes("\0")) return { inside: false, shown: raw };
   try {
-    const root = realpathSync(env.cwd);
     const real = realLocation(absolute);
-    if (real !== null && (real === root || real.startsWith(root.endsWith(sep) ? root : root + sep))) {
-      return { inside: true, path: absolute };
-    }
-    return { inside: false, shown: real ?? absolute };
+    if (real === null) return { inside: false, shown: absolute };
+    if ((env.sealed ?? []).some((place) => within(real, realOrSelf(place)))) return { inside: false, shown: real };
+    // The project folder, then each folder the user added. Each is judged by where it really is.
+    const roots = [realpathSync(env.cwd), ...(env.folders ?? []).map(realOrSelf)];
+    return roots.some((root) => within(real, root)) ? { inside: true, path: absolute } : { inside: false, shown: real };
   } catch {
     // Could not examine the filesystem (permissions, a loop of links): not provably inside.
     return { inside: false, shown: absolute };
@@ -207,8 +211,21 @@ function globCanLeave(glob: string): boolean {
   return pattern.startsWith("/") || pattern.startsWith("~") || pattern.split(/[\\/]/).includes("..");
 }
 
-function outsideReason(shown: string, cwd: string): string {
-  return `Pi Desk only lets file tools work inside the project folder (${cwd}). "${shown}" is outside it. The user was not asked; do not retry with another spelling of the path.`;
+function outsideReason(shown: string, env: PolicyEnv): string {
+  const added = env.folders ?? [];
+  const where = added.length === 0 ? `inside the project folder (${env.cwd})` : `inside the project folder (${env.cwd}) and the folders the user added (${added.join(", ")})`;
+  return `Pi Desk only lets file tools work ${where}. "${shown}" is outside ${added.length === 0 ? "it" : "them"}. The user was not asked; do not retry with another spelling of the path. If the work needs that place, tell the user: they can add a folder to this conversation in Pi Desk at any time.`;
+}
+
+const within = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+
+/** `realpath`, or the path as given when it cannot be resolved (it then matches nothing that exists). */
+function realOrSelf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
 }
 
 function block(reason: string): Verdict {

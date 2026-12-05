@@ -17,7 +17,8 @@ https://github.com/user-attachments/assets/4a0c8b6b-e6ae-418d-832d-16cd8be27556
 
 Status: **all planned phases built** — the agent (Phases 1 to 3), the Mac app (R1), the reader with navigation
 (R2, R3), the reader tied to the agent (R4), and sessions and polish (R5). Images can be attached to a prompt
-(added after the plan). See [PLAN.md](PLAN.md).
+(added after the plan), and a conversation can start without a folder and take folders at any time. See
+[PLAN.md](PLAN.md).
 
 ## The header
 
@@ -68,6 +69,35 @@ current model is not listed as taking images, the prompt box says so.
 
 In the browser form (`pi-desk --browser`) the button opens the browser's own dialog, and a web page cannot choose
 the folder that starts in.
+
+## Folders
+
+A conversation does not need a folder to start, and can take more than one.
+
+| You do | What happens |
+|---|---|
+| Open the app from the Dock or Finder, or run `pi-desk` in your home folder | A conversation opens at once. It asks for no folder; the header says "no folder" |
+| Run `pi-desk` inside a project | The conversation has that project as its folder, as before |
+| Press **+ folder** in the header, or **File → Add Folder to Conversation… (⇧⌘O)** | The Mac's folder dialog opens. The folder you choose is added to the conversation |
+| Press the × on a folder in the header | The folder is removed |
+
+Folders can be added and removed at any point, also while Pi is working: the change counts from Pi's next step.
+
+- In an added folder Pi may do what it may do in the project: read and search without asking, and change files
+  or run commands only after you allow it. Everywhere else stays blocked.
+- Pi is told about the change with your next message. The message shows a small "folders" label for it.
+- Pi's own working folder does not move, so Pi names files in an added folder by their full path.
+- The folders belong to the conversation. Open it again later and they are back; a new session starts with none.
+- Your home folder, and any folder that contains it, cannot be added.
+- The reader lists and opens files of added folders too (⌘P).
+
+In the app the folder always comes from the Mac's own dialog. The page can ask for that dialog but cannot name a
+folder itself, so nothing shown in the window can add a folder you did not pick. In the browser form
+(`pi-desk --browser`) there is no such dialog, and **+ folder** asks for the folder's path instead.
+
+Which folders belong to which conversation is kept in `~/Library/Application Support/Pi Desk/session-folders.json`.
+Conversations without a project live in `conversations/` beside it; that folder is Pi's working folder for them
+and stays empty.
 
 ## What leaves your machine
 
@@ -159,8 +189,9 @@ pi-desk
 The Pi Desk app opens on that folder and the terminal is free again. `Enter` sends, `Shift+Enter` adds a line,
 `Esc` stops. Quit the app to stop the agent.
 
-- The project is the folder you are in (or `--project <dir>`). It will not start in your home folder or a folder
-  that contains it: the agent can read everything in its project without asking.
+- The project is the folder you are in (or `--project <dir>`). Your home folder, or a folder that contains it,
+  cannot be a project: the agent can read everything in its project without asking. Run there with no folder
+  named, `pi-desk` opens a conversation without a folder instead (see [Folders](#folders)).
 - It reopens the project's last session. `pi-desk --new` starts with a new one instead; the session menu in
   the header switches at any time.
 - **File → Open Folder… (⌘O)** and **File → Open Recent** switch the window to another project.
@@ -168,8 +199,9 @@ The Pi Desk app opens on that folder and the terminal is free again. `Enter` sen
 - `pi-desk --browser` runs the server in the terminal and uses a browser tab instead of the app.
   `pi-desk --demo` plays the recording. `pi-desk --help` lists the options.
 - The first run builds `dist/mac/Pi Desk.app` (a copy of Electron with our name and icon, pointing at this folder).
-  You can also start it from Finder, but start it with `pi-desk` for now: an app started from Finder does not
-  get your terminal's `PATH`, so commands Pi runs may not find your tools.
+  You can also start it from Finder or keep it in the Dock: it then opens a conversation without a folder.
+  An app started that way does not get your terminal's `PATH`, so commands Pi runs may not find all your tools;
+  starting with `pi-desk` avoids that.
 - The server's log is at `~/Library/Logs/Pi Desk/server.log` (Help → Show Server Log in Finder).
 - `npm link` makes the command point at this folder, so the folder must stay where it is. Remove the command with
   `npm unlink -g pi-desk`.
@@ -236,6 +268,7 @@ src/shared/     contract + state, used by both sides (pure, no I/O)
   permission-wire.ts  the strings the permission gate and the server exchange through Pi
   queries.ts          the reader's questions and their answers
   images.ts           attached images: limits, reading the kind from the bytes, references instead of data
+  folders.ts          the line that tells Pi which folders were added to the conversation
   viewing.ts          the "what you are viewing" header of a prompt: writing and reading it
   state/              AppState, actions, and the reducer
 bin/pi-desk.js  the `pi-desk` command: checks, builds what is stale, opens the app (or the server with --browser)
@@ -251,6 +284,7 @@ src/server/     Node process
   agent-host.ts       owns the state, supervises Pi, fans out to browsers
   web-server.ts       HTTP + WebSocket on 127.0.0.1, Host/Origin/token checks; image upload and serving
   blob-store.ts       image bytes, in memory, by content hash
+  folder-store.ts     which folders were added to which session (one JSON file in Pi Desk's settings folder)
   pi-launch.ts        how Pi is started (flags, tool allowlist, environment)
   startup.ts          project-folder check, opening the browser
   session-list.ts     lists Pi's stored sessions for the project (through Pi's SDK, read-only)
@@ -265,6 +299,7 @@ src/server/     Node process
 src/pi-extension/     code Pi loads into its own process
   policy.ts           what may run, what is refused, what must ask (pure)
   permission-gate.ts  applies the policy to every tool call and asks you
+  folder-list.ts      the added folders, as the server writes them and the gate reads them
 src/demo/             a stand-in for Pi that replays a recording (`npm run demo`)
 src/client/     browser
   net/                WebSocket with reconnect; image upload

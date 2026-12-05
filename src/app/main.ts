@@ -42,6 +42,12 @@ let origin: string | null = null;
 let quitting = false;
 
 const recentsFile = () => join(app.getPath("userData"), "recent-projects.json");
+/** Where Pi Desk keeps what it remembers. The checks point it at a temporary folder. */
+const stateDirectory = () => process.env["PI_DESK_STATE_DIR"] || app.getPath("userData");
+/** Pi's working folder for conversations that have no project. It stays empty: work happens in folders added later. */
+const homeBase = () => join(stateDirectory(), "conversations");
+/** Is the server that is running one for a conversation without a project? */
+let withoutProject = false;
 const logFile = () => join(app.getPath("logs"), "server.log");
 
 // ---- lock-down, applied to every page the app ever creates --------------------
@@ -123,20 +129,32 @@ function createWindow(ses: Session): BrowserWindow {
 // ---- projects -----------------------------------------------------------------
 
 /** Start a server for `dir` and point the window at it. Returns false if that folder could not be opened. */
-async function openProject(dir: string): Promise<boolean> {
+async function openProject(dir: string, noFolder = false): Promise<boolean> {
   if (!win) return false;
-  const problem = projectFolderProblem(dir, homedir());
+  const problem = noFolder ? null : projectFolderProblem(dir, homedir());
   if (problem) return report("Pi Desk cannot use that folder", problem);
+  // The folder for conversations without a project is Pi Desk's own; it is made on first use.
+  // (It must exist before the server starts: a process cannot be started in a folder that is not there.)
+  if (noFolder) mkdirSync(dir, { recursive: true });
 
   const previous = server;
   server = null;
   origin = null;
-  await win.loadURL(page(`Starting Pi Desk for ${escapeHtml(basename(dir))}…`));
+  await win.loadURL(page(noFolder ? "Starting Pi Desk…" : `Starting Pi Desk for ${escapeHtml(basename(dir))}…`));
   await previous?.stop();
 
   let started: RunningServer;
   try {
-    started = await startServer({ projectDir: dir, node: args.node, demo: args.demo, fresh: args.fresh, onOutput: log });
+    started = await startServer({
+      projectDir: dir,
+      node: args.node,
+      demo: args.demo,
+      fresh: args.fresh,
+      noFolder,
+      stateDir: stateDirectory(),
+      onChooseFolder: () => void addFolderFromDialog(),
+      onOutput: log,
+    });
   } catch (err) {
     await win?.loadURL(page("No project open. Choose File → Open Folder… (⌘O)."));
     return report("Pi Desk could not start", err instanceof ServerStartError ? err.message : String(err));
@@ -150,13 +168,39 @@ async function openProject(dir: string): Promise<boolean> {
   origin = new URL(started.url).origin;
   void started.exited.then(() => onServerExit(started));
   await win.loadURL(started.url); // the token in this address becomes a cookie, then the server redirects to "/"
-  win.setTitle(`${basename(started.projectDir)} — Pi Desk`);
-  win.setRepresentedFilename(started.projectDir);
-  if (!checking) {
+  withoutProject = noFolder;
+  win.setTitle(noFolder ? "Pi Desk" : `${basename(started.projectDir)} — Pi Desk`);
+  win.setRepresentedFilename(noFolder ? "" : started.projectDir);
+  if (!checking && !noFolder) {
     saveRecents(recentsFile(), addRecent(loadRecents(recentsFile()), started.projectDir));
     buildMenu();
   }
   return true;
+}
+
+/** Set by the self-check, which cannot click through a real dialog: it names the folder in the dialog's place. */
+let folderStandIn: (() => string | null) | null = null;
+
+/**
+ * "Add folder": the Mac's folder dialog, then the choice goes to the server.
+ * The page can ask for this dialog but never names the folder itself, so
+ * nothing a page does can add a folder you did not pick.
+ */
+async function addFolderFromDialog(): Promise<void> {
+  if (!win || !server) return;
+  const target = server;
+  let chosen: string | null | undefined;
+  if (folderStandIn) chosen = folderStandIn();
+  else {
+    const result = await dialog.showOpenDialog(win, {
+      title: "Add a folder to this conversation",
+      message: "Choose a folder Pi may work in. You can add more, or remove it, at any time.",
+      buttonLabel: "Add",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    chosen = result.canceled ? null : result.filePaths[0];
+  }
+  if (chosen && server === target) target.addFolder(chosen);
 }
 
 async function chooseFolder(): Promise<void> {
@@ -177,7 +221,7 @@ async function switchTo(dir: string): Promise<void> {
   if (server && server.projectDir !== dir) {
     const { response } = await dialog.showMessageBox(win, {
       type: "question",
-      message: `Close ${basename(server.projectDir)} and open ${basename(dir)}?`,
+      message: withoutProject ? `Leave this conversation and open ${basename(dir)}?` : `Close ${basename(server.projectDir)} and open ${basename(dir)}?`,
       detail: "If Pi is working in the current project, it will be stopped.",
       buttons: ["Open", "Cancel"],
       defaultId: 0,
@@ -221,8 +265,11 @@ function buildMenu(): void {
     {
       label: "File",
       submenu: [
+        { label: "Add Folder to Conversation…", accelerator: "CmdOrCtrl+Shift+O", click: () => void addFolderFromDialog() },
+        { type: "separator" },
         { label: "Open Folder…", accelerator: "CmdOrCtrl+O", click: () => void chooseFolder() },
         { label: "Open Recent", submenu: openRecent },
+        { label: "Conversation Without a Folder", click: () => void openProject(homeBase(), true) },
         { type: "separator" },
         { role: "close" },
       ],
@@ -295,25 +342,32 @@ async function start(): Promise<void> {
   win = createWindow(ses);
   const window = win;
 
+  /** Run the self-check against whatever was opened, write the report and quit. */
+  async function finishSelfCheck(opened: boolean): Promise<void> {
+    const reportFile = args.selfCheck ?? "";
+    const hooks = {
+      origin: () => origin,
+      openProject,
+      desktopDir: () => app.getPath("desktop"),
+      serverPid: () => server?.pid ?? null,
+      withoutProject: () => withoutProject,
+      answerFolderDialog: (answer: (() => string | null) | null) => void (folderStandIn = answer),
+      answerImageDialog: (answer: ((options: OpenDialogOptions) => string[]) | null) => void (dialogStandIn = answer),
+    };
+    const passed = opened && (await runSelfCheck(window, ses, hooks, reportFile, reportFile.replace(/\.json$/, ".png")));
+    quitting = true;
+    await stopServer();
+    app.exit(passed ? 0 : 1);
+  }
+
   if (args.project !== undefined) {
     const opened = await openProject(args.project);
-    if (checking) {
-      const reportFile = args.selfCheck ?? "";
-      const hooks = {
-        origin: () => origin,
-        openProject,
-        desktopDir: () => app.getPath("desktop"),
-        serverPid: () => server?.pid ?? null,
-        answerImageDialog: (answer: ((options: OpenDialogOptions) => string[]) | null) => void (dialogStandIn = answer),
-      };
-      const passed = opened && (await runSelfCheck(window, ses, hooks, reportFile, reportFile.replace(/\.json$/, ".png")));
-      quitting = true;
-      await stopServer();
-      app.exit(passed ? 0 : 1);
-    }
+    if (checking) await finishSelfCheck(opened);
   } else {
-    await window.loadURL(page("No project open. Choose File → Open Folder… (⌘O)."));
-    await chooseFolder();
+    // Opened without a project (from the Dock or Finder): go straight to a conversation.
+    // No dialog. A folder can be added at any point, from the header or the File menu.
+    const opened = await openProject(homeBase(), true);
+    if (checking) await finishSelfCheck(opened);
   }
 }
 

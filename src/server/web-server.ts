@@ -47,6 +47,12 @@ export interface WebServerOptions {
   token?: string;
   /** Answers the reader pane's questions. Without it, the reader reports that it is unavailable. */
   reader?: QueryAnswerer;
+  /**
+   * Shows the app's own folder dialog (the Mac app). When this is set, the page
+   * may only ask for the dialog; it may not name a folder to add itself. When
+   * it is not set (the browser form), the page sends the path.
+   */
+  chooseFolder?: () => void;
 }
 
 /** The one thing the web server needs from the reader service. */
@@ -147,7 +153,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       socket.destroy();
       return;
     }
-    wss.handleUpgrade(req, socket, head, (ws) => attachClient(ws, options.agent, options.reader));
+    wss.handleUpgrade(req, socket, head, (ws) => attachClient(ws, options.agent, options.reader, options.chooseFolder));
   });
 
   return {
@@ -164,7 +170,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
 }
 
 /** Wire one browser socket to the agent host. */
-function attachClient(ws: WebSocket, agent: AgentHost, reader: QueryAnswerer | undefined): void {
+function attachClient(ws: WebSocket, agent: AgentHost, reader: QueryAnswerer | undefined, chooseFolder: (() => void) | undefined): void {
   const send = (msg: ServerMsg) => {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
   };
@@ -178,7 +184,7 @@ function attachClient(ws: WebSocket, agent: AgentHost, reader: QueryAnswerer | u
     const msg = isBinary ? null : parseClientMsg(data.toString());
     if (msg === null) return; // ignore anything that is not a valid intent
     if (msg.kind === "query") void answerQuery(msg.reqId, msg.query, agent, reader, send);
-    else void handleClientMsg(msg, agent, send);
+    else void handleClientMsg(msg, agent, send, chooseFolder);
   });
 }
 
@@ -197,7 +203,7 @@ async function answerQuery(reqId: string, query: Query, agent: AgentHost, reader
   }
 }
 
-async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, agent: AgentHost, send: (msg: ServerMsg) => void): Promise<void> {
+async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, agent: AgentHost, send: (msg: ServerMsg) => void, chooseFolder: (() => void) | undefined): Promise<void> {
   if (msg.kind === "resync") return send(agent.snapshot());
   try {
     switch (msg.kind) {
@@ -224,6 +230,18 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, agent
         break;
       case "set_thinking":
         await agent.setThinkingLevel(msg.level);
+        break;
+      case "choose_folder":
+        if (!chooseFolder) throw new Error("There is no folder dialog here. Type the folder's path instead.");
+        chooseFolder();
+        break;
+      case "add_folder":
+        // In the app the path comes from the app's dialog, never from the page.
+        if (chooseFolder) throw new Error("Use the Add folder button: the app asks which folder.");
+        agent.addFolder(msg.path);
+        break;
+      case "remove_folder":
+        agent.removeFolder(msg.path);
         break;
     }
     send({ kind: "result", reqId: msg.reqId, ok: true });

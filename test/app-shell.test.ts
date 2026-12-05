@@ -196,10 +196,23 @@ describe.runIf(process.platform === "darwin")("the app itself, started hidden", 
       "PASS the File menu offers Open Folder (⌘O) and Open Recent",
       "PASS opening another project replaces the server and the page",
       "PASS the attach button opens the app's dialog at the Desktop and the chosen image is attached",
+      "PASS Add folder asks the app's dialog once and the chosen folder joins the conversation",
       "PASS the page cannot navigate away from our server",
     ]);
     expect(result.exitCode).toBe(0);
     expect(result.screenshot).not.toBeNull();
     expect(readFileSync(result.screenshot!).subarray(1, 4).toString()).toBe("PNG");
+  }, 90_000);
+
+  it("opened with no project, as from the Dock, goes straight to a conversation and takes a folder later", async () => {
+    // Hidden, so a folder dialog at start would never be answered: the check passing shows there is none.
+    const result = await runAppCheck({ noProject: true, fromDock: true });
+    expect(result.checks.map((c) => `${c.ok ? "PASS" : "FAIL"} ${c.name}`)).toEqual([
+      "PASS the window shows the Pi Desk UI, connected to its server",
+      "PASS nothing the app starts shows up in the Dock as an app of its own",
+      "PASS started without a project, the app opens a conversation and asks for no folder",
+      "PASS Add folder asks the app's dialog once and the chosen folder joins the conversation",
+    ]);
+    expect(result.exitCode).toBe(0);
   }, 90_000);
 });

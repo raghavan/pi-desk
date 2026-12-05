@@ -26,7 +26,7 @@
  */
 import { spawn as nodeSpawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { crc32, deflateSync } from "node:zlib";
 import type { ImageRef } from "../src/shared/images.ts";
@@ -47,8 +47,13 @@ writeFileSync(join(projectDir, "notes.txt"), "apple\nkumquat\ncherry\n");
 process.env["PI_CODING_AGENT_SESSION_DIR"] = sessionDir;
 const children: ChildProcess[] = [];
 
+// A second folder, outside the project, to be added in the middle of the conversation.
+const extraDir = realpathSync(mkdtempSync(join(tmpdir(), "pi-desk-smoke-extra-")));
+writeFileSync(join(extraDir, "word.txt"), "persimmon\n");
+
 const agent = new AgentHost({
   projectDir,
+  foldersFile: join(mkdtempSync(join(tmpdir(), "pi-desk-smoke-private-")), "folders.json"),
   launch: (resumeSessionFile) => {
     const launch = buildPiLaunch({ ephemeral: false, ...(resumeSessionFile ? { resumeSessionFile } : {}) });
     return { ...launch, env: { ...launch.env, PI_CODING_AGENT_SESSION_DIR: sessionDir } };
@@ -289,6 +294,35 @@ try {
       shown.length === 1 && served.ok && !JSON.stringify(s).includes(picture.toString("base64").slice(0, 60)),
       `${shown.length} image(s) on the message, ${shown[0]?.ref === image.ref ? "the same bytes Pi was given" : "re-encoded by Pi"}`,
     );
+  }
+
+  // 8. A folder added in the middle of the conversation: blocked before, readable after, and Pi is told.
+  {
+    const wordFile = join(extraDir, "word.txt");
+    const blockedReads = () => Object.values(state!.tools).filter((t) => t.name === "read" && t.permission === "blocked").length;
+    answer = () => "deny";
+    questions = asked.length;
+    const blockedBefore = blockedReads();
+    await ask(`Use the read tool on ${wordFile} and tell me the word in it. If the tool refuses, say REFUSED and do nothing else.`);
+    check("a file in a folder that is not added is blocked without a question", blockedReads() === blockedBefore + 1 && asked.length === questions, `${blockedReads() - blockedBefore} blocked read(s), ${asked.length - questions} question(s)`);
+
+    send({ kind: "add_folder", path: extraDir });
+    s = await until("the folder to be added", (st) => st.folders.includes(extraDir));
+    const items = s.timeline.length;
+    send({ kind: "prompt", text: "I have added that folder. Read the file again with the read tool and reply with only the word in it." });
+    s = await until("a reply after the folder was added", (st) => st.run.phase === "idle" && st.timeline.length > items + 1 && lastAssistant(st)?.status !== "streaming");
+    const told = s.timeline.filter((it) => it.kind === "user").at(-1);
+    check(
+      "once the folder is added, Pi reads there without a question, and was told about it",
+      /persimmon/i.test(textOf(lastAssistant(s))) && asked.length === questions && told?.kind === "user" && told.text.startsWith("[Folders added to this conversation: "),
+      `reply "${textOf(lastAssistant(s)).trim().slice(0, 40)}", ${asked.length - questions} question(s)`,
+    );
+
+    send({ kind: "remove_folder", path: extraDir });
+    s = await until("the folder to be removed", (st) => st.folders.length === 0);
+    const blockedAfter = blockedReads();
+    await ask(`Read ${wordFile} once more with the read tool. If the tool refuses, say REFUSED and do nothing else.`);
+    check("once the folder is removed, the same read is blocked again", blockedReads() === blockedAfter + 1 && asked.length === questions, `${blockedReads() - blockedAfter} blocked read(s)`);
   }
 } catch (err) {
   check((err as Error).message, false);

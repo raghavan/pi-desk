@@ -20,6 +20,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { DECISION_STATUS_KEY, GATE_READY, GATE_STATUS_KEY, PERMISSION_CHOICES, encodeAsk, encodeDecision } from "../shared/permission-wire.ts";
 import type { GateDecision } from "../shared/permission-wire.ts";
+import { FOLDERS_FILE_ENV, readFolderList } from "./folder-list.ts";
+import type { FolderList } from "./folder-list.ts";
 import { evaluate } from "./policy.ts";
 
 /** The parts of Pi's event and context this gate uses. Tests pass plain objects of this shape. */
@@ -50,7 +52,10 @@ const DENIED = "The user denied permission for this call. Do not retry it or try
  * Build the handler. Standing grants live in this closure — in Pi's memory,
  * per session id — so they end when the Pi process ends and never touch disk.
  */
-export function createGate(): (event: GateEvent, ctx: GateContext) => Promise<GateResult> {
+export function createGate(
+  /** The folders the user added to this session; read afresh for every call, so a folder added mid-run counts at once. */
+  foldersFor: (sessionId: string) => FolderList = (sessionId) => readFolderList(process.env[FOLDERS_FILE_ENV], sessionId),
+): (event: GateEvent, ctx: GateContext) => Promise<GateResult> {
   const grantsBySession = new Map<string, Set<string>>();
 
   return async function gate(event, ctx) {
@@ -66,7 +71,7 @@ export function createGate(): (event: GateEvent, ctx: GateContext) => Promise<Ga
       let grants = grantsBySession.get(sessionId);
       if (!grants) grantsBySession.set(sessionId, (grants = new Set()));
 
-      const verdict = evaluate(event.toolName, event.input, { cwd: ctx.cwd }, grants);
+      const verdict = evaluate(event.toolName, event.input, { cwd: ctx.cwd, ...foldersFor(sessionId) }, grants);
       if (verdict.action === "block") {
         report("blocked");
         return { block: true, reason: verdict.reason };
