@@ -4,6 +4,7 @@
  * hidden, the checks run against the real page, the report is written and the
  * app quits. Each check tries to do something the app must not allow.
  */
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { BrowserWindow, Menu, net } from "electron";
@@ -23,10 +24,37 @@ export interface SelfCheckHooks {
   origin(): string | null;
   /** Open another project in the same window, as File → Open Recent does (minus the confirmation). */
   openProject(dir: string): Promise<boolean>;
+  /** The process id of the server the app started, or null if there is none. */
+  serverPid(): number | null;
   /** The folder the "attach images" dialog must start in. */
   desktopDir(): string;
   /** Answer the "attach images" dialog in the user's place (a hidden app cannot click one). Null restores the real dialog. */
   answerImageDialog(answer: ((options: OpenDialogOptions) => string[]) | null): void;
+}
+
+/**
+ * Programs under `root` that macOS treats as apps in their own right: each has
+ * a Dock icon (a generic one, labelled "exec") that bounces while it "starts",
+ * which for a program with no window is for ever.
+ */
+function dockAppsUnder(root: number | null): string[] {
+  if (root === null) return ["the server is not running"];
+  const parent = new Map<number, number>();
+  for (const line of execFileSync("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8" }).split("\n")) {
+    const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+    if (pid) parent.set(pid, ppid ?? 0);
+  }
+  const isUnder = (pid: number): boolean => {
+    for (let at = pid, hops = 0; at > 1 && hops < 64; at = parent.get(at) ?? 0, hops++) if (at === root) return true;
+    return false;
+  };
+  const found: string[] = [];
+  for (const entry of execFileSync("/usr/bin/lsappinfo", ["list"], { encoding: "utf8" }).split(/\n(?=\s*\d+\) )/)) {
+    const name = /^\s*\d+\) "([^"]*)"/.exec(entry)?.[1];
+    const pid = Number(/pid = (\d+)/.exec(entry)?.[1]);
+    if (name !== undefined && /type="Foreground"/.test(entry) && isUnder(pid)) found.push(`"${name}" (pid ${pid})`);
+  }
+  return found;
 }
 
 /** A 1 by 1 pixel PNG. */
@@ -53,6 +81,13 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
       text = await inPage<string>("document.body.innerText").catch(() => "");
     }
     check("the window shows the Pi Desk UI, connected to its server", /π desk/.test(text) && /ready/.test(text), text.split("\n").slice(0, 4).join(" | "));
+
+    // The server and the agent are helpers, not apps. (Opened from the Dock, the app
+    // once ran them on its own program file; macOS then listed the agent as a second
+    // app, with an icon that never stopped bouncing.)
+    await sleep(1500);
+    const dockApps = dockAppsUnder(hooks.serverPid());
+    check("nothing the app starts shows up in the Dock as an app of its own", dockApps.length === 0, dockApps.length === 0 ? "none" : dockApps.join(", "));
 
     const powers = await inPage<string>("[typeof require, typeof process, typeof module, typeof Buffer, typeof globalThis.electron].join(',')");
     check("the page has no Node or Electron access", powers === "undefined,undefined,undefined,undefined,undefined", powers);

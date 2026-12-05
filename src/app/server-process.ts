@@ -8,8 +8,10 @@
  * small enough to read in one sitting.
  */
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import type { ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { helperBinary } from "./guards.ts";
 import { isToParent } from "../server/parent-link.ts";
 
 const SERVER_ENTRY = fileURLToPath(new URL("../server/main.ts", import.meta.url));
@@ -18,8 +20,10 @@ export interface ServerOptions {
   projectDir: string;
   /**
    * The binary to run the server with. A real `node` when the launcher gave us
-   * one. Otherwise the app's own binary in its plain-Node mode
-   * (`ELECTRON_RUN_AS_NODE`), so the app works without Node installed.
+   * one. Otherwise the app's own helper program in its plain-Node mode
+   * (`ELECTRON_RUN_AS_NODE`), so the app works without Node installed. The
+   * server starts Pi with whatever it runs on itself, so this choice is also
+   * what Pi runs on. It must not be the app's main program: see `helperBinary`.
    */
   node?: string | undefined;
   demo?: boolean;
@@ -34,6 +38,8 @@ export interface RunningServer {
   /** Address to open, including the one-time access token. */
   url: string;
   projectDir: string;
+  /** The server's process id (the agent and the language server are its children). */
+  pid: number | null;
   /** Resolves when the process has gone, however that happened. */
   exited: Promise<{ code: number | null; signal: string | null }>;
   /** Ask it to shut down (it stops Pi first), and force it if it does not. */
@@ -45,10 +51,16 @@ export class ServerStartError extends Error {
   override readonly name = "ServerStartError";
 }
 
+/** The Node inside this app: the helper program where there is one (any real app bundle), else the main program. */
+function ownNode(): string {
+  const helper = helperBinary(process.execPath);
+  return helper !== null && existsSync(helper) ? helper : process.execPath;
+}
+
 export function startServer(options: ServerOptions): Promise<RunningServer> {
   const viaElectron = options.node === undefined;
   const child: ChildProcess = spawn(
-    options.node ?? process.execPath,
+    options.node ?? ownNode(),
     [SERVER_ENTRY, "--project", options.projectDir, "--port", "0", ...(options.demo ? ["--demo"] : []), ...(options.fresh ? ["--new"] : [])],
     {
       cwd: options.projectDir,
@@ -98,7 +110,7 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ url: message.url, projectDir: message.projectDir, exited, stop });
+      resolve({ url: message.url, projectDir: message.projectDir, pid: child.pid ?? null, exited, stop });
     });
     // Exited before saying "ready": its last words are the best explanation there is.
     void exited.then(({ code }) => fail(outputTail.trim().split("\n").at(-1) || `The Pi Desk server exited with code ${code}.`));

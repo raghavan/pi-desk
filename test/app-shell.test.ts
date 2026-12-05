@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { CHROMIUM_SWITCHES, WEB_PREFERENCES, isOurServer, mayNavigate, mayRequest, parseAppArgs } from "../src/app/guards.ts";
+import { CHROMIUM_SWITCHES, WEB_PREFERENCES, helperBinary, isOurServer, mayNavigate, mayRequest, parseAppArgs } from "../src/app/guards.ts";
 import { MAX_RECENTS, addRecent, loadRecents, saveRecents } from "../src/app/recents.ts";
 import { ServerStartError, startServer } from "../src/app/server-process.ts";
 import type { RunningServer } from "../src/app/server-process.ts";
@@ -62,6 +62,18 @@ describe("window lock-down rules", () => {
     expect(rules.get("proxy-bypass-list")).toBe("127.0.0.1;localhost");
     expect(rules.has("disable-crash-reporter")).toBe(true);
     for (const name of ["disable-background-networking", "disable-component-update", "disable-sync", "no-pings"]) expect(rules.has(name), name).toBe(true);
+  });
+});
+
+describe("which program runs the server and the agent", () => {
+  it("is the app's background-only helper, never its main program", () => {
+    expect(helperBinary("/Applications/Pi Desk.app/Contents/MacOS/Electron")).toBe("/Applications/Pi Desk.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper");
+    expect(helperBinary("/x/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron")).toBe("/x/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper");
+  });
+
+  it("has no answer outside an app bundle", () => {
+    expect(helperBinary("/usr/local/bin/node")).toBeNull();
+    expect(helperBinary("/Applications/Pi Desk.app/Contents/Resources/Electron")).toBeNull();
   });
 });
 
@@ -170,6 +182,7 @@ describe.runIf(process.platform === "darwin")("the app itself, started hidden", 
     const result = await runAppCheck();
     expect(result.checks.map((c) => `${c.ok ? "PASS" : "FAIL"} ${c.name}`)).toEqual([
       "PASS the window shows the Pi Desk UI, connected to its server",
+      "PASS nothing the app starts shows up in the Dock as an app of its own",
       "PASS the page has no Node or Electron access",
       "PASS the page cannot open another window",
       "PASS device permissions are refused",

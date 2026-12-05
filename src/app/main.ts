@@ -303,6 +303,7 @@ async function start(): Promise<void> {
         origin: () => origin,
         openProject,
         desktopDir: () => app.getPath("desktop"),
+        serverPid: () => server?.pid ?? null,
         answerImageDialog: (answer: ((options: OpenDialogOptions) => string[]) | null) => void (dialogStandIn = answer),
       };
       const passed = opened && (await runSelfCheck(window, ses, hooks, reportFile, reportFile.replace(/\.json$/, ".png")));

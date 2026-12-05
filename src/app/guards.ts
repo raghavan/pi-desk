@@ -86,6 +86,25 @@ export const WEB_PREFERENCES = {
 
 // ---- command line -------------------------------------------------------------
 
+/**
+ * The app's helper program, given the path of the app's main program.
+ *
+ * Both contain the same Node. The difference is in how macOS sees them: a
+ * process started from the main program belongs to an app with a Dock icon, so
+ * anything in it that touches the Mac's window system (Pi does, for the
+ * clipboard) is listed as a second app whose icon bounces for ever. The helper
+ * is marked as a background-only program (`LSUIElement`), which is why Electron
+ * itself runs its child processes on it.
+ *
+ *   <X>.app/Contents/MacOS/<Name>  ->  <X>.app/Contents/Frameworks/<Name> Helper.app/Contents/MacOS/<Name> Helper
+ *
+ * Null when the path is not inside an app bundle.
+ */
+export function helperBinary(mainBinary: string): string | null {
+  const match = /^(.*\.app)\/Contents\/MacOS\/([^/]+)$/.exec(mainBinary);
+  return match ? `${match[1]}/Contents/Frameworks/${match[2]} Helper.app/Contents/MacOS/${match[2]} Helper` : null;
+}
+
 export interface AppArgs {
   /** Folder to open at launch; none means "ask". */
   project?: string;
