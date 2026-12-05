@@ -9,6 +9,12 @@
   Everything except model inference runs on this machine; the app's server listens on <code>127.0.0.1</code> only.
 </p>
 
+**How it works, in four minutes.** A narrated walk through the parts: what Pi does and what Pi Desk does, the
+four processes, the life of a prompt, the state, the permission gate, the code reader, and what happens when Pi
+stops. It has captions, so it can be watched with the sound off.
+
+https://github.com/user-attachments/assets/4a0c8b6b-e6ae-418d-832d-16cd8be27556
+
 Status: **all planned phases built** — the agent (Phases 1 to 3), the Mac app (R1), the reader with navigation
 (R2, R3), the reader tied to the agent (R4), and sessions and polish (R5). Images can be attached to a prompt
 (added after the plan). See [PLAN.md](PLAN.md).
