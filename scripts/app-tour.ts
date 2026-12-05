@@ -51,7 +51,53 @@ try {
   // no log: the app did not get as far as the tour
 }
 console.log(log.trim().split("\n").slice(-4).join("\n"));
-// 4 pictures a second were taken; 12 a second are shown.
-execFileSync("ffmpeg", ["-y", "-v", "error", "-framerate", "12", "-i", join(dir, "frames", "f%05d.jpg"), "-vf", "scale=1440:-2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23", "-movflags", "+faststart", output]);
+const frames = join(dir, "frames");
+const ffmpeg = (...args: string[]) => execFileSync("ffmpeg", ["-y", "-v", "error", ...args]);
+const python = process.env["PI_DESK_KOKORO_PYTHON"];
+let captions: Array<{ frame: number; text: string; say: string }> = [];
+try {
+  captions = JSON.parse(readFileSync(join(dir, "captions.json"), "utf8")) as typeof captions;
+} catch {
+  // no captions: a silent video at one speed
+}
+
+if (python && captions.length > 1) {
+  // With narration. Each caption is one stretch of the video. Its line is spoken with Kokoro (am_fenrir, the
+  // one voice Pi Desk uses), and the stretch is shown at whatever speed makes it last as long as the line,
+  // or a little longer where there is more to watch. So the voice and the picture cannot drift apart.
+  const parts = join(dir, "parts");
+  mkdirSync(parts, { recursive: true });
+  const stretches = captions.slice(0, -1).map((c, i) => ({ ...c, id: `c${String(i).padStart(2, "0")}`, count: (captions[i + 1]?.frame ?? c.frame) - c.frame })).filter((c) => c.count > 0);
+  const jobs = stretches.filter((c) => c.say !== "").map((c) => ({ id: c.id, text: c.say, out: join(parts, `${c.id}.raw.wav`) }));
+  writeFileSync(join(parts, "jobs.json"), JSON.stringify(jobs));
+  const report = execFileSync(python, ["-I", fileURLToPath(new URL("../src/server/explainer/kokoro_tts.py", import.meta.url)), join(parts, "jobs.json"), "am_fenrir", "1"], { encoding: "utf8", env: { ...process.env, HF_HUB_OFFLINE: "1" }, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
+  const seconds = new Map<string, number>();
+  for (const line of report.split("\n")) {
+    try {
+      const said = JSON.parse(line) as { id: string; seconds: number };
+      seconds.set(said.id, said.seconds);
+    } catch {
+      // a line of the model's own output
+    }
+  }
+  const list: string[] = [];
+  for (const c of stretches) {
+    const line = seconds.get(c.id) ?? 0;
+    const real = c.count * 0.25; // how long it really took
+    // As long as the line and a breath; up to five seconds more where there is that much to see; never slower than it happened.
+    const length = Math.min(Math.max(line + 0.6, Math.min(real / 3, line + 5.6)), Math.max(real, line + 0.6));
+    const video = join(parts, `${c.id}.mp4`);
+    const sound = line > 0 ? ["-i", join(parts, `${c.id}.raw.wav`)] : ["-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono"];
+    ffmpeg("-framerate", String(c.count / length), "-start_number", String(c.frame), "-i", join(frames, "f%05d.jpg"), ...sound, "-frames:v", String(Math.max(1, Math.round(length * 30))), "-vf", "fps=30,scale=1440:-2", "-af", "adelay=250:all=1,apad", "-t", length.toFixed(3), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "22", "-c:a", "aac", "-ar", "44100", "-ac", "2", video);
+    list.push(`file '${video}'`);
+  }
+  writeFileSync(join(parts, "list.txt"), `${list.join("\n")}\n`);
+  ffmpeg("-f", "concat", "-safe", "0", "-i", join(parts, "list.txt"), "-c", "copy", "-movflags", "+faststart", output);
+  console.log("Narrated with Kokoro (am_fenrir).");
+} else {
+  if (!python) console.log("No narration: set PI_DESK_KOKORO_PYTHON to a Python that has Kokoro. No other voice is used.");
+  // 4 pictures a second were taken; 12 a second are shown.
+  ffmpeg("-framerate", "12", "-i", join(frames, "f%05d.jpg"), "-vf", "scale=1440:-2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23", "-movflags", "+faststart", output);
+}
 console.log(`${code === 0 ? "Tour finished" : "Tour did NOT finish (see the log)"}: ${output}`);
 process.exitCode = code === 0 ? 0 : 1;

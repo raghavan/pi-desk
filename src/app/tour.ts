@@ -48,7 +48,14 @@ export async function runTour(win: BrowserWindow, dir: string): Promise<boolean>
   }, FRAME_MS);
 
   /** A line along the bottom of the window saying what is being shown. Part of the recording, not of the app. */
-  const caption = (text: string) =>
+  const spoken: Array<{ frame: number; text: string; say: string }> = [];
+  const caption = (text: string, say?: string) => {
+    // What is said with it (the narration is added afterwards, by scripts/app-tour.ts): the caption in words a voice can say.
+    spoken.push({ frame, text, say: say ?? text });
+    writeFileSync(join(dir, "captions.json"), JSON.stringify(spoken));
+    return showCaption(text);
+  };
+  const showCaption = (text: string) =>
     inPage(`(() => {
       let bar = document.getElementById("tour-caption");
       if (!bar) {
@@ -115,95 +122,95 @@ export async function runTour(win: BrowserWindow, dir: string): Promise<boolean>
   let ok = true;
   try {
     await until("the app is ready", `/ready/.test(document.querySelector(".header .status")?.textContent ?? "") && document.querySelector(".sidebar")`, 60_000);
-    await caption("Pi Desk: one window for every thread of work");
+    await caption("Pi Desk: one window for every thread of work", "This is Pie Desk. One window for every thread of work.");
     await sleep(2500);
 
-    await caption("⌘N: a new thread, with its own worktree and branch");
+    await caption("⌘N: a new thread, with its own worktree and branch", "Command N starts a new thread. It gets its own work tree and its own branch.");
     await key("n", ["meta"]);
     await until("the new thread dialog", `document.querySelector(".dialog input")`);
     await type("Offline save queue");
     await sleep(2500);
     await click(".dialog .btn-send", "Create thread");
     await until("the new thread is shown", `/Offline save queue/.test(document.querySelector(".thread-title")?.textContent ?? "") && /ready/.test(document.querySelector(".header .status")?.textContent ?? "")`, 60_000);
-    await caption("The thread works in its own checkout: feat/offline-save-queue");
+    await caption("The thread works in its own checkout: feat/offline-save-queue", "The thread now works in its own checkout, so other threads never touch its files.");
     await sleep(3000);
 
     // So that the recording is of the work and not of a row of permission questions. The mode is kept per
     // working folder, and this thread's is its own worktree, so it is chosen here.
     await click(".header-button.mode");
-    await caption("Local work runs without asking; anything that reaches the internet still asks");
+    await caption("Local work runs without asking; anything that reaches the internet still asks", "Local work runs without asking. Anything that reaches the internet still asks first.");
     await sleep(1500);
     await click(".panel-row", "Auto-approve local");
     await sleep(1500);
     await inPage(`document.querySelector(".header-button.mode")?.click()`);
     await sleep(500);
 
-    await caption("Ask Pi about the code");
+    await caption("Ask Pi about the code", "Ask Pie about the code, and it reads the files and answers.");
     await inPage(`document.querySelector(".composer textarea")?.focus()`);
     await type("Read src/queue.ts and src/sync.ts. In three short sentences: what happens to a save made while offline, and what is missing?");
     await key("Enter");
     await untilDone("the question");
     await sleep(2000);
 
-    await caption("Ask for a data flow diagram: Pi draws it and saves it to the knowledge base");
+    await caption("Ask for a data flow diagram: Pi draws it and saves it to the knowledge base", "Ask for a data flow diagram. Pie draws it and saves it to the knowledge base.");
     await click(".thread-actions .link-button", "Data flow diagram");
     await untilDone("the data flow diagram");
     await until("the artifacts panel came up by itself", `document.querySelector(".dock, .dock-tab")`, 30_000);
-    await caption("The artifact appears on the right by itself, as it is saved");
+    await caption("The artifact appears on the right by itself, as it is saved", "The artifact appears on the right by itself, the moment it is saved.");
     await inPage(`document.querySelector(".dock-tab")?.click()`);
     await sleep(5000);
 
-    await caption("Ask for an explainer: scenes, pictures and lines to be spoken");
+    await caption("Ask for an explainer: scenes, pictures and lines to be spoken", "Now ask for an explainer. Pie writes the scenes, draws a picture for each, and writes the lines to be spoken.");
     await click(".thread-actions .link-button", "Make explainer");
     await untilDone("the explainer", 10 * 60_000);
     await inPage(`document.querySelector(".dock-tab")?.click()`);
     await until("the explainer is in the panel", `[...document.querySelectorAll(".dock-chip")].some((c) => c.querySelector(".dock-chip-glyph")?.textContent === "▶")`, 30_000);
     await inPage(`[...document.querySelectorAll(".dock-chip")].find((c) => c.querySelector(".dock-chip-glyph")?.textContent === "▶")?.click()`);
     await until("the explainer player", `document.querySelector(".dock .explainer-play")`, 20_000);
-    await caption("The explainer plays right in the panel");
+    await caption("The explainer plays right in the panel", "The explainer shows up in the same panel.");
     await sleep(1500);
 
     if (await inPage<boolean>(`[...document.querySelectorAll(".dock .explainer-note .link-button")].some((b) => !b.disabled)`)) {
-      await caption("Narration is built on this Mac with Kokoro: nothing is sent anywhere");
+      await caption("Narration is built on this Mac with Kokoro: nothing is sent anywhere", "Its narration is built on this Mac. Nothing is sent anywhere.");
       await click(".dock .explainer-note .link-button", "Build narration");
       await until("narration is built", `/Narrated with Kokoro/.test(document.querySelector(".dock .explainer-note")?.textContent ?? "")`, 5 * 60_000).catch(() => note("narration was not built in time; the explainer plays with captions only"));
     }
-    await caption("Play: scene by scene, with captions");
+    await caption("Play: scene by scene, with captions", "Press play. It runs scene by scene, with captions.");
     await click(".dock .explainer-play");
     await sleep(14_000);
     await inPage(`document.querySelector('.dock .explainer-play[aria-label="Pause"]')?.click()`);
 
-    await caption("Dock it: the panel becomes a column beside the conversation");
+    await caption("Dock it: the panel becomes a column beside the conversation", "Dock the panel, and it becomes a column beside the conversation.");
     await click(".dock-button", "Dock");
     await sleep(3500);
-    await caption("Undock it: it floats, and gets out of the way");
+    await caption("Undock it: it floats, and gets out of the way", "Undock it, and it floats, out of the way.");
     await click(".dock-button", "Undock");
     await sleep(2500);
-    await caption("Hidden, it is a small tab on the edge. ⌘J brings it back");
+    await caption("Hidden, it is a small tab on the edge. ⌘J brings it back", "Hidden, it is a small tab on the edge. Command J brings it back.");
     await click(".dock-button", "Hide");
     await sleep(3000);
     await key("j", ["meta"]);
     await sleep(2500);
     await key("j", ["meta"]);
 
-    await caption("Save a snapshot: where the thread stands, without the conversation");
+    await caption("Save a snapshot: where the thread stands, without the conversation", "Save a snapshot. It records where the thread stands, and never the conversation itself.");
     await click(".thread-actions .link-button", "Save snapshot");
     await until("the snapshot dialog", `document.querySelector(".dialog textarea")`);
     await type("Queue is in memory only. Next: keep it on disk, replay oldest first.");
     await click(".dialog .btn-send", "Save");
     await until("the snapshot came up in the panel", `document.querySelector(".dock")`, 20_000);
-    await caption("It comes up, shows itself, and leaves again when you leave it alone");
+    await caption("It comes up, shows itself, and leaves again when you leave it alone", "The panel comes up, shows the snapshot, and leaves again when you leave it alone.");
     await sleep(14_500);
 
-    await caption("Overview: the explainer, context used, memory, folders in play");
+    await caption("Overview: the explainer, context used, memory, folders in play", "The overview shows the explainer, the context used, the memory files, and the folders in play.");
     await click(".view-tabs button", "Overview");
     await sleep(6000);
 
-    await caption("⌘B: the knowledge base, every artifact of every thread");
+    await caption("⌘B: the knowledge base, every artifact of every thread", "Command B opens the knowledge base. Every artifact of every thread.");
     await key("b", ["meta"]);
     await sleep(5000);
 
-    await caption("⌘K: jump to any thread or artifact");
+    await caption("⌘K: jump to any thread or artifact", "Command K jumps to any thread or artifact.");
     await key("k", ["meta"]);
     await sleep(800);
     await type("data flow");
@@ -211,7 +218,7 @@ export async function runTour(win: BrowserWindow, dir: string): Promise<boolean>
     await key("Enter");
     await sleep(4500);
     await key("Escape");
-    await caption("Every thread keeps working in the background. ⌘1 to ⌘9 switch between them");
+    await caption("Every thread keeps working in the background. ⌘1 to ⌘9 switch between them", "Every thread keeps working in the background. Command one to nine switch between them.");
     await key("2", ["meta"]);
     await sleep(3500);
     await key("1", ["meta"]);
@@ -228,6 +235,7 @@ export async function runTour(win: BrowserWindow, dir: string): Promise<boolean>
   }
   clearInterval(camera);
   await sleep(FRAME_MS * 2);
+  spoken.push({ frame, text: "", say: "" }); // where the last caption ends
   note(`${frame} frames`);
   return ok;
 }
