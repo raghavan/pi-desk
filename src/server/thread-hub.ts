@@ -21,12 +21,13 @@
  * idle-eviction policy, in front of a small repository.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmdirSync, statSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { checkFolder } from "../pi-extension/folder-list.ts";
 import { artifactPrompt } from "../shared/artifact-prompts.ts";
 import { folderName } from "../shared/folders.ts";
-import { DEFAULT_THREAD_TITLE, MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, MAX_WORKSPACES, NO_FOLDER_WORKSPACE, slugify, titleFromMessage } from "../shared/hub.ts";
+import type { MemoryPaths } from "../shared/folders.ts";
+import { DEFAULT_THREAD_TITLE, MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, MAX_WORKSPACES, NO_FOLDER_PROJECT, NO_FOLDER_WORKSPACE, defaultMemoryProject, isKbProject, isKbTopic, slugify, titleFromMessage } from "../shared/hub.ts";
 import type {
   ArtifactInfo,
   ArtifactRequest,
@@ -34,6 +35,8 @@ import type {
   FolderAccess,
   FolderFacts,
   HubState,
+  MemoryChoice,
+  MemoryPlaces,
   NewThreadFolder,
   OverviewAnswer,
   OverviewFolder,
@@ -45,7 +48,7 @@ import type {
 import type { AppState } from "../shared/state/app-state.ts";
 import { HostError } from "./agent-host.ts";
 import type { AgentHost } from "./agent-host.ts";
-import { listArtifacts, projectDir, readArtifactText, readExplainer, saveSnapshot, workDir } from "./knowledge.ts";
+import { listArtifacts, memoryPlaces, projectDir, readArtifactText, readExplainer, saveSnapshot, workDir } from "./knowledge.ts";
 import { buildNarration, findKokoroPython } from "./narration.ts";
 import { contextParts, memoryFiles, messageCount } from "./overview.ts";
 import { listStoredSessions } from "./session-list.ts";
@@ -67,6 +70,8 @@ export interface HostSpec {
   /** Which of these folders (real paths) Pi may only read. */
   readOnlyFolders: (folders: readonly string[]) => readonly string[];
   onFolders: (folders: readonly string[]) => void;
+  /** The thread's places in the knowledge base, as they are now: what Pi is told its memory is. */
+  memory: () => MemoryPaths;
   /** The session file to resume, if the thread has one. */
   sessionFile: () => string | undefined;
 }
@@ -115,7 +120,6 @@ interface Live {
 }
 
 const DEFAULT_MAX_LIVE = 4;
-const NO_FOLDER_PROJECT = "conversations";
 
 const real = (path: string): string => {
   try {
@@ -156,6 +160,8 @@ export class ThreadHub {
   /** Topics promised to threads that are still being made (their worktrees take a moment), as `<project>/<topic>`. */
   private readonly reserved = new Set<string>();
   private readonly stopping = new Map<string, Promise<unknown>>();
+  /** Threads already told that their work folder could not be made: said once, not before every prompt. */
+  private readonly noWorkDirSaid = new Set<string>();
   private frontId: string | null = null;
   private clock = 0;
   private stopped = false;
@@ -181,7 +187,9 @@ export class ThreadHub {
       workspaceId = this.workspaceForFolder(cwd);
     }
     await this.importSessions(workspaceId).catch(() => undefined); // without the old sessions there is still a new thread to open
-    const latest = launch.fresh ? undefined : this.sorted().find((thread) => thread.cwd === cwd && thread.workspaceId === workspaceId);
+    // Conversations from before this rule that were given a folder are listed under it from now on.
+    for (const thread of this.data.threads.filter((t) => !t.archived && t.workspaceId === NO_FOLDER_WORKSPACE && t.extras.length > 0)) this.fileUnderFolder(thread.id);
+    const latest = launch.fresh ? undefined : this.sorted().find((thread) => thread.cwd === cwd && (launch.noFolder || thread.workspaceId === workspaceId)); // one that began without a folder may be listed under a folder by now
     const id = latest?.id ?? this.addThread({ workspaceId, title: DEFAULT_THREAD_TITLE, titleAuto: true, cwd, extras: [] });
     this.frontId = id;
     // The other workspaces' old sessions are not needed to open the window.
@@ -260,6 +268,7 @@ export class ThreadHub {
       created: thread.created,
       lastActive: thread.lastActive,
       folders: this.foldersOf(thread),
+      memory: { project: this.kbProjectOf(thread), ...(thread.topic !== undefined ? { topic: thread.topic } : {}) },
       activity: this.live.get(thread.id)?.activity ?? "asleep",
     };
   }
@@ -268,8 +277,15 @@ export class ThreadHub {
     return this.data.workspaces.find((workspace) => workspace.id === id);
   }
 
+  /** The knowledge base project a thread's memory is in: its own when it has one, else its workspace's. */
   private kbProjectOf(thread: StoredThread): string {
-    return this.workspace(thread.workspaceId)?.kbProject ?? NO_FOLDER_PROJECT;
+    return thread.kbProject ?? this.workspace(thread.workspaceId)?.kbProject ?? NO_FOLDER_PROJECT;
+  }
+
+  /** Is there a project of this name in the knowledge base? */
+  private hasProject(project: string): boolean {
+    const dir = projectDir(this.options.kbRoot, project);
+    return isDir(dir) && this.insideKb(dir);
   }
 
   /** The thread's work folder in the knowledge base, or null while it has no topic (nothing was saved for it yet). */
@@ -280,8 +296,10 @@ export class ThreadHub {
   /** The knowledge base folders a thread is given, where they exist: the project's notes to read, its own work folder to write. */
   private kbFolders(thread: StoredThread): ThreadFolder[] {
     const folders: ThreadFolder[] = [];
-    const notes = projectDir(this.options.kbRoot, this.kbProjectOf(thread));
-    if (thread.workspaceId !== NO_FOLDER_WORKSPACE && isDir(notes) && this.insideKb(notes)) folders.push({ path: real(notes), role: "notes", access: "read" });
+    const project = this.kbProjectOf(thread);
+    const notes = projectDir(this.options.kbRoot, project);
+    // Not for conversations that belong to no project: that folder holds every such conversation's work folder.
+    if (project !== NO_FOLDER_PROJECT && isDir(notes) && this.insideKb(notes)) folders.push({ path: real(notes), role: "notes", access: "read" });
     const work = this.workDirOf(thread);
     if (work !== null && isDir(work) && this.insideKb(work)) folders.push({ path: real(work), role: "work", access: "write" });
     return folders;
@@ -397,6 +415,7 @@ export class ThreadHub {
       folderStore: { load: () => this.hostFolders(threadId), save: (_session, folders) => this.onHostFolders(threadId, folders) },
       readOnlyFolders: (folders) => this.readOnlyFolders(threadId, folders),
       onFolders: (folders) => reader?.setFolders(folders),
+      memory: () => this.memoryPaths(threadId),
       sessionFile: () => this.data.threads.find((t) => t.id === threadId)?.sessionFile,
     });
     const entry: Live = { host, reader, unsubscribe: () => undefined, activity: "starting", viewers: 0, leftAt: 0, lastViewed: ++this.clock };
@@ -489,6 +508,15 @@ export class ThreadHub {
     return checked.ok ? checked.real : null;
   }
 
+  /** The thread's places in the knowledge base that are there now. */
+  private memoryPaths(threadId: string): MemoryPaths {
+    const thread = this.data.threads.find((t) => t.id === threadId);
+    const folders = thread ? this.kbFolders(thread) : [];
+    const work = folders.find((folder) => folder.role === "work")?.path;
+    const notes = folders.find((folder) => folder.role === "notes")?.path;
+    return { ...(work !== undefined ? { work } : {}), ...(notes !== undefined ? { notes } : {}) };
+  }
+
   /** What the thread's session may use besides Pi's working folder: real paths. */
   private hostFolders(threadId: string): string[] {
     const thread = this.data.threads.find((t) => t.id === threadId);
@@ -523,6 +551,49 @@ export class ThreadHub {
       const added = folders.filter((path) => !kb.has(path) && !kept.some((extra) => extra.path === path)).map((path): StoredFolder => ({ path, access: "write" }));
       thread.extras = [...kept, ...added];
     });
+    if (this.fileUnderFolder(threadId)) queueMicrotask(() => this.syncFolders(threadId)); // not now: the host is in the middle of changing its list
+  }
+
+  /**
+   * A thread that began without a folder and was then given one belongs with
+   * that folder: it moves to the folder's workspace (made if there is none),
+   * so the sidebar lists it under the folder's name, and its memory goes to
+   * that workspace's project. Its memory stays where it is when you chose the
+   * place, or when something was already saved there. Returns whether it moved.
+   */
+  private fileUnderFolder(threadId: string): boolean {
+    const thread = this.data.threads.find((t) => t.id === threadId && !t.archived);
+    if (!thread || thread.workspaceId !== NO_FOLDER_WORKSPACE) return false;
+    const folder = thread.extras.map((extra) => ThreadHub.realFolder(extra.path)).find((path) => path !== null);
+    if (folder === undefined || folder === null) return false;
+    let workspaceId: string;
+    try {
+      workspaceId = this.workspaceForFolder(folder);
+    } catch {
+      return false; // no room for another workspace: the thread stays where it is
+    }
+    const current = this.data.threads.find((t) => t.id === threadId);
+    if (!current) return false;
+    const fresh = current.kbProject === undefined && this.dropEmptyWorkDir(current);
+    this.update(threadId, (t) => {
+      t.workspaceId = workspaceId;
+      if (fresh) delete t.topic; // a work folder is named again, in the workspace's project, when it is next needed
+      else if (t.kbProject === undefined) t.kbProject = NO_FOLDER_PROJECT; // what it saved is there
+    });
+    return true;
+  }
+
+  /** Remove the thread's work folder if nothing is in it. False when something is: the thread's memory then stays where it is. */
+  private dropEmptyWorkDir(thread: StoredThread): boolean {
+    const dir = this.workDirOf(thread);
+    if (dir === null || !isDir(dir)) return true;
+    if (!this.insideKb(dir)) return false;
+    try {
+      rmdirSync(dir); // fails unless the folder is empty
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -653,9 +724,11 @@ export class ThreadHub {
   /**
    * Make a thread. Each folder is one of the workspace's; a folder with a
    * `branch` gets a worktree of its own on that branch. The first folder with
-   * write access becomes Pi's working folder.
+   * write access becomes Pi's working folder. `memory` is where its memory
+   * goes in the knowledge base; without it, the project named after the
+   * working folder if there is one, else the workspace's, and a new work folder.
    */
-  async createThread(request: { workspaceId: string; title: string; folders: readonly NewThreadFolder[] }): Promise<string> {
+  async createThread(request: { workspaceId: string; title: string; folders: readonly NewThreadFolder[]; memory?: MemoryChoice }): Promise<string> {
     this.refresh();
     const workspace = request.workspaceId === NO_FOLDER_WORKSPACE ? null : this.workspace(request.workspaceId);
     if (workspace === undefined) throw new HostError("That workspace is not in the list any more.");
@@ -668,18 +741,22 @@ export class ThreadHub {
     }
     const title = request.title.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE_CHARS);
     const id = newId();
-    const kbProject = workspace?.kbProject ?? NO_FOLDER_PROJECT;
-    const topic = title === "" ? undefined : this.uniqueTopic(kbProject, slugify(title));
-    const promise = topic === undefined ? null : `${kbProject}/${topic}`;
+    const inherited = workspace?.kbProject ?? NO_FOLDER_PROJECT;
+    const working = request.folders.find((folder) => folder.access === "write")?.path;
+    const kbProject = request.memory ? this.checkedMemory(request.memory).project : defaultMemoryProject(inherited, working, (project) => this.hasProject(project));
+    // A work folder you chose is used as it is, also when another thread uses it; a new one is never somebody else's.
+    const topic = request.memory?.topic ?? (title === "" ? undefined : this.uniqueTopic(kbProject, slugify(title)));
+    const promise = topic === undefined || request.memory?.topic !== undefined ? null : `${kbProject}/${topic}`;
     if (promise !== null) this.reserved.add(promise);
     try {
-      return await this.makeThread(request, workspace, id, title, topic);
+      // A project you chose is kept by name, also when it is the workspace's: it is then never changed for you.
+      return await this.makeThread(request, id, title, topic, request.memory || kbProject !== inherited ? kbProject : undefined);
     } finally {
       if (promise !== null) this.reserved.delete(promise);
     }
   }
 
-  private async makeThread(request: { workspaceId: string; title: string; folders: readonly NewThreadFolder[] }, workspace: StoredWorkspace | null, id: string, title: string, topic: string | undefined): Promise<string> {
+  private async makeThread(request: { workspaceId: string; title: string; folders: readonly NewThreadFolder[] }, id: string, title: string, topic: string | undefined, kbProject: string | undefined): Promise<string> {
     const made: string[] = [];
     const folders: StoredFolder[] = [];
     try {
@@ -705,6 +782,7 @@ export class ThreadHub {
       workspaceId: request.workspaceId,
       title: title === "" ? DEFAULT_THREAD_TITLE : title,
       ...(title === "" ? { titleAuto: true } : {}),
+      ...(kbProject !== undefined ? { kbProject } : {}),
       ...(topic !== undefined ? { topic } : {}),
       cwd: primary?.path ?? "",
       ...(primary?.worktree ? { worktree: primary.worktree } : {}),
@@ -732,9 +810,68 @@ export class ThreadHub {
     this.update(id, (thread) => void (thread.archived = true));
     if (this.frontId === id) this.frontId = this.sorted()[0]?.id ?? null;
     await this.sleep(id);
+    // A work folder that nothing was ever saved in is not worth keeping. One with anything in it stays.
+    const archived = this.data.threads.find((t) => t.id === id);
+    if (archived && !this.data.threads.some((t) => t.id !== id && !t.archived && t.topic === archived.topic && this.kbProjectOf(t) === this.kbProjectOf(archived))) this.dropEmptyWorkDir(archived);
   }
 
   // ---- the knowledge base --------------------------------------------------------------
+
+  /** The projects and work folders a thread's memory can be chosen from. */
+  memoryPlaces(): MemoryPlaces {
+    return memoryPlaces(this.options.kbRoot);
+  }
+
+  /** A choice of memory as it may be stored: plain names, and a work folder only if it is there. */
+  private checkedMemory(choice: MemoryChoice): MemoryChoice {
+    if (!isKbProject(choice.project)) throw new HostError("A project in the knowledge base is named in lowercase letters, digits and hyphens.");
+    if (choice.topic === undefined) return { project: choice.project };
+    const dir = workDir(this.options.kbRoot, choice.project, choice.topic);
+    if (!isKbTopic(choice.topic) || !isDir(dir) || !this.insideKb(dir)) throw new HostError("That work folder is not in the knowledge base.");
+    return { project: choice.project, topic: choice.topic };
+  }
+
+  /**
+   * Keep the thread's memory somewhere else from now on: another project, an
+   * existing work folder, or (without `topic`) a new one named after the
+   * thread. Nothing is moved: what the thread saved before stays where it is,
+   * except a work folder that is still empty, which is removed.
+   */
+  setMemory(threadId: string, choice: MemoryChoice): void {
+    this.refresh();
+    const thread = this.thread(threadId);
+    const next = this.checkedMemory(choice);
+    if (next.project === this.kbProjectOf(thread) && next.topic === thread.topic) {
+      // The same place. Say that it was chosen, so that a folder added later does not move it.
+      if (thread.kbProject === undefined) this.update(threadId, (t) => void (t.kbProject = next.project));
+      return;
+    }
+    if (!this.data.threads.some((t) => t.id !== threadId && !t.archived && t.topic === thread.topic && this.kbProjectOf(t) === this.kbProjectOf(thread))) this.dropEmptyWorkDir(thread);
+    this.update(threadId, (t) => {
+      t.kbProject = next.project;
+      if (next.topic !== undefined) t.topic = next.topic;
+      else delete t.topic;
+    });
+    this.noWorkDirSaid.delete(threadId);
+    this.syncFolders(threadId); // the gate lets go of the old place, and knows the new one if it is there
+  }
+
+  /**
+   * A prompt is about to be passed on: the thread has its work folder, so Pi
+   * has somewhere to keep what it learns, and the gate knows the thread's
+   * folders as they are now. A work folder that cannot be made does not hold
+   * the prompt up; the thread is told once.
+   */
+  prepareForPrompt(threadId: string): void {
+    try {
+      this.ensureWorkDir(threadId);
+    } catch (err) {
+      this.syncFolders(threadId);
+      if (this.noWorkDirSaid.has(threadId)) return;
+      this.noWorkDirSaid.add(threadId);
+      this.live.get(threadId)?.host.notice("warning", `This thread has no folder in the knowledge base yet, so Pi has nowhere to keep notes: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
   /** The thread's work folder, made if it is not there. Its topic is settled here at the latest. */
   private ensureWorkDir(threadId: string): string {
@@ -763,9 +900,9 @@ export class ThreadHub {
 
   private tagged(artifacts: ArtifactInfo[]): ArtifactInfo[] {
     return artifacts.map((artifact) => {
-      const workspaces = artifact.project === NO_FOLDER_PROJECT ? [NO_FOLDER_WORKSPACE] : this.data.workspaces.filter((w) => w.kbProject === artifact.project).map((w) => w.id);
-      const thread = this.data.threads.find((t) => !t.archived && t.topic === artifact.topic && workspaces.includes(t.workspaceId));
-      const workspaceId = thread?.workspaceId ?? workspaces[0];
+      // The thread whose memory it is in; failing that, a workspace whose project it is in.
+      const thread = this.data.threads.find((t) => !t.archived && t.topic === artifact.topic && this.kbProjectOf(t) === artifact.project);
+      const workspaceId = thread?.workspaceId ?? (artifact.project === NO_FOLDER_PROJECT ? NO_FOLDER_WORKSPACE : this.data.workspaces.find((w) => w.kbProject === artifact.project)?.id);
       return { ...artifact, ...(workspaceId !== undefined ? { workspaceId } : {}), ...(thread ? { threadId: thread.id } : {}) };
     });
   }

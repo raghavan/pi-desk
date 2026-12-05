@@ -13,7 +13,7 @@
  * conversion happens in one place, on the server.
  */
 
-import type { ArtifactInfo, ExplainerAnswer, FolderFacts, OverviewAnswer } from "./hub.ts";
+import type { ArtifactInfo, ExplainerAnswer, FolderFacts, MemoryPlaces, OverviewAnswer } from "./hub.ts";
 
 export interface CodePosition {
   line: number;
@@ -42,6 +42,8 @@ export type Query =
   | { type: "artifact"; path: string }
   /** An explainer: the thread's own, or the one whose `script.json` is at `rel` in the knowledge base. */
   | { type: "explainer"; rel?: string }
+  /** The knowledge base's projects and their work folders: where a thread's memory can be kept. */
+  | { type: "memory_places" }
   /** What a workspace's folder can be to a new thread: is it a repository, and on which branch. */
   | { type: "folder_facts"; path: string }
   /** The text of a file. `path` may be relative to the project folder. */
@@ -119,6 +121,7 @@ export interface Answers {
   artifact: { path: string; text: string };
   explainer: ExplainerAnswer;
   folder_facts: FolderFacts;
+  memory_places: MemoryPlaces;
 }
 
 export type AnswerFor<Q extends Query> = Answers[Q["type"]];
@@ -129,7 +132,7 @@ const MAX_PATH_CHARS = 4096;
 export function parseQuery(value: unknown): Query | null {
   if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
-  if (v["type"] === "files" || v["type"] === "sessions" || v["type"] === "models" || v["type"] === "overview") return { type: v["type"] };
+  if (v["type"] === "files" || v["type"] === "sessions" || v["type"] === "models" || v["type"] === "overview" || v["type"] === "memory_places") return { type: v["type"] };
   if (v["type"] === "artifacts") return v["scope"] === "thread" || v["scope"] === "all" ? { type: "artifacts", scope: v["scope"] } : null;
   if (v["type"] === "explainer") {
     const rel = v["rel"];

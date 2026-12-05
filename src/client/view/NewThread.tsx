@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { folderName } from "../../shared/folders.ts";
-import { NO_FOLDER_WORKSPACE, isBranchName, slugify } from "../../shared/hub.ts";
-import type { FolderAccess, FolderFacts, HubState, NewThreadFolder } from "../../shared/hub.ts";
+import { NO_FOLDER_PROJECT, NO_FOLDER_WORKSPACE, defaultMemoryProject, isBranchName, slugify } from "../../shared/hub.ts";
+import type { FolderAccess, FolderFacts, HubState, MemoryPlaces, NewThreadFolder } from "../../shared/hub.ts";
 import type { Connection } from "../net/connection.ts";
 import { suggestedBranch, tildePath } from "../view-model/hub.ts";
+import { DEFAULT_MEMORY, MemoryPicker, memoryChoice } from "./MemoryPicker.tsx";
+import type { MemoryValue } from "./MemoryPicker.tsx";
 
 interface Choice {
   used: boolean;
@@ -15,9 +17,10 @@ interface Choice {
 }
 
 /**
- * The "new thread" dialog: a title, a workspace, and for each of the
+ * The "new thread" dialog: a title, a workspace, for each of the
  * workspace's folders whether the thread uses it, whether Pi may change it,
- * and whether it gets a worktree and branch of its own.
+ * and whether it gets a worktree and branch of its own; and where in the
+ * knowledge base the thread's memory is kept.
  */
 export function NewThread({ hub, connection, workspaceId, onClose }: { hub: HubState; connection: Connection; workspaceId: string | undefined; onClose: (created: boolean) => void }) {
   const [title, setTitle] = useState("");
@@ -27,6 +30,13 @@ export function NewThread({ hub, connection, workspaceId, onClose }: { hub: HubS
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
   const [path, setPath] = useState<string | null>(null);
+  const [places, setPlaces] = useState<MemoryPlaces | null>(null);
+  const [memory, setMemory] = useState<MemoryValue>(DEFAULT_MEMORY);
+
+  // What is in the knowledge base, once: the projects and work folders the memory can be chosen from.
+  useEffect(() => {
+    connection.query({ type: "memory_places" }).then(setPlaces, () => setPlaces({ projects: [] }));
+  }, [connection]);
 
   const workspace = hub.workspaces.find((w) => w.id === chosenWorkspace);
   const folders = useMemo(() => workspace?.folders ?? [], [workspace]);
@@ -50,23 +60,29 @@ export function NewThread({ hub, connection, workspaceId, onClose }: { hub: HubS
   const used = folders.filter((folder) => choice(folder).used);
   const wantsWorktree = (folder: string) => choice(folder).access === "write" && choice(folder).worktree && facts[folder]?.repo === true;
   const worktrees = used.filter(wantsWorktree);
+  const writable = used.find((folder) => choice(folder).access === "write");
+  // Where the memory goes when nothing is chosen: the server decides the same way.
+  const inherited = workspace?.kbProject ?? NO_FOLDER_PROJECT;
+  const defaultProject = defaultMemoryProject(inherited, writable, (name) => places?.projects.some((p) => p.name === name) === true);
+  const chosenMemory = memoryChoice(memory, defaultProject);
   const problem =
     worktrees.length > 0 && title.trim() === ""
       ? "Give the thread a title: its worktree and branch are named after it."
-      : (worktrees.map((folder) => (isBranchName(branchOf(folder)) ? "" : `"${branchOf(folder)}" cannot be used as a branch name.`)).find(Boolean) ?? "");
+      : (worktrees.map((folder) => (isBranchName(branchOf(folder)) ? "" : `"${branchOf(folder)}" cannot be used as a branch name.`)).find(Boolean) ?? (chosenMemory === null ? "Give the new project a name: lowercase letters, digits and hyphens." : ""));
 
   const addTyped = () => {
     if (workspace && path !== null && path.trim() !== "") void connection.call({ kind: "add_workspace_folder", workspaceId: workspace.id, path: path.trim() }).catch((err: Error) => setError(err.message));
     setPath(null);
   };
 
-  const writable = used.find((folder) => choice(folder).access === "write");
   const create = () => {
-    if (problem !== "" || creating) return;
+    if (problem !== "" || creating || chosenMemory === null) return;
     const list: NewThreadFolder[] = used.map((folder) => ({ path: folder, access: choice(folder).access, ...(wantsWorktree(folder) ? { branch: branchOf(folder) } : {}) }));
     setCreating(true);
     setError("");
-    connection.call({ kind: "create_thread", workspaceId: chosenWorkspace, title: title.trim(), folders: list }).then(() => onClose(true), (err: Error) => {
+    // Left as it was offered, the memory is not named: the thread may then still take the project of a folder added to it later.
+    const named = memory.mode !== "default" || memory.topic !== null;
+    connection.call({ kind: "create_thread", workspaceId: chosenWorkspace, title: title.trim(), folders: list, ...(named ? { memory: chosenMemory } : {}) }).then(() => onClose(true), (err: Error) => {
       setCreating(false);
       setError(err.message);
     });
@@ -101,7 +117,13 @@ export function NewThread({ hub, connection, workspaceId, onClose }: { hub: HubS
           </label>
           <label className="field">
             <span>Workspace</span>
-            <select value={chosenWorkspace} onChange={(event) => setChosenWorkspace(event.target.value)}>
+            <select
+              value={chosenWorkspace}
+              onChange={(event) => {
+                setChosenWorkspace(event.target.value);
+                setMemory(DEFAULT_MEMORY);
+              }}
+            >
               {hub.workspaces.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name}
@@ -194,12 +216,18 @@ export function NewThread({ hub, connection, workspaceId, onClose }: { hub: HubS
           )}
         </fieldset>
 
-        <div className="dialog-info">
-          <span className="panel-sub">Artifacts and snapshots are saved to</span>
-          <span className="dialog-path">
-            {tildePath(hub.kbRoot)}/projects/{workspace?.kbProject ?? "conversations"}/work/{title.trim() === "" ? "<named after the thread>" : slugify(title)}/
-          </span>
-        </div>
+        <fieldset className="dialog-folders">
+          <legend>Memory</legend>
+          <MemoryPicker
+            places={places}
+            kbRoot={hub.kbRoot}
+            defaultProject={defaultProject}
+            defaultLabel={defaultProject === NO_FOLDER_PROJECT ? "None: a conversation of its own" : defaultProject === inherited ? `${defaultProject} (this workspace)` : `${defaultProject} (named after ${writable !== undefined ? folderName(writable) : "the folder"})`}
+            newTopic={title.trim() === "" ? "<named when the thread starts>" : slugify(title)}
+            value={memory}
+            onChange={setMemory}
+          />
+        </fieldset>
 
         {error !== "" && (
           <p className="panel-note panel-error" role="alert">

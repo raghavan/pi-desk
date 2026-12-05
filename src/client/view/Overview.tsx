@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { ARTIFACT_REQUESTS, ARTIFACT_REQUEST_LABEL } from "../../shared/hub.ts";
-import type { ArtifactInfo, ArtifactRequest, ExplainerAnswer, HubState, OverviewAnswer, ThreadInfo } from "../../shared/hub.ts";
+import type { ArtifactInfo, ArtifactRequest, ExplainerAnswer, HubState, MemoryPlaces, OverviewAnswer, ThreadInfo } from "../../shared/hub.ts";
 import type { Connection } from "../net/connection.ts";
 import { formatTokens, relativeTime } from "../view-model/header.ts";
 import { ACTIVITY_LABEL, tildePath } from "../view-model/hub.ts";
 import { ArtifactCard } from "./Artifacts.tsx";
 import { Explainer } from "./Explainer.tsx";
+import { MemoryPicker, memoryChoice } from "./MemoryPicker.tsx";
+import type { MemoryValue } from "./MemoryPicker.tsx";
 
 const PART_TONE: Record<string, string> = { "System and tools": "muted", "Memory files": "warn", Conversation: "accent", "Files read": "text", "Other tool results": "user" };
 
@@ -31,6 +33,10 @@ export function Overview({ hub, thread, connection, refreshKey, canAsk, onOpenAr
   const [explainer, setExplainer] = useState<ExplainerAnswer | null>(null);
   const [error, setError] = useState("");
   const [narrating, setNarrating] = useState(false);
+  // The memory picker: closed (null), or open with what is chosen in it so far.
+  const [memory, setMemory] = useState<MemoryValue | null>(null);
+  const [places, setPlaces] = useState<MemoryPlaces | null>(null);
+  const [memoryError, setMemoryError] = useState("");
 
   const load = useCallback(() => {
     connection.query({ type: "overview" }).then(
@@ -43,6 +49,25 @@ export function Overview({ hub, thread, connection, refreshKey, canAsk, onOpenAr
     connection.query({ type: "explainer" }).then(setExplainer, () => undefined);
   }, [connection]);
   useEffect(load, [load, refreshKey, thread.id]);
+  // Another thread: its memory is another matter.
+  useEffect(() => setMemory(null), [thread.id]);
+
+  const changeMemory = () => {
+    setMemoryError("");
+    setMemory({ mode: "default", project: "", topic: thread.memory.topic ?? null });
+    connection.query({ type: "memory_places" }).then(setPlaces, () => setPlaces({ projects: [] }));
+  };
+  const chosenMemory = memory === null ? null : memoryChoice(memory, thread.memory.project);
+  const saveMemory = () => {
+    if (chosenMemory === null) return;
+    connection.call({ kind: "set_thread_memory", memory: chosenMemory }).then(
+      () => {
+        setMemory(null);
+        load();
+      },
+      (err: Error) => setMemoryError(err.message),
+    );
+  };
 
   const narrate = () => {
     setNarrating(true);
@@ -101,7 +126,44 @@ export function Overview({ hub, thread, connection, refreshKey, canAsk, onOpenAr
               </button>
             ))}
           </div>
-          {overview && overview.artifacts.length === 0 && <p className="panel-sub">Nothing saved yet. Artifacts of this thread go to {tildePath(overview.workDir)}.</p>}
+          {overview && memory === null && (
+            <p className="panel-sub memory-line">
+              <span className="dialog-path">
+                {overview.artifacts.length === 0 ? "Nothing saved yet. " : ""}This thread's memory is {tildePath(overview.workDir)}
+                {overview.workDirExists ? "" : " (made with the next message)"}
+              </span>
+              <button type="button" className="link-button" onClick={changeMemory} title="Keep this thread's notes, artifacts and snapshots in another project or work folder of the knowledge base">
+                Change…
+              </button>
+            </p>
+          )}
+          {memory !== null && (
+            <form
+              className="card memory-form"
+              aria-label="Where this thread's memory is kept"
+              onSubmit={(event) => {
+                event.preventDefault();
+                saveMemory();
+              }}
+            >
+              <MemoryPicker places={places} kbRoot={hub.kbRoot} defaultProject={thread.memory.project} defaultLabel={`${thread.memory.project} (as now)`} newTopic="<named after the thread>" value={memory} onChange={setMemory} />
+              <p className="card-note">Nothing is moved. What this thread saved before stays where it is, and Pi is told of the new place with your next message.</p>
+              {memoryError !== "" && (
+                <p className="panel-note panel-error" role="alert">
+                  {memoryError}
+                </p>
+              )}
+              <div className="dialog-foot">
+                <span className="spacer" />
+                <button type="button" className="btn btn-quiet" onClick={() => setMemory(null)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-send" disabled={chosenMemory === null}>
+                  Keep it there
+                </button>
+              </div>
+            </form>
+          )}
           <div className="artifact-grid">
             {overview?.artifacts.map((artifact) => (
               <ArtifactCard key={artifact.rel} artifact={artifact} onOpen={onOpenArtifact} now={now} />

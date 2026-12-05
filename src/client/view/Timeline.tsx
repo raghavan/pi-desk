@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { folderName, parseFolderNote } from "../../shared/folders.ts";
+import { folderName, parsePromptNotes } from "../../shared/folders.ts";
 import { blobPath } from "../../shared/images.ts";
 import type { ImageRef } from "../../shared/images.ts";
 import type { PermissionChoice } from "../../shared/permission-wire.ts";
@@ -139,8 +139,8 @@ function Lightbox({ image, onClose }: { image: ImageRef; onClose: () => void }) 
 }
 
 function UserBody({ text, images, onOpenFile }: { text: string; images: ImageRef[] | undefined; onOpenFile: OnOpenFile }) {
-  // The server may have put a line about added folders in front; it is drawn as a label, like the viewing header.
-  const note = parseFolderNote(text);
+  // The server may have put lines about added folders and the thread's memory in front; they are drawn as labels, like the viewing header.
+  const note = parsePromptNotes(text);
   const { viewing, message } = parseViewing(note.message);
   const [enlarged, setEnlarged] = useState<ImageRef | null>(null);
   return (
@@ -149,6 +149,12 @@ function UserBody({ text, images, onOpenFile }: { text: string; images: ImageRef
         <span className="viewing-chip sent folder-note" title={note.folders.join("\n")}>
           <span className="viewing-label">folders</span>
           {note.folders.length === 0 ? "none" : note.folders.map(folderName).join(", ")}
+        </span>
+      )}
+      {note.memory && (
+        <span className="viewing-chip sent folder-note" title={[note.memory.work !== undefined ? `Pi keeps this thread's notes and artifacts in ${note.memory.work}` : "", note.memory.notes !== undefined ? `Pi may read the project's notes in ${note.memory.notes}` : ""].filter(Boolean).join("\n")}>
+          <span className="viewing-label">memory</span>
+          {note.memory.work !== undefined ? folderName(note.memory.work) : `${folderName(note.memory.notes ?? "")} notes`}
         </span>
       )}
       {images && images.length > 0 && (

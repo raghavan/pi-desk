@@ -318,6 +318,10 @@ async function answerQuery(reqId: string, query: Query, context: ClientContext):
         if (!options.hub) throw new Error(NO_HUB);
         data = query.rel === undefined ? options.hub.explainer(hubAndThread(context).threadId) : options.hub.explainer(undefined, query.rel);
         break;
+      case "memory_places":
+        if (!options.hub) throw new Error(NO_HUB);
+        data = options.hub.memoryPlaces();
+        break;
       case "folder_facts":
         if (!options.hub) throw new Error(NO_HUB);
         data = await options.hub.folderFacts(query.path);
@@ -361,7 +365,7 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
     switch (msg.kind) {
       case "prompt": {
         const threadId = context.threadId();
-        if (hub && threadId !== null) hub.syncFolders(threadId);
+        if (hub && threadId !== null) hub.prepareForPrompt(threadId);
         await context.agent().prompt(msg.text, msg.images ?? []);
         break;
       }
@@ -414,7 +418,10 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
         context.show(msg.threadId);
         break;
       case "create_thread":
-        context.show(await needHub().createThread({ workspaceId: msg.workspaceId, title: msg.title, folders: msg.folders }));
+        context.show(await needHub().createThread({ workspaceId: msg.workspaceId, title: msg.title, folders: msg.folders, ...(msg.memory ? { memory: msg.memory } : {}) }));
+        break;
+      case "set_thread_memory":
+        needHub().setMemory(hubAndThread(context).threadId, msg.memory);
         break;
       case "rename_thread":
         needHub().renameThread(msg.threadId, msg.title);

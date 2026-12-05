@@ -14,7 +14,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, NO_FOLDER_WORKSPACE } from "../shared/hub.ts";
+import { MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, NO_FOLDER_WORKSPACE, isKbProject, isKbTopic } from "../shared/hub.ts";
 import type { FolderAccess } from "../shared/hub.ts";
 
 export interface StoredWorkspace {
@@ -37,6 +37,11 @@ export interface StoredThread {
   title: string;
   /** The title was made up (from the first message, or a session's name): the first real message may still replace "New thread". */
   titleAuto?: boolean;
+  /**
+   * The knowledge base project the thread's memory is in, when it is not the workspace's: one you chose, or the
+   * one named after the folder the thread works in. Absent, the workspace's project is used.
+   */
+  kbProject?: string;
   /** The work folder's name in the knowledge base, once decided. It does not change when the thread is renamed. */
   topic?: string;
   created: string;
@@ -150,7 +155,7 @@ const isTime = (value: unknown): value is string => typeof value === "string" &&
 
 function parseWorkspace(value: unknown): StoredWorkspace | null {
   if (!isRecord(value) || !isId(value["id"]) || value["id"] === NO_FOLDER_WORKSPACE || !isText(value["name"], MAX_TITLE_CHARS) || !Array.isArray(value["folders"])) return null;
-  const kbProject = typeof value["kbProject"] === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value["kbProject"]) ? value["kbProject"] : null;
+  const kbProject = isKbProject(value["kbProject"]) ? value["kbProject"] : null;
   if (kbProject === null) return null;
   return { id: value["id"], name: value["name"], folders: [...new Set(value["folders"].filter(isPath))], kbProject };
 }
@@ -172,12 +177,14 @@ function parseThread(value: unknown): StoredThread | null {
     extras.push({ path: entry["path"], access: entry["access"] === "write" ? "write" : "read", ...(worktree ? { worktree } : {}) });
   }
   const worktree = parseWorktree(value["worktree"]);
-  const topic = typeof value["topic"] === "string" && /^[a-z0-9][a-z0-9-]{0,79}$/.test(value["topic"]) ? value["topic"] : undefined;
+  const topic = isKbTopic(value["topic"]) ? value["topic"] : undefined;
+  const kbProject = isKbProject(value["kbProject"]) ? value["kbProject"] : undefined;
   return {
     id: value["id"],
     workspaceId: value["workspaceId"],
     title: value["title"],
     ...(value["titleAuto"] === true ? { titleAuto: true } : {}),
+    ...(kbProject !== undefined ? { kbProject } : {}),
     ...(topic !== undefined ? { topic } : {}),
     created: value["created"],
     lastActive: value["lastActive"],

@@ -22,7 +22,8 @@ import { FOLDERS_FILE_ENV, MAX_FOLDERS, checkFolder, writeFolderList } from "../
 import { PERMISSIONS_FILE_ENV, changePermissionSettings, readPermissionSettings } from "../pi-extension/permission-settings.ts";
 import type { PermissionSettings, SettingsChange } from "../pi-extension/permission-settings.ts";
 import { sandboxAvailable } from "../pi-extension/sandbox.ts";
-import { formatFolderNote } from "../shared/folders.ts";
+import { formatFolderNote, formatMemoryNote } from "../shared/folders.ts";
+import type { MemoryPaths } from "../shared/folders.ts";
 import { initialAppState } from "../shared/state/app-state.ts";
 import type { ModelsAnswer, SessionSummary } from "../shared/queries.ts";
 import type { AppAction, AppState, SessionInfo, SessionUsage } from "../shared/state/app-state.ts";
@@ -62,6 +63,11 @@ export interface AgentHostOptions {
   /** Told the new list whenever it changes (the reader lists the folders' files). */
   onFolders?: (folders: readonly string[]) => void;
   /**
+   * Which of the added folders are the conversation's memory (see `formatMemoryNote`), asked before each prompt.
+   * Pi is told when the answer changed since it was last told. Default: the conversation has none.
+   */
+  memory?: () => MemoryPaths;
+  /**
    * Where the permission mode and the saved "always allow" answers are kept
    * (see `permission-settings.ts`). The gate reads the same file. Without it
    * every change and command is asked about, as if the mode were "ask".
@@ -94,6 +100,8 @@ export class AgentHost {
   private gateWaiters: Array<() => void> = [];
   /** The list of folders as Pi was last told it (JSON), "" if never. */
   private foldersTold = "";
+  /** The memory as Pi was last told it (JSON), "" if never. */
+  private memoryTold = "";
   /** The session the current list belongs to. */
   private foldersSession: string | null = null;
 
@@ -233,10 +241,16 @@ export class AgentHost {
     // Pi cannot see the list of added folders. When it has changed since Pi was last told, the prompt says so first.
     const folders = JSON.stringify(this.state.folders);
     const tell = folders !== this.foldersTold && !(this.state.folders.length === 0 && this.foldersTold === "");
-    const message = tell ? formatFolderNote(this.state.folders, text) : text;
+    // Nor what those folders are for. The ones that are its memory are named, after the list.
+    const memory = this.options.memory?.() ?? {};
+    const memoryKey = memory.work === undefined && memory.notes === undefined ? "" : JSON.stringify([memory.work ?? null, memory.notes ?? null]);
+    const tellMemory = memoryKey !== "" && memoryKey !== this.memoryTold;
+    const noted = tellMemory ? formatMemoryNote(memory, text) : text;
+    const message = tell ? formatFolderNote(this.state.folders, noted) : noted;
     // Pi itself rejects a prompt sent while it is streaming; we do not second-guess it here.
     await pi.request({ type: "prompt", message, ...(images.length > 0 ? { images } : {}) });
     if (tell) this.foldersTold = folders;
+    if (tellMemory) this.memoryTold = memoryKey;
   }
 
   async abort(): Promise<void> {
@@ -430,6 +444,7 @@ export class AgentHost {
     });
     this.foldersSession = sessionId;
     this.foldersTold = ""; // a freshly opened session is told again with its next prompt
+    this.memoryTold = "";
     writeFolderList(this.options.foldersFile, sessionId, folders, this.readOnlyAmong(folders));
     if (JSON.stringify(folders) !== JSON.stringify(this.state.folders)) this.dispatch({ type: "folders_changed", folders });
     this.options.onFolders?.(folders);

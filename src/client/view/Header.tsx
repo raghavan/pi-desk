@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { describeRule } from "../../pi-extension/internet.ts";
-import { folderName, parseFolderNote } from "../../shared/folders.ts";
+import { folderName, parsePromptNotes } from "../../shared/folders.ts";
 import type { HubState, ThreadInfo } from "../../shared/hub.ts";
 import type { PermissionMode, RuleScope } from "../../shared/permission-wire.ts";
 import type { PermissionSetup } from "../../shared/state/app-state.ts";
@@ -185,7 +185,7 @@ export function Header({ ui, connection, busy, chrome }: { ui: UiState; connecti
 
   // What this session is about: its name, or the first thing you asked in it.
   const first = app?.timeline.find((item) => item.kind === "user");
-  const title = app?.session?.sessionName ?? (first?.kind === "user" ? parseViewing(parseFolderNote(first.text).message).message.trim().split("\n")[0] : "") ?? "";
+  const title = app?.session?.sessionName ?? (first?.kind === "user" ? parseViewing(parsePromptNotes(first.text).message).message.trim().split("\n")[0] : "") ?? "";
 
   return (
     <header className={`header${chrome ? " header-hub" : ""}`}>

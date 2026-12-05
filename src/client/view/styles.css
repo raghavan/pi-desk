@@ -1849,6 +1849,8 @@ button.icon:focus-visible,
 .dialog input:not([type]),
 .dialog select,
 .dialog textarea,
+.memory-picker input,
+.memory-picker select,
 .library-search {
   width: 100%;
   min-height: 1.9rem;
@@ -1865,6 +1867,8 @@ button.icon:focus-visible,
 .dialog input:focus,
 .dialog select:focus,
 .dialog textarea:focus,
+.memory-picker input:focus,
+.memory-picker select:focus,
 .library-search:focus {
   border-color: var(--accent);
 }
@@ -2327,6 +2331,26 @@ button.icon:focus-visible,
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg);
+}
+
+.memory-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.memory-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.6rem;
+}
+
+.memory-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
 }
 
 .dialog-path,

@@ -22,8 +22,8 @@
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, relative, sep } from "node:path";
-import { parseExplainerScript } from "../shared/hub.ts";
-import type { ArtifactInfo, ArtifactKind, ExplainerScript } from "../shared/hub.ts";
+import { isKbProject, isKbTopic, parseExplainerScript } from "../shared/hub.ts";
+import type { ArtifactInfo, ArtifactKind, ExplainerScript, MemoryPlaces } from "../shared/hub.ts";
 
 export const MAX_ARTIFACT_TEXT_BYTES = 512 * 1024;
 const MAX_FILES_PER_WORK_DIR = 300;
@@ -137,6 +137,20 @@ export function listArtifacts(kbRoot: string, only?: { project: string; topic: s
     }
   }
   return found.sort((a, b) => b.modified.localeCompare(a.modified));
+}
+
+const MAX_PLACES = 500;
+
+/**
+ * The projects in the knowledge base and each one's work folders: what a
+ * thread's memory can be chosen from. Names only, and only folders that are
+ * really there (a link is not listed). Never throws.
+ */
+export function memoryPlaces(kbRoot: string): MemoryPlaces {
+  const root = real(kbRoot);
+  if (root === null) return { projects: [] };
+  const projects = subfolders(join(root, "projects")).filter(isKbProject).slice(0, MAX_PLACES);
+  return { projects: projects.map((name) => ({ name, topics: subfolders(join(root, "projects", name, "work")).filter(isKbTopic).slice(0, MAX_PLACES) })) };
 }
 
 function subfolders(dir: string): string[] {

@@ -12,7 +12,7 @@
  * Java analogy: `AppState` is one aggregate; this is the read model that lists
  * the aggregates.
  */
-import { parseFolderNote } from "./folders.ts";
+import { parsePromptNotes } from "./folders.ts";
 import { parseViewing } from "./viewing.ts";
 
 export type FolderAccess = "write" | "read";
@@ -63,7 +63,56 @@ export interface ThreadInfo {
   lastActive: string;
   /** The primary folder first, when there is one. */
   folders: ThreadFolder[];
+  /** Where its memory is kept in the knowledge base. */
+  memory: ThreadMemory;
   activity: ThreadActivity;
+}
+
+/**
+ * A thread's memory: the folder in the knowledge base where its artifacts,
+ * snapshots and notes are kept, `projects/<project>/work/<topic>/`. Pi may
+ * write there, and may read the rest of that project.
+ */
+export interface ThreadMemory {
+  project: string;
+  /** Absent until the work folder is named: at the first message, or when something is first saved. */
+  topic?: string;
+}
+
+/** A choice of memory for a thread. Without `topic` the thread gets a new work folder, named after it. */
+export interface MemoryChoice {
+  project: string;
+  /** An existing work folder of that project. */
+  topic?: string;
+}
+
+/** The projects in the knowledge base and the work folders of each: what a thread's memory can be chosen from. */
+export interface MemoryPlaces {
+  projects: Array<{ name: string; topics: string[] }>;
+}
+
+/** A folder name under `projects/`: what `slugify` makes, and never `traces` (see `knowledge.ts`). */
+export function isKbProject(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value) && value !== "traces";
+}
+
+/** A folder name under a project's `work/`. */
+export function isKbTopic(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,79}$/.test(value) && value !== "traces";
+}
+
+/** The knowledge base project of conversations that belong to no project. Its threads may not read one another's folders. */
+export const NO_FOLDER_PROJECT = "conversations";
+
+/**
+ * The project a thread's memory goes to when none was chosen: the one named
+ * after the folder Pi works in, if the knowledge base has it; else the
+ * workspace's.
+ */
+export function defaultMemoryProject(workspaceProject: string, workingFolder: string | undefined, exists: (project: string) => boolean): string {
+  if (workingFolder === undefined) return workspaceProject;
+  const named = slugify(workingFolder.split("/").filter(Boolean).at(-1) ?? "", "");
+  return named !== workspaceProject && named !== NO_FOLDER_PROJECT && isKbProject(named) && exists(named) ? named : workspaceProject;
 }
 
 export interface HubState {
@@ -288,7 +337,7 @@ export function slugify(text: string, fallback = "thread"): string {
 
 /** A thread's title from the first thing asked in it: the first line, without what the app put in front of it. */
 export function titleFromMessage(text: string): string {
-  const message = parseViewing(parseFolderNote(text).message).message;
+  const message = parseViewing(parsePromptNotes(text).message).message;
   const line = message.trim().split("\n")[0]?.trim() ?? "";
   return line.length > 70 ? `${line.slice(0, 69).trimEnd()}…` : line;
 }

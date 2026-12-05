@@ -8,8 +8,8 @@
  * Browser → server is a small set of intents. Each carries a `reqId` and gets
  * exactly one `result` back, so the UI can show a failure next to its cause.
  */
-import { ARTIFACT_REQUESTS, MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, isBranchName } from "./hub.ts";
-import type { ArtifactRequest, FolderAccess, HubState, NewThreadFolder } from "./hub.ts";
+import { ARTIFACT_REQUESTS, MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, isBranchName, isKbProject, isKbTopic } from "./hub.ts";
+import type { ArtifactRequest, FolderAccess, HubState, MemoryChoice, NewThreadFolder } from "./hub.ts";
 import { MAX_IMAGES_PER_PROMPT, isBlobId } from "./images.ts";
 import { isPermissionChoice, isPermissionMode } from "./permission-wire.ts";
 import type { PermissionChoice, PermissionMode, RuleScope } from "./permission-wire.ts";
@@ -61,8 +61,10 @@ export type ClientMsg =
   // ---- workspaces and threads (see `hub.ts`) ----
   /** Show another thread in this page. Its Pi is started if it is not running. */
   | { kind: "open_thread"; reqId: string; threadId: string }
-  /** Make a thread and show it. An empty title means "name it after the first message". */
-  | { kind: "create_thread"; reqId: string; workspaceId: string; title: string; folders: NewThreadFolder[] }
+  /** Make a thread and show it. An empty title means "name it after the first message". `memory` only when you chose where it goes. */
+  | { kind: "create_thread"; reqId: string; workspaceId: string; title: string; folders: NewThreadFolder[]; memory?: MemoryChoice }
+  /** Keep the memory of the thread shown somewhere else in the knowledge base from now on. Nothing is moved. */
+  | { kind: "set_thread_memory"; reqId: string; memory: MemoryChoice }
   | { kind: "rename_thread"; reqId: string; threadId: string; title: string }
   /** Take a thread off the lists. Nothing of it is deleted. */
   | { kind: "archive_thread"; reqId: string; threadId: string }
@@ -95,6 +97,13 @@ const shortString = (v: unknown, max: number): string | null => (typeof v === "s
 
 /** A workspace or thread id: what the server itself makes up, and nothing else. */
 const idString = (v: unknown): string | null => (typeof v === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(v) ? v : null);
+
+/** A place in the knowledge base, by name only: the page never names a path there. */
+function memoryChoice(value: unknown): MemoryChoice | null {
+  if (!isRecord(value) || !isKbProject(value["project"])) return null;
+  if (value["topic"] === undefined) return { project: value["project"] };
+  return isKbTopic(value["topic"]) ? { project: value["project"], topic: value["topic"] } : null;
+}
 
 /** Validate a message from the browser. Returns `null` for anything unexpected. */
 export function parseClientMsg(raw: string): ClientMsg | null {
@@ -170,7 +179,13 @@ export function parseClientMsg(raw: string): ClientMsg | null {
         if (branch !== undefined && (typeof branch !== "string" || !isBranchName(branch))) return null;
         folders.push(branch === undefined ? { path, access } : { path, access, branch });
       }
-      return { kind: "create_thread", reqId, workspaceId, title, folders };
+      if (value["memory"] === undefined) return { kind: "create_thread", reqId, workspaceId, title, folders };
+      const memory = memoryChoice(value["memory"]);
+      return memory === null ? null : { kind: "create_thread", reqId, workspaceId, title, folders, memory };
+    }
+    case "set_thread_memory": {
+      const memory = memoryChoice(value["memory"]);
+      return memory === null ? null : { kind: "set_thread_memory", reqId, memory };
     }
     case "set_folder_access": {
       const path = shortString(value["path"], 4096);
