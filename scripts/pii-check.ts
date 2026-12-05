@@ -125,7 +125,7 @@ class Scanner {
       const where = `commit ${sha.slice(0, 7)}`;
       for (const [role, email] of [["author", authorEmail], ["committer", committerEmail]] as const) {
         if (!isPublishableCommitEmail(email)) {
-          this.found.push({ rule: "commit-email", line: 0, column: 0, match: email, where, message: `the ${role} email of this commit is a personal address; it becomes public with the commit` });
+          this.found.push({ rule: "commit-email", line: 0, column: 0, match: email, where, message: `the ${role} email of this commit is a personal address; it becomes public with the commit. Set a no-reply address here (git config user.email <id>+<login>@users.noreply.github.com) and redo the commit (git commit --amend --reset-author --no-edit)` });
         }
       }
       // Names are your public choice on GitHub and are left alone; the message is scanned like a file.
