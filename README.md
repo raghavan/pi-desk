@@ -1,7 +1,13 @@
-# Pi Desk
+<p align="center">
+  <img src="assets/icon.png" width="128" height="128" alt="Pi Desk logo: a green π on a dark rounded square">
+</p>
 
-A local, single-user Mac app for the [Pi coding agent](https://pi.dev), in the style of Claude Code.
-Everything except model inference runs on this machine; the app's server listens on `127.0.0.1` only.
+<h1 align="center">Pi Desk</h1>
+
+<p align="center">
+  A local, single-user Mac app for the <a href="https://pi.dev">Pi coding agent</a>, in the style of Claude Code.<br>
+  Everything except model inference runs on this machine; the app's server listens on <code>127.0.0.1</code> only.
+</p>
 
 Status: **all planned phases built** — the agent (Phases 1 to 3), the Mac app (R1), the reader with navigation
 (R2, R3), the reader tied to the agent (R4), and sessions and polish (R5). See [PLAN.md](PLAN.md).
