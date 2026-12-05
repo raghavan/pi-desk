@@ -1,0 +1,8 @@
+[
+  {
+    "rule": "machine-path",
+    "pattern": ".",
+    "files": "^scripts/pii/rules\\.ts$",
+    "reason": "The rule that looks for machine-specific paths has to name the paths it looks for."
+  }
+]

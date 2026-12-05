@@ -1,0 +1,215 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
+import { AgentHost } from "../src/server/agent-host.ts";
+import { startWebServer } from "../src/server/web-server.ts";
+import type { RunningWebServer } from "../src/server/web-server.ts";
+import type { ServerMsg } from "../src/shared/protocol.ts";
+import type { Query } from "../src/shared/queries.ts";
+import { fakeSpawner, until } from "./helpers/fake-child.ts";
+
+const TOKEN = "test-token-123";
+let running: RunningWebServer | null = null;
+afterEach(async () => {
+  await running?.close();
+  running = null;
+});
+
+async function boot(reader?: { answer(query: Query): Promise<unknown> }) {
+  const clientDir = mkdtempSync(join(tmpdir(), "pi-desk-client-"));
+  writeFileSync(join(clientDir, "index.html"), "<!doctype html><title>Pi Desk</title>");
+  const spawner = fakeSpawner((child) => {
+    child.onCommand = (c) => {
+      if (c.type === "get_state") {
+        child.announceGate();
+        child.ok(c, { sessionId: "s1", thinkingLevel: "off", isStreaming: false });
+      }
+      else if (c.type === "get_messages") child.ok(c, { messages: [] });
+      else if (c.type === "prompt") child.ok(c, { disposition: "started" });
+      else child.ok(c);
+    };
+  });
+  const agent = new AgentHost({ projectDir: "/project", spawn: spawner.spawn, launch: () => ({ command: "pi", args: [], env: {} }), shutdownGraceMs: 20 });
+  await agent.start();
+  running = await startWebServer({ port: 0, agent, clientDir, dev: false, token: TOKEN, ...(reader ? { reader } : {}) });
+  const origin = `http://127.0.0.1:${running.port}`;
+  return { agent, spawner, origin, port: running.port, cookie: `pidesk_${running.port}=${TOKEN}` };
+}
+
+/** Plain HTTP GET that lets us set any header, including a hostile Host. */
+function get(port: number, path: string, headers: Record<string, string> = {}) {
+  return new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }>((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path, method: "GET", headers }, (res) => {
+      let body = "";
+      res.on("data", (c: Buffer) => (body += c.toString()));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+/** Try to open the WebSocket; resolves with the socket or the HTTP status that refused it. */
+function openSocket(port: number, headers: Record<string, string>) {
+  return new Promise<{ ws?: WebSocket; status?: number; first?: ServerMsg }>((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers });
+    ws.on("unexpected-response", (_req, res) => resolve({ status: res.statusCode ?? 0 }));
+    ws.on("error", () => {});
+    ws.once("message", (data) => resolve({ ws, first: JSON.parse(data.toString()) as ServerMsg }));
+  });
+}
+
+describe("web server: who may talk to it", () => {
+  it("listens on 127.0.0.1 only", async () => {
+    await boot();
+    expect(running!.url.startsWith("http://127.0.0.1:")).toBe(true);
+  });
+
+  it("refuses a request whose Host header is not ours (DNS rebinding)", async () => {
+    const { port, cookie } = await boot();
+    const res = await get(port, "/", { Host: "evil.example.com", Cookie: cookie });
+    expect(res.status).toBe(403);
+  });
+
+  it("refuses pages without the session cookie", async () => {
+    const { port } = await boot();
+    expect((await get(port, "/")).status).toBe(401);
+  });
+
+  it("refuses a wrong token", async () => {
+    const { port } = await boot();
+    expect((await get(port, "/?t=wrong")).status).toBe(403);
+  });
+
+  it("exchanges the token for an HttpOnly, SameSite=Strict cookie and redirects to a clean URL", async () => {
+    const { port } = await boot();
+    const res = await get(port, `/?t=${TOKEN}`);
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe("/");
+    const setCookie = String(res.headers["set-cookie"]);
+    expect(setCookie).toContain(`pidesk_${port}=${TOKEN}`);
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("SameSite=Strict");
+  });
+
+  it("serves the app with the cookie, with a restrictive Content-Security-Policy", async () => {
+    const { port, cookie } = await boot();
+    const res = await get(port, "/", { Cookie: cookie });
+    expect(res.status).toBe(200);
+    expect(res.body).toContain("Pi Desk");
+    expect(String(res.headers["content-security-policy"])).toContain("default-src 'self'");
+  });
+
+  it("does not serve files outside the bundle folder", async () => {
+    const { port, cookie } = await boot();
+    const res = await get(port, "/..%2f..%2f..%2fetc%2fpasswd", { Cookie: cookie });
+    expect([403, 404]).toContain(res.status);
+    expect(res.body).not.toContain("root:");
+  });
+
+  it("refuses non-GET methods", async () => {
+    const { port, cookie } = await boot();
+    const res = await new Promise<number>((resolve) => {
+      const req = request({ host: "127.0.0.1", port, path: "/", method: "POST", headers: { Cookie: cookie } }, (r) => resolve(r.statusCode ?? 0));
+      req.end();
+    });
+    expect(res).toBe(405);
+  });
+});
+
+describe("web server: WebSocket", () => {
+  it("refuses a socket from another origin, even with a valid cookie (cross-site hijacking)", async () => {
+    const { port, cookie } = await boot();
+    expect((await openSocket(port, { Origin: "http://evil.example.com", Cookie: cookie })).status).toBe(403);
+  });
+
+  it("refuses a socket without the cookie", async () => {
+    const { port, origin } = await boot();
+    expect((await openSocket(port, { Origin: origin })).status).toBe(403);
+  });
+
+  it("sends a snapshot first, then relays intents and returns one result per request", async () => {
+    const { port, origin, cookie, spawner } = await boot();
+    const { ws, first } = await openSocket(port, { Origin: origin, Cookie: cookie });
+    expect(first).toMatchObject({ kind: "snapshot", state: { agent: { phase: "ready" } } });
+
+    const results: ServerMsg[] = [];
+    ws!.on("message", (data) => results.push(JSON.parse(data.toString()) as ServerMsg));
+    ws!.send(JSON.stringify({ kind: "prompt", reqId: "c1", text: "hello" }));
+    await until(() => results.some((m) => m.kind === "result"));
+    expect(results.find((m) => m.kind === "result")).toEqual({ kind: "result", reqId: "c1", ok: true });
+    expect(spawner.children[0]!.received.at(-1)).toMatchObject({ type: "prompt", message: "hello" });
+    ws!.close();
+  });
+
+  it("answers each reader question exactly once: with the data, or with the reason it could not", async () => {
+    const asked: Query[] = [];
+    const reader = {
+      async answer(query: Query) {
+        asked.push(query);
+        const path = "path" in query ? query.path : "";
+        if (path === "secret") throw new Error("secret is outside the project folder, so the reader will not open it.");
+        return { path: `/project/${path}`, text: "hi" };
+      },
+    };
+    const { port, origin, cookie, spawner } = await boot(reader);
+    const { ws } = await openSocket(port, { Origin: origin, Cookie: cookie });
+    const answers: ServerMsg[] = [];
+    ws!.on("message", (data) => {
+      const msg = JSON.parse(data.toString()) as ServerMsg;
+      if (msg.kind === "answer") answers.push(msg);
+    });
+    const piSaw = spawner.children[0]!.received.length;
+    ws!.send(JSON.stringify({ kind: "query", reqId: "q1", query: { type: "file", path: "a.ts", junk: true } }));
+    ws!.send(JSON.stringify({ kind: "query", reqId: "q2", query: { type: "file", path: "secret" } }));
+    ws!.send(JSON.stringify({ kind: "query", reqId: "q3", query: { type: "shell", path: "a.ts" } })); // not a question: ignored
+    await until(() => answers.length === 2);
+    expect(answers).toEqual([
+      { kind: "answer", reqId: "q1", ok: true, data: { path: "/project/a.ts", text: "hi" } },
+      { kind: "answer", reqId: "q2", ok: false, error: "secret is outside the project folder, so the reader will not open it." },
+    ]);
+    expect(asked).toEqual([{ type: "file", path: "a.ts" }, { type: "file", path: "secret" }]); // validated, extra fields gone
+    expect(spawner.children[0]!.received.length).toBe(piSaw); // a reader question never reaches the agent
+    ws!.close();
+  });
+
+  it("says so when the server has no reader", async () => {
+    const { port, origin, cookie } = await boot();
+    const { ws } = await openSocket(port, { Origin: origin, Cookie: cookie });
+    const answers: ServerMsg[] = [];
+    ws!.on("message", (data) => answers.push(JSON.parse(data.toString()) as ServerMsg));
+    ws!.send(JSON.stringify({ kind: "query", reqId: "q1", query: { type: "file", path: "a.ts" } }));
+    await until(() => answers.length === 1);
+    expect(answers[0]).toMatchObject({ kind: "answer", reqId: "q1", ok: false, error: expect.stringContaining("not available") });
+    ws!.close();
+  });
+
+  it("ignores invalid messages and answers a resync with a snapshot", async () => {
+    const { port, origin, cookie, spawner } = await boot();
+    const { ws } = await openSocket(port, { Origin: origin, Cookie: cookie });
+    const received: ServerMsg[] = [];
+    ws!.on("message", (data) => received.push(JSON.parse(data.toString()) as ServerMsg));
+    const before = spawner.children[0]!.received.length;
+    ws!.send("not json");
+    ws!.send(JSON.stringify({ kind: "bash", reqId: "c1", command: "rm -rf /" }));
+    ws!.send(JSON.stringify({ kind: "resync" }));
+    await until(() => received.some((m) => m.kind === "snapshot"));
+    expect(spawner.children[0]!.received).toHaveLength(before); // nothing reached Pi
+    ws!.close();
+  });
+
+  it("returns the reason when the agent refuses a request", async () => {
+    const { port, origin, cookie, agent } = await boot();
+    await agent.stop();
+    const { ws } = await openSocket(port, { Origin: origin, Cookie: cookie });
+    const received: ServerMsg[] = [];
+    ws!.on("message", (data) => received.push(JSON.parse(data.toString()) as ServerMsg));
+    ws!.send(JSON.stringify({ kind: "prompt", reqId: "c9", text: "hello" }));
+    await until(() => received.some((m) => m.kind === "result"));
+    expect(received.find((m) => m.kind === "result")).toEqual({ kind: "result", reqId: "c9", ok: false, error: "The agent is not running." });
+    ws!.close();
+  });
+});

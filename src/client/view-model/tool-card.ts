@@ -1,0 +1,240 @@
+/**
+ * What a tool card says, worked out from state. Pure functions, no React:
+ * the components only arrange what these return. Java analogy: a presenter
+ * (or a DTO mapper) between the domain model and the template.
+ */
+import type { GateDecision, PermissionChoice } from "../../shared/permission-wire.ts";
+import type { AssistantStatus, PermissionRequest, ToolRun } from "../../shared/state/app-state.ts";
+import { splitLines } from "./diff.ts";
+
+// ---- status ---------------------------------------------------------------
+
+export type ToolPhase =
+  /** The model is still writing the call's arguments. */
+  | "preparing"
+  /** The call is complete and Pi has not started it yet. */
+  | "queued"
+  /** Pi is holding the call until the user answers the permission question. */
+  | "asking"
+  | "running"
+  | "done"
+  | "error"
+  | "interrupted"
+  /** The run ended without this call ever starting. */
+  | "skipped";
+
+/**
+ * @param live true when this message is the newest one and a run is in progress —
+ *             only then can a call without a result still be about to start.
+ */
+export function toolPhase(run: ToolRun | undefined, messageStatus: AssistantStatus, live: boolean, asking = false): ToolPhase {
+  if (asking && (run === undefined || run.status === "running")) return "asking";
+  if (run) return run.status;
+  if (messageStatus === "streaming") return "preparing";
+  if (messageStatus === "complete" && live) return "queued";
+  return "skipped";
+}
+
+export const PHASE_LABEL: Record<ToolPhase, string> = {
+  preparing: "writing the call",
+  queued: "waiting to start",
+  asking: "needs your permission",
+  running: "running",
+  done: "done",
+  error: "failed",
+  interrupted: "interrupted",
+  skipped: "did not run",
+};
+
+// ---- permission -------------------------------------------------------------
+
+export interface PermissionPrompt {
+  /** One line: what Pi wants to do. */
+  question: string;
+  /** The exact thing being approved: the whole command, or the absolute path. */
+  subject: string;
+  /** Button labels. Each says precisely what it grants. */
+  choices: ReadonlyArray<{ choice: PermissionChoice; label: string }>;
+}
+
+export function permissionPrompt(request: PermissionRequest): PermissionPrompt {
+  if (request.kind === "command") {
+    return {
+      question: "Pi wants to run this command:",
+      subject: request.command ?? "",
+      choices: [
+        { choice: "once", label: "Allow once" },
+        { choice: "session", label: "Allow this exact command for the session" },
+        { choice: "deny", label: "Deny" },
+      ],
+    };
+  }
+  return {
+    question: request.toolName === "write" ? "Pi wants to write this file:" : "Pi wants to change this file:",
+    subject: request.path ?? "",
+    choices: [
+      { choice: "once", label: "Allow once" },
+      { choice: "session", label: "Allow all file changes in this project for the session" },
+      { choice: "deny", label: "Deny" },
+    ],
+  };
+}
+
+/** A remark on a finished or refused call: on whose authority. Empty when nobody had to decide. */
+export function permissionRemark(decision: GateDecision | undefined): string {
+  switch (decision) {
+    case "once":
+      return "You allowed this once.";
+    case "session":
+      return "You allowed this for the session.";
+    case "standing":
+      return "Allowed without asking, under your earlier answer for this session.";
+    case "denied":
+      return "You denied this.";
+    case "blocked":
+      return "Blocked by Pi Desk's rules. You were not asked.";
+    case undefined:
+      return "";
+  }
+}
+
+// ---- what the call is -------------------------------------------------------
+
+export type ToolKind = "read" | "list" | "search" | "shell" | "edit" | "write" | "other";
+
+export interface CallSummary {
+  kind: ToolKind;
+  /** The main argument: a path, a pattern, a command. */
+  target: string;
+  /** Secondary arguments, already worded ("lines 10–29", "in src"). */
+  note: string;
+}
+
+/** Describe a call in one line. `args` comes from the model, so nothing about its shape is assumed. */
+export function summarizeCall(name: string, args: unknown, cwd: string): CallSummary {
+  const a = isRecord(args) ? args : {};
+  const path = (key = "path") => (typeof a[key] === "string" ? displayPath(a[key], cwd) : "");
+  switch (name) {
+    case "read":
+      return { kind: "read", target: path(), note: lineRange(a["offset"], a["limit"]) };
+    case "ls":
+      return { kind: "list", target: path() || ".", note: "" };
+    case "find":
+      return { kind: "search", target: str(a["pattern"]), note: path() ? `in ${path()}` : "" };
+    case "grep": {
+      const notes = [path() ? `in ${path()}` : "", typeof a["glob"] === "string" ? `files ${a["glob"]}` : ""];
+      return { kind: "search", target: JSON.stringify(str(a["pattern"])), note: notes.filter(Boolean).join(", ") };
+    }
+    case "bash": {
+      const lines = splitLines(str(a["command"]));
+      return { kind: "shell", target: lines[0] ?? "", note: lines.length > 1 ? `+${lines.length - 1} more ${plural(lines.length - 1, "line")}` : "" };
+    }
+    case "edit": {
+      const count = Array.isArray(a["edits"]) ? a["edits"].length : 0;
+      return { kind: "edit", target: path(), note: count > 1 ? `${count} changes` : "" };
+    }
+    case "write": {
+      const count = splitLines(str(a["content"])).length;
+      return { kind: "write", target: path(), note: `${count} ${plural(count, "line")}` };
+    }
+    default:
+      return { kind: "other", target: args === undefined ? "" : clip(JSON.stringify(args), 120), note: "" };
+  }
+}
+
+/** Show a path relative to the project folder when it is inside it; otherwise as given. */
+export function displayPath(path: string, cwd: string): string {
+  if (cwd === "" || cwd === "/") return path;
+  const root = cwd.endsWith("/") ? cwd.slice(0, -1) : cwd;
+  if (path === root) return ".";
+  return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+}
+
+function lineRange(offset: unknown, limit: unknown): string {
+  const from = typeof offset === "number" && offset > 0 ? offset : undefined;
+  const count = typeof limit === "number" && limit > 0 ? limit : undefined;
+  if (from !== undefined && count !== undefined) return `lines ${from}–${from + count - 1}`;
+  if (from !== undefined) return `from line ${from}`;
+  if (count !== undefined) return `first ${count} ${plural(count, "line")}`;
+  return "";
+}
+
+// ---- what came back ---------------------------------------------------------
+
+/** Kinds whose result text is only a confirmation ("Successfully wrote…"); counting its lines says nothing. */
+const RESULT_IS_CONFIRMATION: ReadonlySet<ToolKind> = new Set(["edit", "write"]);
+
+/** A short remark for the card's header once the tool has finished: size of the result, exit code, time taken. */
+export function resultNote(run: ToolRun | undefined, kind: ToolKind): string {
+  if (!run || run.status === "running") return "";
+  const notes: string[] = [];
+  const lines = run.truncation ? run.truncation.totalLines : splitLines(run.output).length;
+  if (run.status === "done" && lines > 0 && !RESULT_IS_CONFIRMATION.has(kind)) notes.push(`${lines} ${plural(lines, "line")}`);
+  if (run.images > 0) notes.push(`${run.images} ${plural(run.images, "image")}`);
+  if (run.exitCode !== undefined && run.exitCode !== 0) notes.push(`exit ${run.exitCode}`);
+  if (run.durationMs !== undefined && run.durationMs >= 1000) notes.push(formatDuration(run.durationMs));
+  return notes.join(" · ");
+}
+
+/** The right-hand status of a card: what happened, in words. */
+export function statusText(phase: ToolPhase, run: ToolRun | undefined, kind: ToolKind): string {
+  const note = resultNote(run, kind);
+  if (phase === "done") return note;
+  if (phase === "error" && run?.permission === "denied") return "denied";
+  if (phase === "error" && run?.permission === "blocked") return "blocked";
+  return phase === "error" || phase === "interrupted" ? [PHASE_LABEL[phase], note].filter(Boolean).join(" · ") : PHASE_LABEL[phase];
+}
+
+export function formatDuration(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} s`;
+  return `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
+}
+
+/** How many lines of output a card shows before the reader asks for more. */
+export const PREVIEW_LINES: Record<ToolKind, number> = {
+  read: 0, // the file is in your editor; the card only confirms what was read
+  list: 8,
+  search: 8,
+  shell: 12,
+  edit: 0, // the diff is the result
+  write: 0,
+  other: 8,
+};
+
+export interface Excerpt {
+  lines: string[];
+  /** Lines left out. */
+  hidden: number;
+  /** Which end is shown. */
+  keep: "head" | "tail";
+}
+
+/**
+ * The part of an output to show while collapsed. A shell command keeps its
+ * tail (the newest output is what you watch); everything else keeps its head.
+ */
+export function excerpt(output: string, limit: number, keep: "head" | "tail"): Excerpt {
+  const lines = splitLines(output);
+  if (lines.length <= limit) return { lines, hidden: 0, keep };
+  return { lines: keep === "head" ? lines.slice(0, limit) : lines.slice(lines.length - limit), hidden: lines.length - limit, keep };
+}
+
+// ---- helpers ----------------------------------------------------------------
+
+export function plural(count: number, word: string): string {
+  return count === 1 ? word : `${word}s`;
+}
+
+function str(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+import type { ToolRun } from "../src/shared/state/app-state.ts";
+import { displayPath, excerpt, formatDuration, permissionPrompt, permissionRemark, resultNote, statusText, summarizeCall, toolPhase } from "../src/client/view-model/tool-card.ts";
+
+const CWD = "/home/me/proj";
+const run = (extra: Partial<ToolRun> = {}): ToolRun => ({ toolCallId: "c1", name: "bash", status: "done", output: "", clippedChars: 0, images: 0, ...extra });
+
+describe("toolPhase", () => {
+  it("follows the run once Pi has started the tool", () => {
+    expect(toolPhase(run({ status: "running" }), "complete", true)).toBe("running");
+    expect(toolPhase(run({ status: "error" }), "complete", false)).toBe("error");
+  });
+
+  it("before that, tells apart a call being written, one waiting to start, and one that never ran", () => {
+    expect(toolPhase(undefined, "streaming", true)).toBe("preparing");
+    expect(toolPhase(undefined, "complete", true)).toBe("queued");
+    expect(toolPhase(undefined, "complete", false)).toBe("skipped"); // an old message, or the run is over
+    expect(toolPhase(undefined, "aborted", true)).toBe("skipped");
+  });
+});
+
+describe("summarizeCall", () => {
+  it("read: path relative to the project, and the line range when one was asked for", () => {
+    expect(summarizeCall("read", { path: `${CWD}/src/a.ts`, offset: null, limit: null }, CWD)).toEqual({ kind: "read", target: "src/a.ts", note: "" });
+    expect(summarizeCall("read", { path: "a.ts", offset: 10, limit: 20 }, CWD).note).toBe("lines 10–29");
+    expect(summarizeCall("read", { path: "a.ts", offset: 10 }, CWD).note).toBe("from line 10");
+    expect(summarizeCall("read", { path: "a.ts", limit: 1 }, CWD).note).toBe("first 1 line");
+  });
+
+  it("ls, find and grep", () => {
+    expect(summarizeCall("ls", { path: CWD }, CWD)).toMatchObject({ kind: "list", target: "." });
+    expect(summarizeCall("ls", {}, CWD)).toMatchObject({ target: "." });
+    expect(summarizeCall("find", { pattern: "*.ts", path: `${CWD}/src` }, CWD)).toEqual({ kind: "search", target: "*.ts", note: "in src" });
+    expect(summarizeCall("grep", { pattern: "TODO", path: `${CWD}/src`, glob: "*.ts" }, CWD)).toEqual({ kind: "search", target: '"TODO"', note: "in src, files *.ts" });
+  });
+
+  it("bash: the first line of the command, and how many more there are", () => {
+    expect(summarizeCall("bash", { command: "npm test" }, CWD)).toEqual({ kind: "shell", target: "npm test", note: "" });
+    expect(summarizeCall("bash", { command: "set -e\nnpm ci\nnpm test\n" }, CWD)).toEqual({ kind: "shell", target: "set -e", note: "+2 more lines" });
+  });
+
+  it("edit and write", () => {
+    expect(summarizeCall("edit", { path: "a.ts", edits: [{}, {}] }, CWD)).toEqual({ kind: "edit", target: "a.ts", note: "2 changes" });
+    expect(summarizeCall("edit", { path: "a.ts", edits: [{}] }, CWD).note).toBe("");
+    expect(summarizeCall("write", { path: "a.ts", content: "x\ny\n" }, CWD)).toEqual({ kind: "write", target: "a.ts", note: "2 lines" });
+  });
+
+  it("a tool it does not know: its arguments as compact JSON, cut to a sensible length", () => {
+    expect(summarizeCall("weather", { city: "Oslo" }, CWD)).toEqual({ kind: "other", target: '{"city":"Oslo"}', note: "" });
+    expect(summarizeCall("weather", { blob: "x".repeat(500) }, CWD).target).toHaveLength(121);
+    expect(summarizeCall("weather", undefined, CWD).target).toBe("");
+  });
+
+  it("does not trust the shape of arguments, which the model wrote", () => {
+    for (const args of [undefined, null, "str", 7, [], { path: 5, pattern: {}, command: null, edits: "x", content: 9 }]) {
+      for (const name of ["read", "ls", "find", "grep", "bash", "edit", "write"]) {
+        expect(() => summarizeCall(name, args, CWD)).not.toThrow();
+      }
+    }
+  });
+});
+
+describe("displayPath", () => {
+  it("shortens only paths inside the project", () => {
+    expect(displayPath(`${CWD}/a/b.ts`, CWD)).toBe("a/b.ts");
+    expect(displayPath(CWD, CWD)).toBe(".");
+    expect(displayPath("/home/me/project-two/a.ts", CWD)).toBe("/home/me/project-two/a.ts"); // shares a prefix, is not inside
+    expect(displayPath("/etc/hosts", CWD)).toBe("/etc/hosts");
+    expect(displayPath("rel/a.ts", CWD)).toBe("rel/a.ts");
+    expect(displayPath("/a", "")).toBe("/a");
+  });
+});
+
+describe("resultNote and statusText", () => {
+  it("counts the lines of a result, preferring Pi's own total when it cut the output", () => {
+    expect(resultNote(run({ output: "a\nb\n" }), "shell")).toBe("2 lines");
+    expect(resultNote(run({ output: "a\n", truncation: { totalLines: 5000, outputLines: 2000 } }), "shell")).toBe("5000 lines");
+    expect(resultNote(run({ output: "" }), "list")).toBe("");
+  });
+
+  it("does not count the lines of a mere confirmation", () => {
+    expect(resultNote(run({ name: "write", output: "Successfully wrote to a.txt" }), "write")).toBe("");
+    expect(resultNote(run({ name: "edit", output: "Successfully replaced 1 block(s)", patch: "@@" }), "edit")).toBe("");
+  });
+
+  it("mentions a non-zero exit code, images, and time once it is worth noticing", () => {
+    expect(resultNote(run({ status: "error", output: "boom", exitCode: 3, durationMs: 20 }), "shell")).toBe("exit 3");
+    expect(resultNote(run({ output: "x", exitCode: 0, durationMs: 3452 }), "shell")).toBe("1 line · 3.5 s");
+    expect(resultNote(run({ images: 2 }), "read")).toBe("2 images");
+    expect(resultNote(run({ status: "running", output: "x" }), "shell")).toBe("");
+  });
+
+  it("words the status for every phase", () => {
+    expect(statusText("running", run({ status: "running" }), "shell")).toBe("running");
+    expect(statusText("done", run({ output: "a\n" }), "list")).toBe("1 line");
+    expect(statusText("error", run({ status: "error", exitCode: 3 }), "shell")).toBe("failed · exit 3");
+    expect(statusText("error", run({ status: "error" }), "edit")).toBe("failed");
+    expect(statusText("skipped", undefined, "read")).toBe("did not run");
+    expect(statusText("preparing", undefined, "read")).toBe("writing the call");
+  });
+
+  it("formats durations", () => {
+    expect(formatDuration(12)).toBe("12 ms");
+    expect(formatDuration(1500)).toBe("1.5 s");
+    expect(formatDuration(42_000)).toBe("42 s");
+    expect(formatDuration(125_000)).toBe("2 min 5 s");
+  });
+});
+
+describe("excerpt", () => {
+  const text = "1\n2\n3\n4\n5\n";
+  it("shows everything when it fits", () => {
+    expect(excerpt(text, 5, "head")).toEqual({ lines: ["1", "2", "3", "4", "5"], hidden: 0, keep: "head" });
+  });
+  it("keeps the head of a result and the tail of a command's output", () => {
+    expect(excerpt(text, 2, "head")).toEqual({ lines: ["1", "2"], hidden: 3, keep: "head" });
+    expect(excerpt(text, 2, "tail")).toEqual({ lines: ["4", "5"], hidden: 3, keep: "tail" });
+  });
+  it("can hide a result completely", () => {
+    expect(excerpt(text, 0, "head")).toEqual({ lines: [], hidden: 5, keep: "head" });
+  });
+});
+
+describe("permission wording", () => {
+  it("a call with an open question is 'asking' until it has a result", () => {
+    expect(toolPhase(run({ status: "running" }), "complete", true, true)).toBe("asking");
+    expect(toolPhase(undefined, "complete", true, true)).toBe("asking");
+    expect(toolPhase(run({ status: "error" }), "complete", true, true)).toBe("error"); // already decided
+    expect(toolPhase(run({ status: "running" }), "complete", true, false)).toBe("running");
+  });
+
+  it("asks about a command with the whole command, and says exactly what each answer grants", () => {
+    const prompt = permissionPrompt({ requestId: "d1", toolCallId: "c1", toolName: "bash", kind: "command", command: "npm ci\nnpm test" });
+    expect(prompt.question).toBe("Pi wants to run this command:");
+    expect(prompt.subject).toBe("npm ci\nnpm test");
+    expect(prompt.choices).toEqual([
+      { choice: "once", label: "Allow once" },
+      { choice: "session", label: "Allow this exact command for the session" },
+      { choice: "deny", label: "Deny" },
+    ]);
+  });
+
+  it("asks about a file change with the absolute path", () => {
+    const edit = permissionPrompt({ requestId: "d1", toolCallId: "c1", toolName: "edit", kind: "change", path: "/p/src/a.ts" });
+    expect(edit).toMatchObject({ question: "Pi wants to change this file:", subject: "/p/src/a.ts" });
+    expect(edit.choices[1]).toEqual({ choice: "session", label: "Allow all file changes in this project for the session" });
+    expect(permissionPrompt({ requestId: "d1", toolCallId: "c1", toolName: "write", kind: "change", path: "/p/new.md" }).question).toBe("Pi wants to write this file:");
+  });
+
+  it("says afterwards on whose authority the call ran or was refused", () => {
+    expect(permissionRemark("once")).toBe("You allowed this once.");
+    expect(permissionRemark("standing")).toContain("without asking");
+    expect(permissionRemark("blocked")).toContain("You were not asked");
+    expect(permissionRemark(undefined)).toBe("");
+    expect(statusText("error", run({ status: "error", permission: "denied" }), "shell")).toBe("denied");
+    expect(statusText("error", run({ status: "error", permission: "blocked" }), "read")).toBe("blocked");
+    expect(statusText("asking", run({ status: "running" }), "shell")).toBe("needs your permission");
+  });
+});

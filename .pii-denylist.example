@@ -1,0 +1,6 @@
+# Copy this file to .pii-denylist and list private words that must never be
+# committed: names of your other projects, an employer, a client.
+# One per line; case is ignored; whole words only. Lines starting with # are comments.
+# .pii-denylist itself is ignored by git and stays on your machine.
+my-private-project
+Acme Corporation

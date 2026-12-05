@@ -1,0 +1,47 @@
+{
+  "name": "pi-desk",
+  "version": "0.1.0",
+  "description": "Local web UI for the Pi coding agent",
+  "bin": {
+    "pi-desk": "bin/pi-desk.js"
+  },
+  "scripts": {
+    "dev": "node src/server/main.ts --dev",
+    "build": "vite build",
+    "start": "vite build && node src/server/main.ts",
+    "demo": "vite build && node src/server/main.ts --demo",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "smoke": "node scripts/smoke.ts",
+    "app:check": "node scripts/app-check.ts",
+    "app:build": "node scripts/make-mac-app.ts",
+    "check:pii": "node scripts/pii-check.ts",
+    "ci": "npm run check:pii && npm run typecheck && npm test",
+    "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true"
+  },
+  "type": "module",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "marked": "18.4.0",
+    "monaco-editor": "0.58.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@types/ws": "8.18.2",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.6.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2",
+    "vscode-languageserver-protocol": "3.18.7"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  }
+}

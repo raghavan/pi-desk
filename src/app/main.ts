@@ -1,0 +1,292 @@
+/**
+ * The Mac app: Electron's main process.
+ *
+ * It does four things and nothing else:
+ *   1. starts the Pi Desk server for a project folder, as a child process;
+ *   2. opens one window on that server, locked down (see `guards.ts`);
+ *   3. provides the menu: open a folder, open a recent one, the usual Mac items;
+ *   4. shuts the server down when the window goes away.
+ *
+ * Everything the app *is* — the conversation, the permission gate, later the
+ * reader — lives in the server and the page. Java analogy: this is the
+ * launcher and the servlet container; the application is deployed into it.
+ */
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { BrowserWindow, Menu, app, dialog, session, shell } from "electron";
+import type { MenuItemConstructorOptions, Session } from "electron";
+import { projectFolderProblem } from "../server/startup.ts";
+import { CHROMIUM_SWITCHES, WEB_PREFERENCES, mayNavigate, mayRequest, parseAppArgs } from "./guards.ts";
+import { addRecent, loadRecents, saveRecents } from "./recents.ts";
+import { runSelfCheck } from "./self-check.ts";
+import { ServerStartError, startServer } from "./server-process.ts";
+import type { RunningServer } from "./server-process.ts";
+
+const args = parseAppArgs(process.argv);
+const checking = args.selfCheck !== undefined;
+const ICON = fileURLToPath(new URL("../../assets/icon.png", import.meta.url));
+
+// These must be set before Electron finishes starting.
+app.setName("Pi Desk");
+for (const [name, value] of CHROMIUM_SWITCHES) app.commandLine.appendSwitch(name, value);
+app.enableSandbox();
+if (checking) app.dock?.hide();
+
+let win: BrowserWindow | null = null;
+let server: RunningServer | null = null;
+/** Address of the server the window belongs to; the lock-down rules compare against it. */
+let origin: string | null = null;
+let quitting = false;
+
+const recentsFile = () => join(app.getPath("userData"), "recent-projects.json");
+const logFile = () => join(app.getPath("logs"), "server.log");
+
+// ---- lock-down, applied to every page the app ever creates --------------------
+
+app.on("web-contents-created", (_event, contents) => {
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.on("will-navigate", (details) => {
+    if (!mayNavigate(details.url, origin)) details.preventDefault();
+  });
+  contents.on("will-redirect", (details) => {
+    if (!mayNavigate(details.url, origin)) details.preventDefault();
+  });
+  contents.on("will-attach-webview", (event) => event.preventDefault());
+});
+
+function makeSession(): Session {
+  // No "persist:" prefix: cookies and cache live in memory and end with the app.
+  const ses = session.fromPartition(`pi-desk-${process.pid}`);
+  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  ses.setPermissionCheckHandler(() => false);
+  ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !mayRequest(details.url, origin) }));
+  return ses;
+}
+
+// ---- window -------------------------------------------------------------------
+
+const page = (body: string) =>
+  `data:text/html;charset=utf-8,${encodeURIComponent(
+    `<meta charset="utf-8"><body style="margin:0;height:100vh;display:grid;place-items:center;background:#16161a;color:#8d8b93;font:14px ui-monospace,Menlo,monospace">${body}</body>`,
+  )}`;
+
+function createWindow(ses: Session): BrowserWindow {
+  const window = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 640,
+    minHeight: 480,
+    show: false,
+    title: "Pi Desk",
+    backgroundColor: "#16161a",
+    webPreferences: { ...WEB_PREFERENCES, session: ses },
+  });
+  // The window title is ours (the project); the page's <title> does not replace it.
+  window.on("page-title-updated", (event) => event.preventDefault());
+  window.on("closed", () => {
+    win = null;
+  });
+  if (!checking) {
+    window.once("ready-to-show", () => {
+      window.show();
+      // Started from a terminal, the app would otherwise open behind the terminal window.
+      app.focus({ steal: true });
+    });
+  }
+  return window;
+}
+
+// ---- projects -----------------------------------------------------------------
+
+/** Start a server for `dir` and point the window at it. Returns false if that folder could not be opened. */
+async function openProject(dir: string): Promise<boolean> {
+  if (!win) return false;
+  const problem = projectFolderProblem(dir, homedir());
+  if (problem) return report("Pi Desk cannot use that folder", problem);
+
+  const previous = server;
+  server = null;
+  origin = null;
+  await win.loadURL(page(`Starting Pi Desk for ${escapeHtml(basename(dir))}…`));
+  await previous?.stop();
+
+  let started: RunningServer;
+  try {
+    started = await startServer({ projectDir: dir, node: args.node, demo: args.demo, onOutput: log });
+  } catch (err) {
+    await win?.loadURL(page("No project open. Choose File → Open Folder… (⌘O)."));
+    return report("Pi Desk could not start", err instanceof ServerStartError ? err.message : String(err));
+  }
+  if (!win) {
+    await started.stop();
+    return false;
+  }
+
+  server = started;
+  origin = new URL(started.url).origin;
+  void started.exited.then(() => onServerExit(started));
+  await win.loadURL(started.url); // the token in this address becomes a cookie, then the server redirects to "/"
+  win.setTitle(`${basename(started.projectDir)} — Pi Desk`);
+  win.setRepresentedFilename(started.projectDir);
+  if (!checking) {
+    saveRecents(recentsFile(), addRecent(loadRecents(recentsFile()), started.projectDir));
+    buildMenu();
+  }
+  return true;
+}
+
+async function chooseFolder(): Promise<void> {
+  if (!win) return;
+  const result = await dialog.showOpenDialog(win, {
+    title: "Open a project folder",
+    message: "Choose the project folder Pi should work in.",
+    buttonLabel: "Open",
+    properties: ["openDirectory", "createDirectory"],
+  });
+  const dir = result.filePaths[0];
+  if (!result.canceled && dir !== undefined) await switchTo(dir);
+}
+
+/** Open another project in this window, after asking: a run in the current one would be stopped. */
+async function switchTo(dir: string): Promise<void> {
+  if (!win) return;
+  if (server && server.projectDir !== dir) {
+    const { response } = await dialog.showMessageBox(win, {
+      type: "question",
+      message: `Close ${basename(server.projectDir)} and open ${basename(dir)}?`,
+      detail: "If Pi is working in the current project, it will be stopped.",
+      buttons: ["Open", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response !== 0) return;
+  }
+  await openProject(dir);
+}
+
+function onServerExit(which: RunningServer): void {
+  if (server !== which || quitting) return; // replaced by another project, or we are leaving anyway
+  server = null;
+  origin = null;
+  void win?.loadURL(page("The Pi Desk server stopped. Choose File → Open Folder… (⌘O) to start again."));
+  if (!checking && win) {
+    void dialog.showMessageBox(win, { type: "error", message: "The Pi Desk server stopped unexpectedly.", detail: `The log is at ${logFile()}.` });
+  }
+}
+
+// ---- menu ---------------------------------------------------------------------
+
+function buildMenu(): void {
+  const recents = loadRecents(recentsFile());
+  const openRecent: MenuItemConstructorOptions[] =
+    recents.length === 0
+      ? [{ label: "No Recent Projects", enabled: false }]
+      : [
+          ...recents.map((dir): MenuItemConstructorOptions => ({ label: dir.replace(homedir(), "~"), click: () => void switchTo(dir) })),
+          { type: "separator" },
+          {
+            label: "Clear Menu",
+            click: () => {
+              saveRecents(recentsFile(), []);
+              buildMenu();
+            },
+          },
+        ];
+  const template: MenuItemConstructorOptions[] = [
+    { role: "appMenu" },
+    {
+      label: "File",
+      submenu: [
+        { label: "Open Folder…", accelerator: "CmdOrCtrl+O", click: () => void chooseFolder() },
+        { label: "Open Recent", submenu: openRecent },
+        { type: "separator" },
+        { role: "close" },
+      ],
+    },
+    { role: "editMenu" }, // copy, paste and select-all in the prompt box come from here
+    {
+      label: "View",
+      submenu: [{ role: "reload" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" }],
+    },
+    { role: "windowMenu" },
+    { role: "help", submenu: [{ label: "Show Server Log in Finder", click: () => shell.showItemInFolder(logFile()) }] },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// ---- small things -------------------------------------------------------------
+
+async function stopServer(): Promise<void> {
+  const leaving = server;
+  server = null;
+  await leaving?.stop();
+}
+
+function log(text: string): void {
+  try {
+    appendFileSync(logFile(), text);
+  } catch {
+    // A log that cannot be written must not stop the app.
+  }
+}
+
+/** Tell the user about a problem (or, during a self-check, the terminal). Always returns false. */
+function report(title: string, detail: string): false {
+  if (checking) console.error(`${title}: ${detail}`);
+  else dialog.showErrorBox(title, detail);
+  return false;
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
+}
+
+// ---- lifecycle ----------------------------------------------------------------
+
+app.on("window-all-closed", () => app.quit());
+app.on("before-quit", (event) => {
+  if (quitting || !server) return;
+  // Hold the quit until the server (and with it, Pi) has shut down cleanly.
+  event.preventDefault();
+  quitting = true;
+  const leaving = server;
+  server = null;
+  void leaving.stop().finally(() => app.quit());
+});
+
+/**
+ * Everything that needs the app to be "ready". This must not be awaited at the
+ * top level of the file: Electron finishes loading this module *before* it
+ * fires "ready", so a top-level `await app.whenReady()` would wait for an
+ * event that is itself waiting for the file to finish. (Java analogy: a static
+ * initializer blocking on something that only starts once the class is loaded.)
+ */
+async function start(): Promise<void> {
+  mkdirSync(app.getPath("logs"), { recursive: true });
+  writeFileSync(logFile(), `Pi Desk ${app.getVersion()} started ${new Date().toISOString()}\n`);
+  if (existsSync(ICON) && !checking) app.dock?.setIcon(ICON);
+  buildMenu();
+
+  const ses = makeSession();
+  win = createWindow(ses);
+  const window = win;
+
+  if (args.project !== undefined) {
+    const opened = await openProject(args.project);
+    if (checking) {
+      const reportFile = args.selfCheck ?? "";
+      const hooks = { origin: () => origin, openProject };
+      const passed = opened && (await runSelfCheck(window, ses, hooks, reportFile, reportFile.replace(/\.json$/, ".png")));
+      quitting = true;
+      await stopServer();
+      app.exit(passed ? 0 : 1);
+    }
+  } else {
+    await window.loadURL(page("No project open. Choose File → Open Folder… (⌘O)."));
+    await chooseFolder();
+  }
+}
+
+void app.whenReady().then(start);

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Runs before every push: the local CI.
+#
+#  1. The PII check, over every commit being pushed: the lines they add, their
+#     messages, and the author and committer email. This step cannot be skipped
+#     from here.
+#  2. Type check and tests. Skip these (only these) with:
+#        PI_DESK_SKIP_TESTS=1 git push
+#
+# git passes the refs being pushed on standard input; the PII check reads them.
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "pre-push: node was not found, so the checks could not run. Push from a shell where Node 24 or newer is on the PATH." >&2
+  exit 1
+fi
+
+node scripts/pii-check.ts --push || exit 1
+
+if [ "${PI_DESK_SKIP_TESTS:-}" = "1" ]; then
+  echo "pre-push: type check and tests skipped (PI_DESK_SKIP_TESTS=1)."
+  exit 0
+fi
+npm run --silent typecheck || { echo "pre-push: the type check failed." >&2; exit 1; }
+npm test --silent || { echo "pre-push: tests failed." >&2; exit 1; }

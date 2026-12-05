@@ -1,0 +1,194 @@
+import { memo, useEffect, useLayoutEffect, useRef } from "react";
+import type { PermissionChoice } from "../../shared/permission-wire.ts";
+import type { AssistantItem, Block, PermissionRequest, RunState, TimelineItem, ToolRun } from "../../shared/state/app-state.ts";
+import { describeViewing, parseViewing } from "../../shared/viewing.ts";
+import type { ReaderTarget } from "../state/reader-reducer.ts";
+import type { FileIndex } from "../view-model/linkify.ts";
+import { Markdown } from "./Markdown.tsx";
+import { ToolCard } from "./ToolCard.tsx";
+
+type Tools = Record<string, ToolRun>;
+type OnPermission = (requestId: string, choice: PermissionChoice) => void;
+type OnOpenFile = (target: ReaderTarget) => void;
+
+/** How close to the bottom (px) still counts as "following the output". */
+const FOLLOW_THRESHOLD_PX = 80;
+
+export interface TimelineProps {
+  items: TimelineItem[];
+  tools: Tools;
+  permissions: PermissionRequest[];
+  cwd: string;
+  run: RunState | null;
+  loaded: boolean;
+  onPermission: OnPermission;
+  onOpenFile: OnOpenFile;
+  /** The project's files, for recognising file names in replies. `null` until listed. */
+  fileIndex: FileIndex | null;
+}
+
+export function Timeline(props: TimelineProps) {
+  const { items, tools, permissions, cwd, run, loaded, onPermission, onOpenFile, fileIndex } = props;
+  const scroller = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+
+  // Follow new output only while the user is at the bottom. Scrolling up to
+  // read earlier text must not be fought by the stream.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const onScroll = () => {
+      following.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_THRESHOLD_PX;
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && following.current) el.scrollTop = el.scrollHeight;
+  });
+
+  const busy = run !== null && run.phase !== "idle";
+  const waiting = busy && !items.some((it) => it.kind === "assistant" && it.status === "streaming");
+  const lastId = items[items.length - 1]?.id;
+
+  return (
+    <div className="timeline" ref={scroller}>
+      <div className="column" role="log" aria-live="polite">
+        {loaded && items.length === 0 && <p className="empty">Ask Pi something about this project to begin.</p>}
+        {items.map((item) => (
+          <Item key={item.id} item={item} tools={tools} permissions={permissions} cwd={cwd} live={busy && item.id === lastId} onPermission={onPermission} onOpenFile={onOpenFile} fileIndex={fileIndex} />
+        ))}
+        {waiting && run && <RunLine run={run} asking={permissions.length > 0} />}
+      </div>
+    </div>
+  );
+}
+
+interface ItemProps {
+  item: TimelineItem;
+  tools: Tools;
+  permissions: PermissionRequest[];
+  onPermission: OnPermission;
+  onOpenFile: OnOpenFile;
+  fileIndex: FileIndex | null;
+  cwd: string;
+  /** This is the newest item and a run is in progress. */
+  live: boolean;
+}
+
+/**
+ * Memoized: an item re-renders only when something it draws changed. The
+ * reducer replaces just the objects it changes (one streaming message, one
+ * tool run) and keeps every other object identical, so comparing by identity
+ * is enough — a long conversation does not re-render on every token or on
+ * every line of a command's output.
+ */
+const Item = memo(function Item({ item, tools, permissions, onPermission, onOpenFile, fileIndex, cwd, live }: ItemProps) {
+  switch (item.kind) {
+    case "user":
+      return (
+        <div className="msg msg-user">
+          <span className="gutter" aria-hidden="true">
+            &gt;
+          </span>
+          <UserBody text={item.text} onOpenFile={onOpenFile} />
+        </div>
+      );
+    case "assistant":
+      return <Assistant item={item} tools={tools} permissions={permissions} onPermission={onPermission} onOpenFile={onOpenFile} fileIndex={fileIndex} cwd={cwd} live={live} />;
+    case "notice":
+      return <div className={`notice notice-${item.level}`}>{item.text}</div>;
+  }
+}, sameItem);
+
+function sameItem(a: ItemProps, b: ItemProps): boolean {
+  if (a.item !== b.item || a.live !== b.live || a.cwd !== b.cwd) return false;
+  // Questions open and close a few times per run, not per token: no need to be clever.
+  if (a.permissions !== b.permissions || a.onPermission !== b.onPermission || a.onOpenFile !== b.onOpenFile || a.fileIndex !== b.fileIndex) return false;
+  if (a.tools === b.tools || a.item.kind !== "assistant") return true;
+  return a.item.blocks.every((block) => block.type !== "toolCall" || a.tools[block.toolCallId] === b.tools[block.toolCallId]);
+}
+
+/** Your message: the "viewing" header, if it has one, as a chip that leads back to that place. */
+function UserBody({ text, onOpenFile }: { text: string; onOpenFile: OnOpenFile }) {
+  const { viewing, message } = parseViewing(text);
+  return (
+    <div className="body">
+      {viewing && (
+        <button type="button" className="viewing-chip sent" title="Open this place in the reader" onClick={() => onOpenFile({ path: viewing.path, line: viewing.startLine })}>
+          <span className="viewing-label">viewing</span>
+          {describeViewing(viewing)}
+        </button>
+      )}
+      {message}
+    </div>
+  );
+}
+
+function Assistant({ item, tools, permissions, onPermission, onOpenFile, fileIndex, cwd, live }: ItemProps & { item: AssistantItem }) {
+  const visible = item.blocks.filter((b) => b.type !== "text" || b.text !== "");
+  const toolsOnly = visible.length > 0 && visible.every((b) => b.type === "toolCall");
+  return (
+    <div className={`msg msg-assistant is-${item.status}${toolsOnly ? " tools-only" : ""}`}>
+      <span className="gutter" aria-hidden="true">
+        ●
+      </span>
+      <div className="body">
+        {visible.map((block, index) =>
+          block.type === "toolCall" ? (
+            <ToolCard
+              key={index}
+              block={block}
+              run={Object.hasOwn(tools, block.toolCallId) ? tools[block.toolCallId] : undefined}
+              messageStatus={item.status}
+              live={live}
+              cwd={cwd}
+              permission={permissions.find((p) => p.toolCallId === block.toolCallId)}
+              onPermission={onPermission}
+              onOpenFile={onOpenFile}
+            />
+          ) : (
+            <BlockView key={index} block={block} fileIndex={fileIndex} onOpenFile={onOpenFile} />
+          ),
+        )}
+        {item.status === "streaming" && <span className="caret" aria-hidden="true" />}
+        {item.status === "aborted" && <div className="ending">Stopped by you.</div>}
+        {item.status === "interrupted" && <div className="ending">The response was cut off.</div>}
+        {item.status === "error" && <div className="ending ending-error">{item.errorMessage ?? "The model returned an error."}</div>}
+      </div>
+    </div>
+  );
+}
+
+function BlockView({ block, fileIndex, onOpenFile }: { block: Exclude<Block, { type: "toolCall" }>; fileIndex: FileIndex | null; onOpenFile: OnOpenFile }) {
+  switch (block.type) {
+    case "text":
+      return (
+        <div className="text">
+          <Markdown text={block.text} fileIndex={fileIndex} onOpenFile={onOpenFile} />
+        </div>
+      );
+    case "thinking":
+      return block.text.trim() === "" ? null : <div className="thinking">{block.text}</div>;
+  }
+}
+
+function RunLine({ run, asking }: { run: Exclude<RunState, { phase: "idle" }>; asking: boolean }) {
+  const text = asking
+    ? "Waiting for your answer above."
+    : run.phase === "retrying"
+      ? `The model call failed (${run.errorMessage}). Retrying, attempt ${run.attempt} of ${run.maxAttempts}…`
+      : run.phase === "compacting"
+        ? "Summarizing earlier conversation to free up context…"
+        : "Working…";
+  return (
+    <div className="msg msg-assistant runline">
+      <span className="gutter pulse" aria-hidden="true">
+        ●
+      </span>
+      <div className="body">{text}</div>
+    </div>
+  );
+}

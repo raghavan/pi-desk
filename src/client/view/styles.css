@@ -1,0 +1,1374 @@
+:root {
+  color-scheme: dark;
+  --bg: #16161a;
+  --surface: #1e1e24;
+  --surface-2: #26262e;
+  --border: #33333d;
+  --text: #e4e2dd;
+  --muted: #8d8b93;
+  --faint: #5f5d66;
+  --accent: #6fc2a4;
+  --accent-ink: #0f1a16;
+  --user: #c9b98a;
+  --bad: #e5786d;
+  --bad-bg: #2a1a1a;
+  --warn: #d9a657;
+  --warn-bg: #2a2317;
+  --add: #8fd3b0;
+  --add-bg: #15271f;
+  --del: #eda198;
+  --del-bg: #2c1a1b;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --col: 52rem;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #faf9f6;
+    --surface: #ffffff;
+    --surface-2: #f0eee9;
+    --border: #dcd9d1;
+    --text: #23221f;
+    --muted: #6d6a63;
+    --faint: #a09d95;
+    --accent: #1f7a5c;
+    --accent-ink: #ffffff;
+    --user: #7a5d12;
+    --bad: #b3392e;
+    --bad-bg: #fbeceb;
+    --warn: #8a5a00;
+    --warn-bg: #fbf3e2;
+    --add: #17603f;
+    --add-bg: #e4f3ea;
+    --del: #a3342a;
+    --del-bg: #fbeae8;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13.5px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* Conversation on the left; the reader, when shown, on the right. */
+.split {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.chat {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.column {
+  width: 100%;
+  max-width: var(--col);
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+
+/* ---- header ---- */
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 0.55rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.brand {
+  color: var(--accent);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.project {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.status-ok .dot {
+  background: var(--accent);
+}
+
+.status-busy .dot {
+  background: var(--warn);
+  animation: pulse 1.1s ease-in-out infinite;
+}
+
+.status-bad {
+  color: var(--bad);
+}
+
+.status-bad .dot {
+  background: var(--bad);
+}
+
+/* ---- banners ---- */
+
+.banner {
+  padding: 0.6rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.banner-bad {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+
+.banner-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.banner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.banner pre {
+  margin: 0.5rem 0 0;
+  padding: 0.6rem;
+  max-height: 12rem;
+  overflow: auto;
+  background: var(--bg);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.banner summary {
+  cursor: pointer;
+  margin-top: 0.3rem;
+}
+
+/* ---- timeline ---- */
+
+.timeline {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1.25rem 0 0.5rem;
+}
+
+.empty {
+  color: var(--faint);
+  margin: 3rem 0;
+  text-align: center;
+}
+
+.msg {
+  display: flex;
+  gap: 0.75rem;
+  margin: 0 0 1.1rem;
+}
+
+.gutter {
+  flex: none;
+  width: 1ch;
+  user-select: none;
+}
+
+.body {
+  min-width: 0;
+  flex: 1;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.msg-user {
+  color: var(--user);
+}
+
+.msg-user .gutter {
+  color: var(--user);
+  opacity: 0.7;
+}
+
+.msg-assistant .gutter {
+  color: var(--accent);
+}
+
+.msg-assistant.is-error .gutter,
+.msg-assistant.is-interrupted .gutter {
+  color: var(--bad);
+}
+
+.msg-assistant.is-aborted .gutter {
+  color: var(--faint);
+}
+
+.text + .text,
+.thinking + .text,
+.text + .thinking {
+  margin-top: 0.6rem;
+}
+
+.thinking {
+  color: var(--muted);
+  font-style: italic;
+  border-left: 2px solid var(--border);
+  padding-left: 0.75rem;
+}
+
+/* ---- tool cards ---------------------------------------------------------- */
+
+/* A message that is only tool calls: the cards speak for themselves. */
+.msg-assistant.tools-only {
+  margin-bottom: 0.5rem;
+}
+
+.msg-assistant.tools-only .gutter {
+  visibility: hidden;
+}
+
+.tool {
+  white-space: normal;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12.5px;
+  overflow: hidden;
+}
+
+.tool + .tool,
+.text + .tool,
+.thinking + .tool,
+.tool + .text,
+.tool + .thinking {
+  margin-top: 0.5rem;
+}
+
+.tool-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding: 0.4rem 0.7rem;
+  min-width: 0;
+}
+
+.tool-glyph {
+  flex: none;
+  width: 1ch;
+  text-align: center;
+  color: var(--muted);
+}
+
+.tool-done .tool-glyph,
+.tool-running .tool-glyph {
+  color: var(--accent);
+}
+
+.tool-error .tool-glyph {
+  color: var(--bad);
+}
+
+/* ---- permission question -------------------------------------------------- */
+
+.tool-asking {
+  border-color: var(--warn);
+}
+
+.tool-asking .tool-glyph,
+.tool-asking .tool-status {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.ask {
+  border-top: 1px solid var(--border);
+  background: var(--warn-bg);
+  padding: 0.6rem 0.7rem 0.7rem;
+}
+
+.ask-question {
+  margin: 0 0 0.35rem;
+  font-weight: 600;
+}
+
+.ask-subject {
+  margin: 0 0 0.6rem;
+  padding: 0.45rem 0.6rem;
+  max-height: 16rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ask-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.ask-button {
+  padding: 0.3rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.ask-button:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+
+.ask-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ask-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ask-once {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ask-deny {
+  margin-left: auto;
+  color: var(--bad);
+}
+
+.tool-authority {
+  font-style: italic;
+}
+
+.tool-name {
+  flex: none;
+  font-weight: 600;
+}
+
+.tool-prompt {
+  flex: none;
+  color: var(--faint);
+  margin-right: -0.2rem;
+}
+
+.tool-target {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-note,
+.tool-status {
+  flex: none;
+  color: var(--muted);
+}
+
+.tool-stats {
+  flex: none;
+}
+
+.tool-stats .plus {
+  color: var(--add);
+}
+
+.tool-stats .minus {
+  color: var(--del);
+}
+
+.tool-status {
+  margin-left: auto;
+}
+
+.tool-error .tool-status {
+  color: var(--bad);
+}
+
+.tool-skipped .tool-name,
+.tool-skipped .tool-target,
+.tool-interrupted .tool-target {
+  color: var(--muted);
+}
+
+button.link {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--border);
+  text-underline-offset: 3px;
+}
+
+button.link:hover {
+  color: var(--text);
+}
+
+button.link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.tool-args,
+.output,
+.diff {
+  margin: 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.tool-args,
+.output {
+  padding: 0.5rem 0.7rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tool-args {
+  color: var(--muted);
+  max-height: 20rem;
+  overflow: auto;
+}
+
+/* Expanded output scrolls inside the card, so one long result cannot push the
+   rest of the conversation off the page. */
+.output.open {
+  max-height: 28rem;
+  overflow: auto;
+}
+
+.output-error {
+  color: var(--bad);
+  background: var(--bad-bg);
+}
+
+.output-more,
+.tool-remark {
+  margin: 0;
+  padding: 0.3rem 0.7rem;
+  border-top: 1px solid var(--border);
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.output-more + .output {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.output-wrap > button.link,
+.diff-wrap > button.link {
+  display: block;
+  width: 100%;
+  padding: 0.3rem 0.7rem;
+  border-top: 1px solid var(--border);
+  text-align: left;
+}
+
+.diff {
+  padding: 0.3rem 0;
+}
+
+.diff-row {
+  display: flex;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-row .ln {
+  flex: none;
+  width: 4ch;
+  padding-right: 1ch;
+  text-align: right;
+  color: var(--faint);
+  user-select: none;
+}
+
+.diff-row .sign {
+  flex: none;
+  width: 3ch;
+  text-align: center;
+  user-select: none;
+}
+
+.diff:not(.numbered) .sign {
+  padding-left: 0.4rem;
+}
+
+.diff-row .code {
+  flex: 1;
+  min-width: 0;
+  padding-right: 0.7rem;
+}
+
+.diff-row.add {
+  background: var(--add-bg);
+  color: var(--add);
+}
+
+.diff-row.del {
+  background: var(--del-bg);
+  color: var(--del);
+}
+
+.diff-row.gap {
+  padding: 0.1rem 0.7rem;
+  color: var(--faint);
+}
+
+.ending {
+  margin-top: 0.4rem;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.ending-error {
+  color: var(--bad);
+}
+
+.caret {
+  display: inline-block;
+  width: 0.55em;
+  height: 1.05em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: var(--accent);
+  animation: blink 1s steps(2, start) infinite;
+}
+
+.runline {
+  color: var(--muted);
+}
+
+.pulse {
+  animation: pulse 1.1s ease-in-out infinite;
+}
+
+.notice {
+  margin: 0 0 1.1rem 1.75ch;
+  padding: 0.4rem 0.7rem;
+  border-left: 2px solid var(--border);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.notice-warning {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.notice-error {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+/* ---- composer ---- */
+
+.composer {
+  padding: 0.5rem 0 0.75rem;
+}
+
+.box {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.75rem;
+  padding: 0.6rem 0.6rem 0.6rem 0.9rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.box:focus-within {
+  border-color: var(--accent);
+}
+
+.box .gutter {
+  color: var(--accent);
+  padding-bottom: 0.25rem;
+}
+
+textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 40vh;
+  padding: 0.2rem 0;
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+textarea::placeholder {
+  color: var(--faint);
+}
+
+.hints {
+  display: flex;
+  gap: 1.25rem;
+  margin-top: 0.4rem;
+  padding-left: 0.2rem;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+kbd {
+  font: inherit;
+  color: var(--muted);
+}
+
+/* ---- buttons ---- */
+
+.btn {
+  flex: none;
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.btn-send {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.btn-stop {
+  background: transparent;
+  border-color: var(--bad);
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.btn-quiet {
+  background: transparent;
+}
+
+@keyframes blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caret,
+  .pulse,
+  .status-busy .dot {
+    animation: none;
+  }
+}
+
+/* ---- reader pane ----------------------------------------------------------- */
+
+.reader {
+  display: flex;
+  flex-direction: column;
+  width: 52%;
+  min-width: 22rem;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 12px;
+}
+
+.reader-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.reader-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl; /* when it does not fit, keep the file name and cut the folders */
+  text-align: left;
+}
+
+button.icon {
+  flex: none;
+  width: 1.6rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+button.icon:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+button.icon:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+button.icon:focus-visible,
+.chip:focus-visible,
+.filelink:focus-visible,
+.reader-refs li button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.reader-outline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  max-height: 4.4rem;
+  overflow-y: auto;
+  padding: 0.35rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.chip {
+  padding: 0 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.55;
+  cursor: pointer;
+}
+
+.chip:hover {
+  border-color: var(--accent);
+}
+
+.chip-member {
+  color: var(--muted);
+}
+
+.reader-note {
+  margin: 0;
+  padding: 0.3rem 0.6rem;
+  color: var(--faint);
+}
+
+.reader-error {
+  color: var(--bad);
+}
+
+.reader-code {
+  flex: 1;
+  min-height: 0;
+}
+
+.reader-refs {
+  display: flex;
+  flex-direction: column;
+  max-height: 38%;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.reader-refs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.25rem 0.6rem;
+  font-weight: 600;
+}
+
+.reader-refs code {
+  color: var(--accent);
+  font: inherit;
+}
+
+.reader-refs ul {
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.reader-refs li button {
+  display: flex;
+  gap: 0.8rem;
+  width: 100%;
+  padding: 0.12rem 0.6rem;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.reader-refs li button:hover {
+  background: var(--surface-2);
+}
+
+.ref-where {
+  flex: none;
+  color: var(--accent);
+}
+
+.ref-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+/* A file name that opens in the reader. It keeps the look of the text around it. */
+.filelink {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--border);
+  text-underline-offset: 3px;
+}
+
+.filelink:hover {
+  color: var(--accent);
+  text-decoration-color: var(--accent);
+}
+
+/* ---- what you are viewing, attached to a prompt ------------------------------ */
+
+.viewing-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  max-width: 100%;
+  margin: 0 0 0.4rem;
+  padding: 0.05rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewing-chip:hover {
+  border-color: var(--accent);
+}
+
+.viewing-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.viewing-label {
+  color: var(--accent);
+}
+
+.viewing-chip.detached {
+  color: var(--faint);
+  text-decoration: line-through;
+}
+
+.viewing-chip.detached .viewing-label {
+  color: var(--faint);
+  text-decoration: none;
+  display: inline-block;
+}
+
+/* In a message already sent: sits above the text, in the message's own colour. */
+.viewing-chip.sent {
+  display: flex;
+  width: fit-content;
+  color: inherit;
+}
+
+.app {
+  position: relative; /* anchors the open-by-name box */
+}
+
+/* ---- open by name ------------------------------------------------------------ */
+
+.quick-open {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  background: rgb(0 0 0 / 0.35);
+}
+
+.quick-open-box {
+  width: min(38rem, 90%);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+  font-size: 12.5px;
+}
+
+.quick-open-box input {
+  width: 100%;
+  padding: 0.6rem 0.8rem;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.quick-open-box ul {
+  max-height: 50vh;
+  margin: 0;
+  padding: 0.25rem 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.quick-open-box li {
+  display: flex;
+  gap: 0.8rem;
+  padding: 0.15rem 0.8rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.quick-open-box li.chosen {
+  background: var(--surface-2);
+}
+
+.qo-folder {
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- a proposed change, in the reader ---------------------------------------- */
+
+.proposal-asking {
+  color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.proposal-done {
+  color: var(--accent);
+}
+
+.proposal-failed {
+  color: var(--bad);
+}
+
+.reader-bar button.link[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.reader-mode {
+  color: var(--warn);
+}
+
+/* ---- header: sessions, model, usage ------------------------------------------- */
+
+.dropdown {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto; /* may shrink: a long session title gives way before it overlaps its neighbours */
+  min-width: 3rem;
+}
+
+.usage,
+.status {
+  flex: none;
+}
+
+.header-button {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 22rem;
+  padding: 0.1rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.header-button:hover,
+.header-button[aria-expanded="true"] {
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.header-button:focus-visible,
+.panel-row:focus-visible,
+.level:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.header-button-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.panel-heading {
+  margin: 0;
+  padding: 0.4rem 0.75rem 0.1rem;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.session-button {
+  color: var(--text);
+}
+
+.usage-high {
+  color: var(--warn);
+}
+
+.panel {
+  position: absolute;
+  top: calc(100% + 0.35rem);
+  left: 0;
+  z-index: 15;
+  width: 26rem;
+  max-width: 80vw;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  white-space: normal;
+  overflow: hidden;
+}
+
+.panel-right {
+  left: auto;
+  right: 0;
+  width: 20rem;
+}
+
+.panel-list {
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.panel-row {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0.35rem 0.75rem;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.panel-row:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.panel-row:disabled {
+  cursor: default;
+}
+
+.panel-row.current .panel-main {
+  color: var(--accent);
+}
+
+.panel-action {
+  border-bottom: 1px solid var(--border);
+  color: var(--accent);
+}
+
+.panel-action:disabled {
+  color: var(--faint);
+}
+
+.panel-main {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-sub {
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.panel-note {
+  margin: 0;
+  padding: 0.35rem 0.75rem;
+  color: var(--faint);
+}
+
+.panel-error {
+  color: var(--bad);
+}
+
+.panel-levels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.45rem 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.level {
+  padding: 0 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.level.current {
+  border-color: var(--accent);
+  color: var(--accent);
+  cursor: default;
+}
+
+/* ---- markdown in replies ------------------------------------------------------- */
+
+.md {
+  white-space: normal;
+}
+
+.md > :first-child {
+  margin-top: 0;
+}
+
+.md > :last-child {
+  margin-bottom: 0;
+}
+
+.md p,
+.md ul,
+.md ol,
+.md blockquote,
+.md pre,
+.md .md-table {
+  margin: 0 0 0.65rem;
+}
+
+.md h3,
+.md h4,
+.md h5 {
+  margin: 0.9rem 0 0.4rem;
+  font-size: 1em;
+  font-weight: 700;
+}
+
+.md h3 {
+  font-size: 1.1em;
+}
+
+.md ul,
+.md ol {
+  padding-left: 1.4rem;
+}
+
+.md li + li {
+  margin-top: 0.15rem;
+}
+
+.md li > p {
+  margin-bottom: 0.3rem;
+}
+
+.md code {
+  padding: 0.05rem 0.3rem;
+  border-radius: 4px;
+  background: var(--surface-2);
+  font: inherit;
+  font-size: 0.95em;
+}
+
+.md-code {
+  position: relative;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  overflow-x: auto;
+  white-space: pre;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.md-code code {
+  padding: 0;
+  background: none;
+}
+
+.md-lang {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.5rem;
+  color: var(--faint);
+  font-size: 11px;
+  user-select: none;
+}
+
+.md blockquote {
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--border);
+  color: var(--muted);
+}
+
+.md a {
+  color: var(--accent);
+}
+
+.md hr {
+  margin: 0.8rem 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.md-table {
+  overflow-x: auto;
+}
+
+.md table {
+  border-collapse: collapse;
+}
+
+.md th,
+.md td {
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.md th {
+  background: var(--surface);
+}
+
+.md-codelink code {
+  text-decoration: underline;
+  text-decoration-color: var(--border);
+  text-underline-offset: 3px;
+}
+
+.md-codelink:hover code {
+  color: var(--accent);
+}
+
+/* ---- key hints on permission buttons ------------------------------------------ */
+
+.ask-key {
+  margin-left: 0.5rem;
+  color: var(--faint);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 400;
+}

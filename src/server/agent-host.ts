@@ -1,0 +1,449 @@
+/**
+ * AgentHost: the one place that knows both sides.
+ *
+ *   browser sockets  <-- ServerMsg --  AgentHost  -- commands -->  PiProcess
+ *                                      (owns AppState)  <-- records --
+ *
+ * It keeps the authoritative AppState by folding every action through the
+ * shared reducer, numbers each action, and fans it out to subscribers. It also
+ * supervises the Pi process: start, crash detection, restart with resume.
+ *
+ * Java analogy: a small supervisor/actor. All state changes go through
+ * `dispatch`, and Node's single thread gives us what `synchronized` would.
+ */
+import { DECISION_STATUS_KEY, GATE_READY, GATE_STATUS_KEY, decodeAsk, decodeDecision } from "../shared/permission-wire.ts";
+import type { PermissionChoice } from "../shared/permission-wire.ts";
+import type { PiRecord, RpcExtensionUIRequest, RpcSessionState } from "../shared/pi-records.ts";
+import { PROTOCOL_VERSION } from "../shared/protocol.ts";
+import type { ServerMsg } from "../shared/protocol.ts";
+import { appReducer } from "../shared/state/app-reducer.ts";
+import { initialAppState } from "../shared/state/app-state.ts";
+import type { ModelsAnswer, SessionSummary } from "../shared/queries.ts";
+import type { AppAction, AppState, SessionInfo, SessionUsage } from "../shared/state/app-state.ts";
+import type { PiLaunch } from "./pi-launch.ts";
+import { listStoredSessions } from "./session-list.ts";
+import type { StoredSession } from "./session-list.ts";
+import { PiProcess } from "./transport/pi-process.ts";
+import type { PiExitInfo, SpawnFn } from "./transport/pi-process.ts";
+
+export interface AgentHostOptions {
+  projectDir: string;
+  /** Builds the launch command; receives the session file to resume, if any. */
+  launch: (resumeSessionFile: string | undefined) => PiLaunch;
+  spawn?: SpawnFn;
+  /** How long Pi may take to answer its first command after spawning. */
+  startupTimeoutMs?: number;
+  shutdownGraceMs?: number;
+  /** How long to wait for the permission gate to announce itself after Pi answers. */
+  gateTimeoutMs?: number;
+  /** Lists the sessions stored for a folder. Tests substitute a fake; the default asks Pi's SDK. */
+  listSessions?: (cwd: string) => Promise<StoredSession[]>;
+}
+
+/** How much of a session's first message is sent to the browser as a reminder of what it was about. */
+const FIRST_MESSAGE_CHARS = 160;
+
+export type Listener = (msg: ServerMsg) => void;
+
+/** Thrown for requests the host refuses; the message is safe to show in the UI. */
+export class HostError extends Error {
+  override readonly name = "HostError";
+}
+
+export class AgentHost {
+  private readonly options: AgentHostOptions;
+  private readonly listeners = new Set<Listener>();
+  private state: AppState;
+  private seq = 0;
+  private pi: PiProcess | null = null;
+  /** Bumped per spawned process, so late callbacks from an old one are ignored. */
+  private generation = 0;
+  /** Has the current process's permission gate announced itself? */
+  private gateSeen = false;
+  private gateWaiters: Array<() => void> = [];
+
+  constructor(options: AgentHostOptions) {
+    this.options = options;
+    this.state = initialAppState({ cwd: options.projectDir });
+  }
+
+  // ---- subscriptions ------------------------------------------------------
+
+  /**
+   * Register a listener and return the snapshot it must apply first. Both
+   * happen in the same synchronous step, so no action can fall in between.
+   */
+  subscribe(listener: Listener): { snapshot: ServerMsg; unsubscribe: () => void } {
+    this.listeners.add(listener);
+    return { snapshot: this.snapshot(), unsubscribe: () => this.listeners.delete(listener) };
+  }
+
+  snapshot(): ServerMsg {
+    return { kind: "snapshot", protocol: PROTOCOL_VERSION, seq: this.seq, state: this.state };
+  }
+
+  getState(): AppState {
+    return this.state;
+  }
+
+  // ---- lifecycle ----------------------------------------------------------
+
+  /** Spawn Pi and load the session. Resolves when the agent is ready or has failed. */
+  async start(): Promise<void> {
+    if (this.pi?.isRunning) return;
+    const generation = ++this.generation;
+    this.dispatch({ type: "agent_status", status: { phase: "starting" } });
+
+    let launch: PiLaunch;
+    try {
+      launch = this.options.launch(this.state.session?.sessionFile);
+    } catch (err) {
+      this.dispatch({
+        type: "agent_status",
+        status: { phase: "crashed", code: null, signal: null, detail: (err as Error).message, stderrTail: "" },
+      });
+      return;
+    }
+
+    const pi = new PiProcess(
+      {
+        command: launch.command,
+        args: launch.args,
+        env: launch.env,
+        cwd: this.options.projectDir,
+        ...(this.options.spawn ? { spawn: this.options.spawn } : {}),
+        ...(this.options.shutdownGraceMs !== undefined ? { shutdownGraceMs: this.options.shutdownGraceMs } : {}),
+      },
+      {
+        onRecord: (record) => {
+          if (generation === this.generation) this.onRecord(pi, record);
+        },
+        onExit: (info) => {
+          if (generation === this.generation) this.onExit(info);
+        },
+      },
+    );
+    this.pi = pi;
+    this.gateSeen = false;
+    pi.start();
+
+    try {
+      const timeoutMs = this.options.startupTimeoutMs ?? 30_000;
+      const rpcState = await pi.request({ type: "get_state" }, { timeoutMs });
+      const { messages } = await pi.request({ type: "get_messages" }, { timeoutMs });
+      if (generation !== this.generation) return;
+      // Do not take prompts from a Pi whose permission gate is not in place:
+      // without it, Pi would run tools with nothing in front of them.
+      if (!(await this.gateReady(this.options.gateTimeoutMs ?? 10_000))) {
+        throw new Error("the permission gate did not load, so Pi was stopped rather than run without it");
+      }
+      if (generation !== this.generation) return;
+      this.dispatch({ type: "history_loaded", messages, isStreaming: rpcState.isStreaming });
+      this.dispatch({ type: "agent_status", status: { phase: "ready" }, session: toSessionInfo(rpcState) });
+      void this.refreshUsage();
+    } catch (err) {
+      if (generation !== this.generation) return;
+      // If the process died, onExit has already reported the crash. Otherwise
+      // it is alive but not answering: report that and take it down.
+      if (pi.isRunning) {
+        this.generation++; // silence this process's callbacks from here on
+        this.pi = null;
+        this.dispatch({
+          type: "agent_status",
+          status: { phase: "crashed", code: null, signal: null, detail: `Pi did not start: ${(err as Error).message}`, stderrTail: "" },
+        });
+        void pi.stop();
+      }
+    }
+  }
+
+  /** Stop the current process (if any) and start a new one, resuming the same session. */
+  async restart(): Promise<void> {
+    await this.stopProcess();
+    await this.start();
+  }
+
+  /** Shut down for good (server exit). */
+  async stop(): Promise<void> {
+    await this.stopProcess();
+    this.dispatch({ type: "agent_status", status: { phase: "stopped" } });
+  }
+
+  // ---- intents from the browser ---------------------------------------------
+
+  async prompt(text: string): Promise<void> {
+    // Pi itself rejects a prompt sent while it is streaming; we do not second-guess it here.
+    await this.readyPi().request({ type: "prompt", message: text });
+  }
+
+  async abort(): Promise<void> {
+    const pi = this.readyPi();
+    // Abort first. Pi then dismisses an open permission question itself, and
+    // the gate can tell "the run was stopped" from "the user said no" (it
+    // reports only the latter). Sending "cancelled" first would reach the gate
+    // before the abort did, and the card would claim you denied the call.
+    // Pi answers `abort` only once the session is idle again.
+    const aborted = pi.request({ type: "abort" }, { timeoutMs: 60_000 });
+    // Then withdraw the questions on our side as well, so nothing can be left
+    // waiting if a dialog was opened without the abort signal attached.
+    for (const open of this.state.permissions) {
+      pi.sendUiResponse({ type: "extension_ui_response", id: open.requestId, cancelled: true });
+      this.dispatch({ type: "permission_closed", requestId: open.requestId });
+    }
+    await aborted;
+  }
+
+  // ---- sessions, models, usage ------------------------------------------------
+
+  /** The sessions Pi has stored for this project, newest first. */
+  async listSessions(): Promise<SessionSummary[]> {
+    const stored = await (this.options.listSessions ?? listStoredSessions)(this.options.projectDir);
+    const current = this.state.session?.sessionFile;
+    return stored
+      .slice()
+      .sort((a, b) => b.modified.getTime() - a.modified.getTime())
+      .map((s) => ({
+        path: s.path,
+        id: s.id,
+        ...(s.name !== undefined ? { name: s.name } : {}),
+        modified: s.modified.toISOString(),
+        messageCount: s.messageCount,
+        firstMessage: s.firstMessage.replace(/\s+/g, " ").trim().slice(0, FIRST_MESSAGE_CHARS),
+        current: s.path === current,
+      }));
+  }
+
+  /** Continue an earlier session of this project. */
+  async switchSession(path: string): Promise<void> {
+    const pi = this.idlePi();
+    // Only a session Pi lists for this project: the browser cannot make Pi open an arbitrary file.
+    if (!(await this.listSessions()).some((s) => s.path === path)) throw new HostError("That session is not one of this project's sessions.");
+    const { cancelled } = await pi.request({ type: "switch_session", sessionPath: path });
+    if (cancelled) throw new HostError("Pi did not switch sessions.");
+    await this.reload(pi);
+  }
+
+  async newSession(): Promise<void> {
+    const pi = this.idlePi();
+    const { cancelled } = await pi.request({ type: "new_session" });
+    if (cancelled) throw new HostError("Pi did not start a new session.");
+    await this.reload(pi);
+  }
+
+  async listModels(): Promise<ModelsAnswer> {
+    const pi = this.readyPi();
+    const [{ models }, { levels }] = await Promise.all([pi.request({ type: "get_available_models" }), pi.request({ type: "get_available_thinking_levels" })]);
+    const current = this.state.session?.model;
+    return {
+      models: models.map((m) => ({ provider: m.provider, id: m.id, name: m.name, contextWindow: m.contextWindow, current: m.provider === current?.provider && m.id === current.id })),
+      thinkingLevels: [...levels],
+    };
+  }
+
+  async setModel(provider: string, modelId: string): Promise<void> {
+    const pi = this.idlePi();
+    await pi.request({ type: "set_model", provider, modelId });
+    await this.refreshSession(pi);
+  }
+
+  async setThinkingLevel(level: string): Promise<void> {
+    const pi = this.idlePi();
+    const { levels } = await pi.request({ type: "get_available_thinking_levels" });
+    const known = levels.find((l) => l === level);
+    if (known === undefined) throw new HostError(`This model has no "${level}" thinking level.`);
+    await pi.request({ type: "set_thinking_level", level: known });
+    await this.refreshSession(pi);
+  }
+
+  /** Pass the user's answer to the permission gate, which is holding the tool call. */
+  answerPermission(requestId: string, choice: PermissionChoice): void {
+    const pi = this.readyPi();
+    // With two tabs open, the first answer wins.
+    if (!this.state.permissions.some((open) => open.requestId === requestId)) throw new HostError("That question is no longer open.");
+    pi.sendUiResponse({ type: "extension_ui_response", id: requestId, value: choice });
+    this.dispatch({ type: "permission_closed", requestId });
+  }
+
+  // ---- internals ----------------------------------------------------------
+
+  /** Pi, and only while it is doing nothing: sessions and models are not changed under a running turn. */
+  private idlePi(): PiProcess {
+    const pi = this.readyPi();
+    if (this.state.run.phase !== "idle") throw new HostError("Pi is working. Stop it, or wait until it is done.");
+    return pi;
+  }
+
+  /** The session in Pi changed (switched, or a new one): load its messages and everything shown about it. */
+  private async reload(pi: PiProcess): Promise<void> {
+    const rpcState = await pi.request({ type: "get_state" });
+    const { messages } = await pi.request({ type: "get_messages" });
+    this.dispatch({ type: "history_loaded", messages, isStreaming: rpcState.isStreaming });
+    this.dispatch({ type: "agent_status", status: { phase: "ready" }, session: toSessionInfo(rpcState) });
+    await this.refreshUsage();
+  }
+
+  /** Model or thinking level changed: the conversation stays, the session line in the header changes. */
+  private async refreshSession(pi: PiProcess): Promise<void> {
+    this.dispatch({ type: "agent_status", status: { phase: "ready" }, session: toSessionInfo(await pi.request({ type: "get_state" })) });
+    await this.refreshUsage(); // the context window is the model's
+  }
+
+  /** Ask Pi for the token and context figures. Best effort: without them the header just shows none. */
+  private async refreshUsage(): Promise<void> {
+    const pi = this.pi;
+    if (!pi?.isRunning) return;
+    try {
+      const stats = await pi.request({ type: "get_session_stats" });
+      if (pi !== this.pi) return; // answered by a process that has since been replaced
+      const usage: SessionUsage = {
+        tokens: { ...stats.tokens },
+        cost: stats.cost,
+        ...(stats.contextUsage ? { context: { tokens: stats.contextUsage.tokens, window: stats.contextUsage.contextWindow, percent: stats.contextUsage.percent } } : {}),
+      };
+      this.dispatch({ type: "session_usage", usage });
+    } catch {
+      // Not worth an error on screen.
+    }
+  }
+
+  private readyPi(): PiProcess {
+    if (!this.pi?.isRunning || this.state.agent.phase !== "ready") throw new HostError("The agent is not running.");
+    return this.pi;
+  }
+
+  private async stopProcess(): Promise<void> {
+    const pi = this.pi;
+    this.pi = null;
+    this.generation++; // its exit is expected: do not report it as a crash
+    if (pi?.isRunning) await pi.stop();
+  }
+
+  private onRecord(pi: PiProcess, record: PiRecord): void {
+    switch (record.kind) {
+      case "event":
+        this.dispatch({ type: "pi_event", event: record.event });
+        // After each model turn and at the end of a run, the figures have moved.
+        if (record.event.type === "turn_end" || record.event.type === "agent_settled") void this.refreshUsage();
+        return;
+      case "unknown":
+        this.dispatch({ type: "pi_unknown", eventType: record.type });
+        return;
+      case "malformed":
+        this.dispatch({ type: "pi_malformed", reason: record.reason, sample: record.sample });
+        return;
+      case "response":
+        // A response nobody was waiting for: it arrived after its timeout, or
+        // Pi could not parse something we sent (`command: "parse"`).
+        this.dispatch({
+          type: "pi_malformed",
+          reason: `unmatched response to "${record.response.command}"${record.response.success ? "" : `: ${record.response.error}`}`,
+          sample: "",
+        });
+        return;
+      case "ui_request":
+        this.onUiRequest(pi, record.request);
+        return;
+    }
+  }
+
+  /**
+   * Requests from extensions. Pi is started with no extension but our
+   * permission gate, so in practice these are the gate's three messages.
+   */
+  private onUiRequest(pi: PiProcess, request: RpcExtensionUIRequest): void {
+    switch (request.method) {
+      case "notify":
+        this.dispatch({ type: "notice", level: request.notifyType ?? "info", text: request.message });
+        return;
+      case "setStatus": {
+        if (request.statusKey === GATE_STATUS_KEY && request.statusText === GATE_READY) {
+          this.gateSeen = true;
+          for (const wake of this.gateWaiters.splice(0)) wake();
+        } else if (request.statusKey === DECISION_STATUS_KEY) {
+          const report = decodeDecision(request.statusText);
+          if (report) this.dispatch({ type: "tool_permission", toolCallId: report.toolCallId, decision: report.decision });
+        }
+        return;
+      }
+      case "select": {
+        const ask = decodeAsk(request.title);
+        if (ask) {
+          this.dispatch({ type: "permission_requested", request: { requestId: request.id, ...ask } });
+          return;
+        }
+        // Not a question we understand: answer "cancelled" so nothing waits forever.
+        pi.sendUiResponse({ type: "extension_ui_response", id: request.id, cancelled: true });
+        return;
+      }
+      case "confirm":
+      case "input":
+      case "editor":
+        pi.sendUiResponse({ type: "extension_ui_response", id: request.id, cancelled: true });
+        return;
+      default:
+        return; // widgets, titles, editor text: nothing to show
+    }
+  }
+
+  /** Resolves true once the gate has announced itself, false if it has not within `timeoutMs`. */
+  private gateReady(timeoutMs: number): Promise<boolean> {
+    if (this.gateSeen) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), timeoutMs);
+      timer.unref();
+      this.gateWaiters.push(() => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
+  }
+
+  private onExit(info: PiExitInfo): void {
+    this.pi = null;
+    const how = info.spawnError ?? (info.signal ? `killed by ${info.signal}` : `exited with code ${info.code}`);
+    this.dispatch({
+      type: "agent_status",
+      status: { phase: "crashed", code: info.code, signal: info.signal, detail: `Pi ${how}`, stderrTail: info.stderrTail },
+    });
+  }
+
+  /** The only place state changes. Reduce, number, broadcast. */
+  private dispatch(action: AppAction): void {
+    try {
+      this.state = appReducer(this.state, action);
+    } catch (err) {
+      // A reducer bug must not take the server down or desynchronise clients:
+      // keep the old state and do not broadcast the action.
+      console.error("[agent-host] reducer rejected an action:", err);
+      return;
+    }
+    this.seq++;
+    const msg: ServerMsg = { kind: "action", seq: this.seq, action };
+    for (const listener of this.listeners) {
+      try {
+        listener(msg);
+      } catch (err) {
+        console.error("[agent-host] listener threw:", err);
+      }
+    }
+  }
+}
+
+function toSessionInfo(state: RpcSessionState): SessionInfo {
+  return {
+    sessionId: state.sessionId,
+    thinkingLevel: state.thinkingLevel,
+    ...(state.sessionFile !== undefined ? { sessionFile: state.sessionFile } : {}),
+    ...(state.sessionName !== undefined ? { sessionName: state.sessionName } : {}),
+    ...(state.model
+      ? {
+          model: {
+            provider: state.model.provider,
+            id: state.model.id,
+            name: state.model.name,
+            contextWindow: state.model.contextWindow,
+          },
+        }
+      : {}),
+  };
+}

@@ -1,0 +1,105 @@
+/**
+ * Browser-side state: a replica of the server's AppState plus the few things
+ * only this tab knows (is the socket up, which requests are still in flight).
+ *
+ * Pure, like the shared reducer it wraps.
+ */
+import { PROTOCOL_VERSION } from "../../shared/protocol.ts";
+import type { ClientMsg, ServerMsg } from "../../shared/protocol.ts";
+import { appReducer } from "../../shared/state/app-reducer.ts";
+import type { AppState } from "../../shared/state/app-state.ts";
+
+/** Requests that change something and get a `result`. Reader questions (`query`) are answered separately. */
+export type Intent = Exclude<ClientMsg["kind"], "resync" | "query">;
+
+export interface UiState {
+  conn: "connecting" | "open" | "closed";
+  /** Replica of the server state. `null` until the first snapshot arrives. */
+  app: AppState | null;
+  /** Sequence number of the last action applied to `app`. */
+  seq: number;
+  /** We missed or could not apply an action: `app` is stale until a new snapshot. */
+  needsResync: boolean;
+  /** Requests sent to the server that have no result yet, by request id. */
+  inFlight: Record<string, Intent>;
+  /** The most recent failure worth showing to the user. */
+  error: string | null;
+}
+
+export type UiAction =
+  | { type: "conn"; status: UiState["conn"] }
+  | { type: "server"; msg: ServerMsg }
+  | { type: "sent"; reqId: string; intent: Intent }
+  | { type: "send_failed"; error: string }
+  | { type: "dismiss_error" };
+
+export const initialUiState: UiState = {
+  conn: "connecting",
+  app: null,
+  seq: 0,
+  needsResync: false,
+  inFlight: {},
+  error: null,
+};
+
+export function uiReducer(state: UiState, action: UiAction): UiState {
+  switch (action.type) {
+    case "conn":
+      // Results for requests sent on a socket that closed will never arrive.
+      return action.status === "open" ? { ...state, conn: "open" } : { ...state, conn: action.status, inFlight: {} };
+    case "sent":
+      return { ...state, error: null, inFlight: { ...state.inFlight, [action.reqId]: action.intent } };
+    case "send_failed":
+      return { ...state, error: action.error };
+    case "dismiss_error":
+      return state.error === null ? state : { ...state, error: null };
+    case "server":
+      return onServerMsg(state, action.msg);
+  }
+}
+
+function onServerMsg(state: UiState, msg: ServerMsg): UiState {
+  switch (msg.kind) {
+    case "snapshot":
+      if (msg.protocol !== PROTOCOL_VERSION) {
+        return { ...state, error: "The server was updated. Reload this page." };
+      }
+      return { ...state, app: msg.state, seq: msg.seq, needsResync: false };
+
+    case "action": {
+      if (state.app === null || state.needsResync) return state; // waiting for a snapshot
+      if (msg.seq <= state.seq) return state; // already applied
+      if (msg.seq !== state.seq + 1) return { ...state, needsResync: true }; // gap
+      try {
+        return { ...state, app: appReducer(state.app, msg.action), seq: msg.seq };
+      } catch {
+        // The server applied this action and we could not: ask for its state.
+        return { ...state, needsResync: true };
+      }
+    }
+
+    case "answer":
+      return state; // a reply to the reader; `connection.ts` hands it to whoever asked
+
+    case "result": {
+      if (!(msg.reqId in state.inFlight)) return state;
+      const { [msg.reqId]: _done, ...inFlight } = state.inFlight;
+      return { ...state, inFlight, error: msg.ok ? state.error : msg.error };
+    }
+  }
+}
+
+// ---- selectors: questions the view asks about the state ---------------------
+
+export function isPending(state: UiState, intent: Intent): boolean {
+  return Object.values(state.inFlight).includes(intent);
+}
+
+/** True while the agent is doing something a Stop button could interrupt. */
+export function isBusy(state: UiState): boolean {
+  return (state.app !== null && state.app.run.phase !== "idle") || isPending(state, "prompt");
+}
+
+export function canPrompt(state: UiState): boolean {
+  return state.conn === "open" && state.app?.agent.phase === "ready" && !isBusy(state);
+}

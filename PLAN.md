@@ -1,0 +1,337 @@
+# PLAN — "Pi Desk": a local Claude-Code-style web UI on top of Pi
+
+Status: **Phases 1 to 3 built (sections 9 to 11). Section 12 (Mac app with a code reader) approved; R1 to R4 built — see sections 13 to 15.**
+
+## 0. What I found (facts from the installed docs, not memory)
+
+| Item | Finding |
+|---|---|
+| Package | `@earendil-works/pi-coding-agent@1.7.0` (published 2026-11-27). `@mariozechner/pi-coding-agent` is **deprecated** and points here. The unscoped `pi-coding-agent` on npm is a placeholder. |
+| Installed | Locally in this folder, pinned exact (`--save-exact`). `npx pi --version` → `1.7.0`. No global install. |
+| Docs read | `how-pi-works`, `rpc`, `rpc-commands`, `rpc-extension-ui`, `json` (event stream), `sdk`, `extensions` (events, `tool_call`, locations), `sessions`, `security`, `providers`, `cli`, plus the `.d.ts` for `AgentSessionEvent`, `EditToolDetails`, `BashToolDetails`, `SessionManager`, `RpcClient`. |
+| Auth | ChatGPT subscription = provider **`openai-codex`**. `pi auth check --provider openai-codex --no-refresh` → **`ready`** (checked without printing any credential). If it ever says `not_ready`, you run: `npx pi auth login openai-codex`. I never touch `~/.pi/agent/auth.json`. |
+| Telemetry | `@earendil-works/pi-telemetry` is a contracts-only package with a no-op context and **no exporter**. `enableAnalytics` defaults to `false`. The only automatic network calls are version/model-catalog checks to pi.dev; we launch Pi with `PI_OFFLINE=1` to disable those. Model inference is the only outbound traffic. |
+| Sessions | JSONL files under `~/.pi/agent/sessions/`, grouped by cwd. We never move or copy them. |
+
+## 1. SDK vs RPC — recommendation: **RPC (child process), with SDK used read-only for session listing**
+
+| | SDK (in-process `createAgentSession`) | RPC (`pi --mode rpc` child process) |
+|---|---|---|
+| Crash isolation | A provider/extension bug or OOM takes down the web server. | Pi dies alone; server detects `exit`, marks the UI "agent crashed", offers restart + resume of the same session file. **This is the explicit engineering bar.** |
+| Typed contract | Full TS API, cumulative `partial` snapshots. | Exported types `JsonAgentSessionEvent`, `RpcCommand`, `RpcResponse`, `RpcExtensionUIRequest/Response`. Delta-only `message_update` → linear stream size, ideal for a WebSocket relay. |
+| Permission prompts | Would need a custom bridge from extension → server. | **Built in**: `ctx.ui.select()` inside an extension becomes an `extension_ui_request` on stdout and blocks until we write `extension_ui_response`. Phase 3 falls out of the protocol for free. |
+| Session switching | `AgentSessionRuntime` replaces the session object; subscriptions must be rebound (documented footgun). | `switch_session` / `new_session` commands; event stream stays the same pipe. |
+| Feature coverage | Everything. | Everything we need **except listing sessions** (no RPC command for it). |
+| Cost | Zero IPC. | One extra process, JSON encode/decode — negligible for a single user. |
+
+**Java analogy:** SDK = embedding a library in your JVM (fast, shared fate). RPC = talking to a sidecar over a pipe, like a JDBC driver talking to a DB server: a typed protocol, a bulkhead between failure domains, and you can restart the sidecar without restarting the app.
+
+**Hybrid detail:** for the session list only, the server imports `SessionManager.list(cwd)` / `listAll()` from the SDK. These are static, read-only file scans — no agent, no model, no credentials.
+
+**Transport:** I'll write our own ~150-line transport instead of using the exported `RpcClient`, because `RpcClient` only surfaces `JsonAgentSessionEvent` (no `extension_ui_request`, no `extension_error`), has no crash/exit callback, and hides stderr. Ours: `child_process.spawn`, strict LF framing (not `readline`, which per the docs wrongly splits on U+2028/2029), id-correlated request/response map with timeouts, backpressure-aware writes, stderr ring buffer, exit handling.
+
+## 2. Full list of Pi records on the RPC stdout stream
+
+**Command responses**
+- `response` — `{id?, command, success, data?, error?}`. `command:"parse"` with no id = our malformed input.
+
+**Agent / turn lifecycle**
+- `agent_start`
+- `agent_end` — `{messages, willRetry}` (NOT "done": retries/compaction/queue may follow)
+- `agent_settled` — `{aborted}` ← the true "idle" signal
+- `turn_start`
+- `turn_end` — `{message, toolResults}`
+
+**Messages**
+- `message_start` — `{message}` (user / assistant / toolResult / custom)
+- `message_update` — `{usage, assistantMessageEvent}` where `assistantMessageEvent.type` ∈
+  `start`, `text_start`, `text_delta`, `text_end`, `thinking_start`, `thinking_delta`, `thinking_end`,
+  `toolcall_start` (+`id`,`toolName`), `toolcall_delta`, `toolcall_end` (+`toolCall`), `done`, `error`
+- `message_end` — `{message}` ← authoritative; replaces reconstructed partial
+
+**Tool execution** (all may carry `parentToolCallId` for nested calls, e.g. codemode)
+- `tool_execution_start` — `{toolCallId, toolName, args}`
+- `tool_execution_update` — `{toolCallId, toolName, args, partialResult}`
+- `tool_execution_end` — `{toolCallId, toolName, result, isError, durationMs?}`
+
+**Queue / state**
+- `queue_update` — `{steering[], followUp[]}`
+- `entry_appended` — `{entry}`
+- `session_info_changed` — `{name?}`
+- `thinking_level_changed` — `{level}`
+
+**Compaction & retry**
+- `compaction_start` — `{reason: manual|threshold|overflow}`
+- `compaction_end` — `{reason, result?, aborted, willRetry, errorMessage?}`
+- `auto_retry_start` — `{attempt, maxAttempts, delayMs, errorMessage}`
+- `auto_retry_end` — `{success, attempt, finalError?}`
+- `summarization_retry_scheduled` — `{attempt, maxAttempts, delayMs, errorMessage}`
+- `summarization_retry_attempt_start` — `{source: compaction|branchSummary, reason?}`
+- `summarization_retry_finished`
+
+**RPC-only**
+- `bash_execution_update` — `{id?, delta}` (user-initiated `bash` command, not the model's bash tool)
+- `extension_error` — `{extensionPath, event, error}`
+
+**Extension UI subprotocol** (`type:"extension_ui_request"`, `id`, `method`)
+- dialogs (need our response): `select`, `confirm`, `input`, `editor`
+- fire-and-forget: `notify`, `setStatus`, `setWidget`, `setTitle`, `set_editor_text`
+
+Docs note: model bash-tool live output arrives via `tool_execution_update.partialResult` (bash replaces cumulative output); edit results carry `details.diff` and `details.patch` (unified).
+
+## 3. Architecture and module boundaries
+
+```
+browser ──WebSocket(127.0.0.1)── server ──stdin/stdout JSONL── pi --mode rpc
+  view  ←  state(reducer)  ←  client wire         transport (PiProcess)      └─ permission-gate extension
+```
+
+```
+src/
+  shared/protocol.ts        # Wire contract server<->browser: ServerMsg / ClientMsg (discriminated unions)
+  shared/pi-events.ts       # Re-exports Pi's types + our runtime guard `parsePiRecord(unknown): PiRecord | Malformed`
+  server/transport/jsonl.ts # LF framer (pure, unit-tested incl. U+2028, CRLF, split chunks)
+  server/transport/pi-process.ts  # spawn, correlate ids, timeouts, exit/crash, stderr ring buffer
+  server/agent-host.ts      # one PiProcess per project; restart/resume; relays to sockets
+  server/sessions.ts        # SessionManager.list wrapper (read-only)
+  server/http.ts            # static files + WS, bound to 127.0.0.1, Origin/Host check
+  client/state/reducer.ts   # PURE: (UiState, UiAction) -> UiState. No I/O. Heavily unit-tested.
+  client/state/actions.ts   # UiAction = ServerMsg-derived actions + local UI actions
+  client/view/*.tsx         # React components; read state, dispatch intents
+  extension/permission-gate.ts    # Pi extension (Phase 3)
+```
+
+Java analogy: `transport` is your Netty pipeline/codec layer, `state` is a pure domain model (think an event-sourced aggregate's `apply(event)`), `view` is the presentation layer. Dependencies only point inward; the reducer imports no React and no Node.
+
+**Malformed events:** every stdout line goes through `JSON.parse` + a structural guard. Unknown `type` → kept as an `unknown_event` log entry (forward-compatible, Pi changes fast); invalid JSON or wrong shape → counted, surfaced in a dev "protocol errors" panel, never thrown into the reducer.
+
+**Crashes:** child `exit`/`error` → server emits `agent_crashed {code, signal, stderrTail}`; all pending requests reject; reducer marks running tools `interrupted` and the turn `failed`; UI offers "Restart & resume" which respawns with `--session <file>`.
+
+## 4. UI state model — a reducer over events
+
+```ts
+type UiState = {
+  conn: 'connecting' | 'ready' | 'crashed' | 'disconnected';
+  run: { phase: 'idle' | 'streaming' | 'retrying' | 'compacting' | 'aborting'; retry?: {...} };
+  session: { id?: string; file?: string; name?: string; model?: ModelRef; thinking?: Level };
+  timeline: TimelineItem[];                 // ordered render list
+  messagesById: Record<string, MsgView>;    // assistant messages under construction
+  tools: Record<toolCallId, ToolCard>;      // keyed for O(1) update
+  pendingPrompt?: PermissionRequest;        // extension_ui_request awaiting the user
+  queue: { steering: string[]; followUp: string[] };
+  usage: { lastTurn?: Usage; contextPercent?: number; contextWindow?: number };
+  notices: Notice[];                        // notify / extension_error / protocol errors
+};
+
+type ToolCard = {
+  id; name; argsText /* streamed toolcall_delta */; args?;
+  status: 'composing' | 'awaiting_permission' | 'running' | 'done' | 'error' | 'denied' | 'interrupted';
+  partial?: string; result?: ToolResult; durationMs?; diff?: string;
+};
+```
+
+Key transitions:
+- `message_start(assistant)` → new MsgView; `text_delta`/`thinking_delta` append by `contentIndex`; `*_end` replace block with authoritative content; `message_end` replaces whole message.
+- `toolcall_start` → ToolCard `composing`; `toolcall_delta` append argsText; `toolcall_end` set args.
+- `tool_execution_start` → `running`; permission `extension_ui_request` for that call → `awaiting_permission`; `tool_execution_update` → `partial`; `tool_execution_end` → `done`/`error` (`denied` if the result is our block reason).
+- `agent_start` → `streaming`; `auto_retry_start` → `retrying`; `compaction_start` → `compacting`; **only `agent_settled` → `idle`** (not `agent_end`).
+- Idempotent and order-tolerant: deltas for an unknown id create the entity rather than crash.
+
+Tests: Vitest over recorded JSONL fixtures (I'll capture a real session's stream once and replay it), plus hand-written edge cases: abort mid-tool, crash mid-stream, unknown event type, duplicate `message_end`, interleaved parallel tools.
+
+## 5. Phase 3 design preview — permission gate as a Pi extension
+
+- Loaded with `-e extension/permission-gate.ts` (Pi loads `.ts` via jiti; no build step).
+- `pi.on("tool_call")`: fires **after** `tool_execution_start`, **before** execution, and can return `{block:true, reason}`. Sibling parallel calls are preflighted sequentially, so we show one prompt at a time.
+- Order: (1) path check — resolve `path` args against `ctx.cwd` with `realpath` (symlink-safe); outside the project → block, no prompt. (2) session allowlist hit → allow. (3) `ctx.ui.select("…", ["Allow once","Allow for session","Deny"])` → becomes an `extension_ui_request` the UI renders as a modal.
+- Default policy: read-only tools (`read`, `grep`, `find`, `ls`) pass; `write`, `edit`, `bash` prompt; **any other/unknown tool (MCP, extension tools) also prompts** — deny-by-default is safer.
+- "Allow for session" key: tool name for write/edit; for bash, the exact command (option: first word). State lives in the extension process memory and resets with the session.
+
+## 6. Stack
+
+- **Node 24 + TypeScript (strict)**, ESM. Pi itself is TS, so we import its types directly.
+- **Server:** Node `http` + `ws` (no framework needed for one WS route + static files).
+- **Client:** React 19 + Vite. `useReducer` over our pure reducer (no Redux — it's one store). `react-markdown` for assistant text; edit diffs rendered from Pi's unified `patch` with a small parser (or `diff2html`).
+- **Tests:** Vitest (reducer, framer, transport with a fake child process, extension path logic).
+- **Run:** `npm run dev` (Vite + server) → `http://127.0.0.1:<port>`; `npm test`.
+
+## 7. Risks
+
+1. **Pi moves fast.** Pinned to 1.7.0 exact; our runtime guard tolerates unknown events; upgrading is a deliberate step.
+2. **Bash path containment is best-effort.** The extension can check `write`/`edit`/`read` paths, but a bash command can touch anything (`cat ~/.ssh/...`, `cd /`). Pi's own security doc says the only real boundary is OS/container isolation. Mitigation: every bash call needs approval; I'll flag absolute paths/`..` outside the project in the prompt. Real containment would need a container — out of scope unless you want it.
+3. **Other extensions you have installed globally** (`~/.pi/agent/extensions`) load too and could register tools. Deny-by-default for unknown tools covers this; alternatively launch with `--no-extensions` + only our `-e`, which also drops built-in MCP/codemode.
+4. **Project trust:** RPC can't show the trust prompt; with `defaultProjectTrust: "ask"` project `.pi/` resources are skipped. I'll show a banner if a project has them and let you choose `--approve` per launch.
+5. **Localhost attack surface:** binding 127.0.0.1 isn't enough against DNS-rebinding/CSRF from a browser tab. I'll check `Host` and `Origin` on the WS upgrade and use a per-launch random token in the page URL.
+6. **Dialog timeout semantics:** if the UI disconnects while a permission prompt is open, the extension stays blocked. Server will answer `cancelled:true` (→ deny) on disconnect.
+7. **Token usage on a ChatGPT subscription:** `cost` will likely be 0 / meaningless; we show tokens and context %, not dollars.
+
+## 8. Questions for you before Phase 1
+
+1. **Where should the project live?** In your usual folder for code projects, as `pi-desk`. (Right now it's in a temporary folder for this session.)
+2. **"Block paths outside the project"** — only for write/edit (my reading of the prompt), or also for read/grep/find/ls?
+3. **Other installed Pi extensions:** keep them loaded (deny-by-default gate) or launch Pi isolated with `--no-extensions`?
+
+## 9. Phase 1 as built — where it differs from the plan above
+
+- **The reducer moved from `client/` to `shared/`, and the server runs it too.** The server keeps the authoritative state and sends a browser a snapshot plus numbered actions; the browser applies the same reducer. A page reload or a second tab mid-stream therefore shows the partial reply, and there is no race between "load history" and "live events".
+- **The launch token is exchanged for an HttpOnly cookie** (`/?t=…` → cookie → redirect to `/`) instead of staying in the page URL. Every page and the WebSocket are gated by it.
+- **Pi runs with `--no-tools --no-mcp` in Phase 1.** There are no permission prompts yet, so the model cannot run commands or touch files. Phase 2 has to switch tools on to show them; see the note at the Phase 2 gate.
+- **Session identity:** Pi's events carry no message id, so "the same message again" is recognised by its timestamp.
+- Markdown rendering of replies is deferred to Phase 4 (replies show as plain text).
+
+## 10. Phase 2 as built — tool visibility
+
+Decision at the gate: **read-only tools only** (`read`, `grep`, `find`, `ls`). `write`, `edit` and `bash` wait for Phase 3.
+
+- **Two locks on the tool set.** `--tools read,grep,find,ls --no-mcp` decides what the model is offered. A small Pi extension (`src/pi-extension/tool-guard.ts`) also blocks any other tool at execution time, because another extension can switch tools back on at run time (`pi.setActiveTools`). It fails closed, and it is the seed of the Phase 3 permission gate. `npm run smoke` proves it against the real Pi by offering the model `bash` and checking the call is refused.
+- **Tool runs are stored apart from messages.** The model's request is a `toolCall` block inside an assistant message; the execution arrives in separate events. State keeps `tools: Record<toolCallId, ToolRun>` and the view joins the two by id. A progress update replaces one entry and nothing else, so only that card re-renders.
+- **What Pi really sends** (checked against a recording and Pi's own tool code, not assumed):
+  - `tool_execution_update.partialResult` is a snapshot of the output so far, not an increment. The reducer replaces; it does not append.
+  - The `edit` tool reports `details.patch`, a standard unified diff. The diff view parses that, using the hunk header's line counts to find where a hunk ends.
+  - The same result arrives twice: as `tool_execution_end` and as a `toolResult` message. The reducer accepts both and stored sessions rebuild their cards from the messages.
+  - A finished tool never goes back to "running", whatever arrives late. Tools still running when Pi settles or dies become "interrupted".
+- **Presentation logic is pure and separate** (`src/client/view-model/`): one-line call summaries, status wording, which end of a long output to show, diff rows. The React components only arrange the result. Expanded/collapsed is component state: it is about one tab's view, not about the session.
+- **Collapsing.** A command shows its last 12 lines (the newest output), searches and listings their first 8, a file read only its line count. Each has a "show all" control; expanded output scrolls inside its card.
+- **`npm run demo`** starts a stand-in for Pi (`src/demo/recorded-pi.ts`) that replays a recording through the real transport, host, reducer and UI. The tool results in it are real: `scripts/make-demo-fixture.ts` ran Pi's own `edit`, `bash` and `write` code on sample files in a temp folder, with no model involved. This is how the diff and live-output views can be seen and tested while those tools are off.
+- **Recordings carry no system prompt text.** Pi's system message lists your skills; the recorder blanks it.
+
+Still open for Phase 3: questions 2 and 3 in section 8.
+
+## 11. Phase 3 as built — safety
+
+Decisions at the gate: **paths outside the project are blocked for every file tool, reads included, without asking**, and **Pi starts with `--no-extensions`**.
+
+- **Where the gate is.** A Pi extension (`src/pi-extension/permission-gate.ts`) handling `tool_call`, which Pi fires after announcing a call and before running it. It is the one place every tool call passes. The web server only sees a call after Pi has decided to run it, so a check there would be too late.
+- **The policy is a pure function** (`policy.ts`): tool, arguments, project folder and standing grants in; allow, ask or block out. It has no Pi types and no UI, so it is tested directly, against a real folder tree with symlinks.
+- **Path containment is judged the way the tool will read the path.** Pi does not use a path as written: it expands `~`, drops a leading `@`, accepts `file://` URLs and replaces unusual spaces. The policy normalizes the same way, follows symlinks with `realpath` (for a new file, the deepest folder that exists), refuses a symlink whose target is missing, and then **hands the checked absolute path to the tool** by rewriting the call's arguments. An absolute, normalized path passes through Pi's resolver unchanged, so what was checked is what runs.
+- **What "allow for the session" grants.** For `write` and `edit`: all later file changes inside the project. For `bash`: that exact command, character for character. A shell command cannot be confined to a folder, so a broader bash grant would be a grant of everything. Grants are kept in the gate's memory per Pi session id; they are never written to disk and end with the Pi process.
+- **How the question travels.** An extension can only reach the outside through Pi's dialog calls, which carry strings. The gate asks with `ui.select(title, ["once","session","deny"])`, where the title is a versioned prefix plus JSON naming the tool call and the exact path or command. Pi emits that as an `extension_ui_request`; the host decodes it into an open `PermissionRequest` in the shared state; the browser shows it on the tool's card; the answer goes back as `extension_ui_response`. Because the state is server-side, a reloaded page still shows the open question. The gate reports each decision with `ui.setStatus`, and the card records on whose authority the call ran ("You allowed this once", "Allowed without asking, under your earlier answer", "Blocked by Pi Desk's rules").
+- **Fail closed, in four places.** (1) The gate blocks on a dismissed dialog, an unexpected answer, no UI, or any exception in its own code. (2) Pi exits if the extension file cannot be loaded. (3) The gate announces itself when a session starts, and the host refuses to become ready, and stops Pi, if it has not heard that. (4) The browser protocol accepts only the three answers and passes nothing else through.
+- **Stop is not Deny.** Stopping answers open questions with "cancelled" and aborts; the call never runs and no denial is recorded.
+- **The demo plays the gate's part too.** `recorded-pi.ts` asks in the same wire format before each recorded `edit`, `write` and `bash`, so the question round trip is tested end to end through the real host without a model.
+- **Not covered.** A command you allow can do anything your account can. Files inside the project are readable without asking, including ones that hold secrets (`.env`). Instructions planted in project files can still steer the model; the gate limits what that can lead to, not whether it happens.
+
+## 12. Plan — Pi Desk as a Mac app with a code reader (approved)
+
+### What you asked for
+
+1. Use it as Claude Code.
+2. A first-class file viewer, integrated with the agent.
+3. At most one file on screen at any time.
+4. Fast navigation between references, classes and objects in the file being viewed.
+5. Used on demand; the goal is to understand the code being viewed.
+
+Mac only. TypeScript first.
+
+### What I checked (2026-12-04, from the packages and docs, not memory)
+
+| Item | Finding |
+|---|---|
+| TypeScript language server | **Already installed.** `typescript@7.0.2` (the native port, pinned in this repo) includes one: `tsc --lsp --stdio`, server name `typescript-go`. I ran it against this repo: outline, go to definition, find references, hover, project-wide symbol search and "who calls this" all work. First answer 166 ms (includes loading the project), then 2 to 20 ms. Positions are UTF-16, which is what Monaco uses. |
+| Monaco | `monaco-editor@0.58.0`. Its type definitions have everything the reader needs: `readOnly`, `createDiffEditor`, `registerDefinitionProvider`, `registerReferenceProvider`, `registerDocumentSymbolProvider`, `registerHoverProvider`, and `registerEditorOpener`, the hook Monaco calls when navigation leads to another file. That hook is what keeps the reader to one file: we swap the file instead of opening a tab. |
+| Electron | `electron@45.6.1` bundles Node 24.23.0 and Chrome 156. Same Node line as this project, so the server code can run inside it. |
+| Fallback server | `typescript-language-server@6.1.0` (wraps the older `tsserver`), if the native one misbehaves on some project. |
+
+### Shape
+
+```
+Electron window (Chrome)                       Node side (existing server, + two parts)
+  conversation  — as today                       AgentHost ── pi --mode rpc      (unchanged)
+  reader        — Monaco, read-only, one file    FileService ── reads project files
+        │  WebSocket on 127.0.0.1 (as today)     CodeIntel ── tsc --lsp --stdio
+        └────────────────────────────────────────┘
+```
+
+- **The window is a browser we own.** Electron opens a window on the existing localhost server. The WebSocket, the token and every test stay as they are, and the browser version keeps working. Moving to Electron's own message channel later would touch one file (`connection.ts`).
+- **Reader state is view state, not session state.** Which file is open, the cursor and the back/forward history belong to one window, like "is this card expanded". They live in a client-side reducer (pure, tested), not in the shared server state.
+- **Navigation is a query, not an event.** "Where is this defined?" is asked and answered once. It goes over the same socket as a request with an id and gets one answer; it does not pass through the event log.
+- **CodeIntel mirrors PiProcess.** One child process per project, started on first use, speaking LSP (JSON-RPC with `Content-Length` framing). Same rules as the Pi transport: typed requests, timeouts, crash detection, restart on demand. Types come from `vscode-languageserver-protocol` (types only, no runtime dependency).
+- **FileService uses the gate's rule.** The reader can open files inside the project folder only, checked by the same `resolveInProject` the permission gate uses. Size cap and binary detection.
+
+### How the agent and the reader connect (no custom Pi tool)
+
+Your brief rules out writing our own tools, so Pi gets no "show file" tool. Instead:
+
+- **Reader follows Pi.** When Pi reads or edits a file, the reader shows it (a "follow" switch, on by default).
+- **Links.** File and line references in Pi's replies and in tool cards open in the reader.
+- **Context.** What you are viewing (file, symbol, line range, selected text if any) is attached to your next prompt as a visible chip, and sent as a short header in the prompt text.
+- **Ask about this.** From a selection or a symbol: one action that puts the question in the prompt box with that context.
+- **Permission questions.** A proposed edit appears in the reader as a diff before you answer; after it runs, the applied patch.
+
+### Reader features
+
+One file, read-only. Outline of the file. Go to definition (click a name). References list. Callers ("who calls this"). Hover for types and doc comments. Back and forward. Quick open by file name. Symbol search across the project. Hide and show with one key.
+
+For a file type with no language server (anything but TypeScript and JavaScript at first): syntax colouring and quick open only.
+
+### Phases (each ends with tests, how to try it, and your go-ahead)
+
+| Phase | What you get |
+|---|---|
+| R1. Mac app shell | `pi-desk` opens a real window instead of a browser tab; folder picker and recent projects; menu and Dock icon. Locked down: no Node access from the page, no navigation away from our server, no new windows. |
+| R2. Reader | The reader pane: open a file by link or quick open, read-only Monaco, follow Pi's reads and edits, back and forward, hide and show. FileService with the project-folder rule. |
+| R3. Navigation | CodeIntel and the LSP client: outline, definition, references, callers, hover, symbol search. |
+| R4. Agent integration | Viewing context on prompts, "ask about this", diffs in the reader for permission questions, links everywhere. |
+| R5. Sessions and polish | The old Phase 4: session list, resume and new; model picker; token and context usage; markdown in replies; keyboard shortcuts, including for permission answers. |
+
+### Risks
+
+- **The native TypeScript server is new.** It may behave differently from `tsserver` on some projects. Mitigation: CodeIntel is behind an interface; the fallback server is a config switch.
+- **Running our TypeScript inside Electron's Node.** Node 24 runs `.ts` files directly; I have not yet confirmed Electron's build does the same. Fallback: start the server as a child process of the app.
+- **Monaco's size and web workers.** It adds several megabytes and needs worker files served by our server; the content security policy has to allow them and nothing more.
+- **Electron and "no telemetry".** Electron has no telemetry of its own, but Chrome features can make requests (spell-check dictionaries, for one). R1 turns those off and ends with a check that the app makes no network requests besides Pi's model calls.
+- **Scope.** The reader stays a reader. No tabs, no editing, no file tree, unless you ask.
+
+### What does not change
+
+Pi is still the engine, through RPC. Login is still Pi's. Sessions stay where Pi keeps them. The server still binds to 127.0.0.1 only. The permission gate and its rules are untouched.
+
+## 13. R1 as built — the Mac app shell
+
+- **The server is a child process of the app, not part of it.** The plan left this open. Electron's main process (`src/app/main.ts`) starts `src/server/main.ts` exactly as `npm start` does, on a free port, and opens a window on it. The server therefore runs in the same Node as in every test, a crash in it cannot take the window down, and the main process is small. The two talk over Node's message pipe: the server says `ready` with its address (token included, so it never appears in a log) or `failed` with a reason, and shuts itself down if the app disappears.
+- **Electron runs our TypeScript directly**, both as the app and in its plain-Node mode. The plan's risk did not materialise. The app prefers the real `node` that `pi-desk` was run with (`--node`), and falls back to its own binary in plain-Node mode.
+- **A trap worth knowing:** in an ES-module main process, Electron fires "ready" only after the entry file has finished loading. A top-level `await app.whenReady()` therefore waits forever. Startup lives in a function called from `app.whenReady().then(...)`.
+- **Lock-down, in layers** (`src/app/guards.ts`, applied in `main.ts`):
+  1. The page gets no Node or Electron access: sandboxed, context-isolated, no preload script at all.
+  2. Navigation and redirects are allowed only within our server; new windows and webviews are denied.
+  3. Every request from the window to another address is cancelled.
+  4. Every device permission is refused.
+  5. The browser side of the app cannot resolve any host name (`host-resolver-rules`), so even a Chrome background service has nowhere to go. Verified separately from layer 3: with layer 3 removed, the request still fails.
+  The window's cookies and cache are in memory only.
+- **The app tests itself.** `--self-check` starts it hidden, runs ten checks against the real page (each tries something that must be refused, plus the menu and switching projects), writes a report and a screenshot, and quits. `npm run app:check` and one Vitest test run it.
+- **The named app is Electron's own bundle, relabelled.** `scripts/make-mac-app.ts` copies `Electron.app` to `dist/mac/Pi Desk.app`, renames it in `Info.plist`, adds our icon (drawn by Electron itself from an SVG, packed with macOS's `sips` and `iconutil`), adds a three-line entry script that loads `src/app/main.ts` from this folder, and re-signs it ad hoc, which is the same kind of signature Electron's bundle already has.
+- **`pi-desk` starts the app's binary directly** rather than through `open`, so the app inherits the terminal's environment. That matters for later: commands Pi runs find the same tools you have in your shell. Started from Finder it would get a minimal `PATH`.
+- **One window, one project, one app instance per `pi-desk`.** Switching projects in a window stops that window's server and starts another.
+- **A shutdown race found by a test:** a stop request arriving a moment after "ready" killed the server before its handlers were registered, skipping the clean shutdown of Pi. Handlers are now registered before anything is announced.
+- **Measured:** over 12 seconds from launch, the app's processes held sockets to `127.0.0.1` only.
+- **Not covered by automation:** the native folder picker and clicking the menus. The project switch they lead to is covered.
+
+## 14. R2 and R3 as built — the reader and navigation
+
+Built together, at your request: select a file from a tool card, see it on the right, navigate anywhere from it.
+
+- **Localized indexing.** Nothing is indexed up front. The language server (`tsc --lsp --stdio`, the native binary of the TypeScript 7 this app ships, started directly) starts on the first question about a TypeScript or JavaScript file. Exactly one document is open in it at a time, the file in the reader, and the server loads only the tsconfig project that file belongs to. Measured on a real project of 88 TypeScript files: reading a file under 1 ms; first outline 71 ms including starting the server; definition 3 ms, references 2 ms, hover 1 ms.
+- **Questions are not events** (`src/shared/queries.ts`). "Where is this defined?" is asked once and answered once and changes nothing in the session, so it bypasses the reducer and the event log. It travels on the same socket as `{kind:"query", reqId, query}` and gets exactly one `{kind:"answer"}`. The browser keeps a small map of pending questions with a timeout; a lost connection fails them all.
+- **CodeIntel mirrors PiProcess** (`src/server/reader/code-intel.ts`): typed requests matched to replies by id, a timeout on each, and a crash fails what was pending and is repaired by starting again on the next question. LSP frames messages with a `Content-Length` header counted in bytes, unlike Pi's one-record-per-line, so it has its own framer.
+- **Positions.** The reader and Monaco count lines and columns from 1 in UTF-16 units; LSP counts from 0. The conversion is in one place on the server, and the client insists on UTF-16 at start-up.
+- **The file rule is the gate's rule** (`file-service.ts`): the reader opens files inside the project folder only, checked by the same `resolveInProject` the permission gate uses. One read-only exception: TypeScript's own library declarations, so "go to definition" on `Array` can show them. Folders, binary files and files over 2 MB are refused with a plain reason.
+- **One file, no tabs.** Monaco calls a hook when navigation leads to another file (`registerEditorOpener`); the reader swaps its single model there. History replaces tabs: a client-side reducer keeps back and forward stacks and records the cursor position, so Back returns to the exact spot.
+- **Monaco is loaded lazily and trimmed.** It is a separate 3.4 MB chunk fetched the first time a file is opened; the conversation bundle grew by 13 KB. Monaco's own in-browser TypeScript, JSON, CSS and HTML language services are left out: a second, partial language service in the page would disagree with the real one.
+- **What is clickable is decided by pure functions** (`view-model/links.ts`): `ls` and `find` lines, `grep` hits with their line number, and the path of `read`, `edit` and `write` cards. The server still decides whether a path may be opened.
+- **Code links in the page address:** `#open=src/a.ts:12` opens that place. The app's self-check uses it to test the reader inside the real window.
+- **Two bugs found on the way.** (1) Opening a file by relative path lost its outline: the server's absolute path arrived mid-flight and the answer was discarded as stale. Answers are now matched to the navigation that asked. (2) Pressing Stop on an open permission question could be recorded as "You denied this", because the host withdrew the question before Pi had heard the abort. The host now aborts first. `npm run smoke` checks this against real Pi.
+- **Not built yet** (from the R2 list): quick open by file name, and the reader following the files Pi reads. Navigation for languages other than TypeScript and JavaScript needs their language servers.
+
+## 15. R4 as built — the reader and the agent working together
+
+Also finishes the two items left over from R2 (open by name, follow Pi).
+
+- **What you are viewing travels as text** (`src/shared/viewing.ts`). Pi's `prompt` command takes a string, and your brief rules out custom tools, so the context is a header at the top of the message: `[Viewing src/reader.ts:18-24 in parseFeed]`, followed by the selected text in a fence when there is a selection. The model reads it as part of your message. The same module recognises the header in the stored message and the UI draws it as a chip. The path is relative to the project so Pi can pass it straight to `read`. A selection is cut at 4,000 characters; the fence is four backticks and any four-backtick run inside a selection is shortened, so a selection cannot end the block early and fake a second header.
+- **Attached by default, visibly, and one click to leave out.** The chip above the prompt box is the whole control. Nothing is sent that is not shown there.
+- **"Ask Pi about this" is not a separate feature**: ⌘L in the reader moves the keyboard to the prompt box with the current view attached. The selection is already the context.
+- **A change awaiting permission opens as a diff automatically** (`ProposalDiff.tsx`). The "after" text is computed in the browser from the call's arguments by the same rule Pi's edit tool applies (`applyEdits`: each `oldText` exactly once, no overlaps, all found in the original). If the rule is not met there is no preview, and Pi's tool would refuse the edit for the same reason. Nothing is written by the preview. It is computed once per call and then left alone, so after you allow the call it reads as the record of what was applied. The buttons stay on the card in the conversation: one place to answer.
+- **Links in replies are checked against the project's file list** (`linkify.ts`). A piece of text becomes a link only if it names a file that exists, and only if exactly one file fits a shortened name. That is what keeps "Node.js" and "e.g." from being underlined.
+- **The file list** (`file-list.ts`) is `git ls-files -co --exclude-standard` in a repository (tracked plus untracked, minus ignored; 550 files in 38 ms on a real project), or a bounded walk that skips the usual generated folders. It is fetched when the app connects, after each run, and when ⌘P is pressed.
+- **Open by name** ranks by subsequence match with bonuses for the file name, word starts and adjacent characters. Two fits are tried per file and the better kept: everything inside the file name, and the latest fit over the whole path. A test caught the first version failing "ios reader": it committed to the file name too early.
+- **Follow Pi is off by default.** The plan said on. You described the reader as something used on demand to understand the code in front of you; a view that moves by itself while you read works against that. It follows only calls that start after you switch it on, and only while the reader is open.
+- **Not built:** Allow and Deny buttons inside the reader (the mock had them); they are on the card only.

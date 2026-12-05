@@ -1,0 +1,220 @@
+/**
+ * The permission policy: given a tool call, decide whether it runs, is
+ * refused, or needs the user's answer. No Pi types, no UI — a function from
+ * (tool, arguments, project folder, standing grants) to a verdict, so the
+ * whole policy can be tested without Pi or a model.
+ *
+ * The rules
+ *  1. Only the tools in `TOOL_RULES` may run at all.
+ *  2. A tool that takes a path may only touch paths inside the project folder,
+ *     after following symlinks. This is a fixed rule: the user is not asked.
+ *  3. Reading inside the project needs no permission.
+ *  4. Changing a file (`write`, `edit`) and running a command (`bash`) need the
+ *     user's permission, unless a standing grant from this session covers it.
+ *
+ * What rule 2 cannot do: confine `bash`. A shell command can name any file in
+ * ways no parser of ours would catch, so `bash` is never auto-approved by
+ * shape — the user sees the whole command and answers.
+ */
+import { lstatSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+type ToolClass = "read" | "change" | "command";
+
+interface ToolRule {
+  class: ToolClass;
+  /** Does the tool take a `path` argument, and must it be given? */
+  path?: "required" | "optional";
+  /** Glob arguments, matched below `path`. They must not be able to point elsewhere. */
+  globs?: readonly string[];
+}
+
+const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
+  read: { class: "read", path: "required" },
+  ls: { class: "read", path: "optional" },
+  grep: { class: "read", path: "optional", globs: ["glob"] },
+  find: { class: "read", path: "optional", globs: ["pattern"] },
+  write: { class: "change", path: "required" },
+  edit: { class: "change", path: "required" },
+  bash: { class: "command" },
+};
+
+/** The tools Pi is started with. Anything else is refused by rule 1. */
+export const ALLOWED_TOOLS: readonly string[] = Object.keys(TOOL_RULES);
+
+/** A standing permission for the rest of the session. */
+export type Grant =
+  /** Any `write` or `edit` inside the project. */
+  | "change"
+  /** One exact shell command, character for character. */
+  | `command:${string}`;
+
+export type Verdict =
+  | {
+      action: "allow";
+      /** The checked absolute path; the tool must be run on exactly this. */
+      path?: string;
+      /** True when a standing grant, not the nature of the call, is why it may run. */
+      standing: boolean;
+    }
+  | { action: "ask"; kind: "change"; grant: Grant; path: string }
+  | { action: "ask"; kind: "command"; grant: Grant; command: string }
+  | { action: "block"; reason: string };
+
+export interface PolicyEnv {
+  /** The project folder. */
+  cwd: string;
+  /** For `~`. Defaults to the real home directory. */
+  home?: string;
+}
+
+export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grants: ReadonlySet<string>): Verdict {
+  const rule = Object.hasOwn(TOOL_RULES, toolName) ? TOOL_RULES[toolName] : undefined;
+  if (!rule) return block(`The "${toolName}" tool is not enabled. Tools that may run: ${ALLOWED_TOOLS.join(", ")}.`);
+  const args = isRecord(input) ? input : {};
+
+  let path: string | undefined;
+  if (rule.path) {
+    const raw = args["path"];
+    if (raw === undefined || raw === null) {
+      if (rule.path === "required") return block(`The "${toolName}" tool needs a path.`);
+    } else if (typeof raw !== "string") {
+      return block(`The path given to "${toolName}" is not text.`);
+    } else {
+      const checked = resolveInProject(raw, env);
+      if (!checked.inside) return block(outsideReason(checked.shown, env.cwd));
+      path = checked.path;
+    }
+  }
+  for (const name of rule.globs ?? []) {
+    const glob = args[name];
+    if (typeof glob === "string" && globCanLeave(glob)) {
+      return block(`The ${name} "${glob}" could match files outside the project folder. Use a pattern relative to the search path, without "..".`);
+    }
+  }
+
+  switch (rule.class) {
+    case "read":
+      return { action: "allow", standing: false, ...(path === undefined ? {} : { path }) };
+    case "change": {
+      if (path === undefined) return block(`The "${toolName}" tool needs a path.`);
+      return grants.has("change") ? { action: "allow", standing: true, path } : { action: "ask", kind: "change", grant: "change", path };
+    }
+    case "command": {
+      const command = args["command"];
+      if (typeof command !== "string" || command.trim() === "") return block("The command is empty.");
+      const grant: Grant = `command:${command}`;
+      return grants.has(grant) ? { action: "allow", standing: true } : { action: "ask", kind: "command", grant, command };
+    }
+  }
+}
+
+// ---- paths ------------------------------------------------------------------
+
+export type PathCheck =
+  /** `path` is absolute and normalized; hand exactly this string to the tool. */
+  | { inside: true; path: string }
+  /** `shown` is the best description of where the path leads, for the refusal message. */
+  | { inside: false; shown: string };
+
+/**
+ * Is `raw` inside the project, once every symlink on the way is followed?
+ *
+ * Two things make this more than `startsWith`:
+ *
+ *  - Pi does not use the path as written. It replaces unusual space
+ *    characters, drops a leading "@", expands "~", and accepts "file://"
+ *    URLs. A check that read the text differently from the tool would be
+ *    checking a different file. So this normalizes the same way, and the
+ *    caller then gives the *result* to the tool. An absolute, normalized
+ *    path passes through Pi's own resolver unchanged, so what was checked is
+ *    what runs.
+ *
+ *  - "/project/link/secret" is not in the project if `link` points to "/etc".
+ *    The location is judged by `realpath`, not by spelling. For a file that
+ *    does not exist yet, the deepest folder that does exist is what counts.
+ */
+export function resolveInProject(raw: string, env: PolicyEnv): PathCheck {
+  let absolute: string;
+  try {
+    absolute = normalizeLikePi(raw, env.cwd, env.home ?? homedir());
+  } catch {
+    return { inside: false, shown: raw }; // e.g. a malformed file:// URL
+  }
+  if (absolute.includes("\0")) return { inside: false, shown: raw };
+  try {
+    const root = realpathSync(env.cwd);
+    const real = realLocation(absolute);
+    if (real !== null && (real === root || real.startsWith(root.endsWith(sep) ? root : root + sep))) {
+      return { inside: true, path: absolute };
+    }
+    return { inside: false, shown: real ?? absolute };
+  } catch {
+    // Could not examine the filesystem (permissions, a loop of links): not provably inside.
+    return { inside: false, shown: absolute };
+  }
+}
+
+const UNICODE_SPACES = /[  -   　]/g;
+
+/** The same steps, in the same order, as Pi's own path resolution (`utils/paths.js`, Pi 1.7.0). */
+function normalizeLikePi(raw: string, cwd: string, home: string): string {
+  let path = raw.replace(UNICODE_SPACES, " ");
+  if (path.startsWith("@")) path = path.slice(1);
+  if (path === "~") path = home;
+  else if (path.startsWith("~/")) path = join(home, path.slice(2));
+  if (/^file:\/\//.test(path)) path = fileURLToPath(path);
+  return isAbsolute(path) ? resolve(path) : resolve(cwd, path);
+}
+
+/**
+ * Where `absolute` really is: `realpath` of the deepest part that exists, plus
+ * the part that does not exist yet. `null` when that cannot be said safely —
+ * a symlink whose target is missing, which a write would follow out to
+ * wherever it points.
+ */
+function realLocation(absolute: string): string | null {
+  const missing: string[] = [];
+  let current = absolute;
+  for (;;) {
+    try {
+      return join(realpathSync(current), ...missing.reverse());
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
+      if (isSymlink(current)) return null;
+      const parent = dirname(current);
+      if (parent === current) return null;
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+function isSymlink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** A glob is matched below the search path; it must not be absolute or climb out with "..". */
+function globCanLeave(glob: string): boolean {
+  const pattern = glob.startsWith("!") ? glob.slice(1) : glob;
+  return pattern.startsWith("/") || pattern.startsWith("~") || pattern.split(/[\\/]/).includes("..");
+}
+
+function outsideReason(shown: string, cwd: string): string {
+  return `Pi Desk only lets file tools work inside the project folder (${cwd}). "${shown}" is outside it. The user was not asked; do not retry with another spelling of the path.`;
+}
+
+function block(reason: string): Verdict {
+  return { action: "block", reason };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

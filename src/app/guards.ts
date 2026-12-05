@@ -1,0 +1,103 @@
+/**
+ * The lock-down rules of the app window, as plain functions. No Electron
+ * imports here, so they are tested like any other code; `main.ts` applies them.
+ *
+ * The window is a browser whose only job is to show our own local server. The
+ * rules follow from that: it may talk to that one address and nothing else,
+ * it may not open other windows or be granted device permissions, and the page
+ * gets none of Node's or Electron's powers.
+ */
+
+/** Is `url` on the server this window belongs to? `origin` is e.g. "http://127.0.0.1:4317". */
+export function isOurServer(url: string, origin: string): boolean {
+  try {
+    const target = new URL(url);
+    const ours = new URL(origin);
+    // WebSocket URLs to the same host and port count: the UI's live connection is one.
+    const scheme = target.protocol === "ws:" ? "http:" : target.protocol === "wss:" ? "https:" : target.protocol;
+    return scheme === ours.protocol && target.host === ours.host;
+  } catch {
+    return false;
+  }
+}
+
+/** May the window navigate (load a page) there? Only within our server. */
+export function mayNavigate(url: string, origin: string | null): boolean {
+  return origin !== null && isOurServer(url, origin);
+}
+
+/**
+ * May the page make this request at all? Our server, plus the browser's own
+ * in-memory schemes: `data:` and `blob:` hold content the page already has,
+ * `devtools:` is the built-in inspector, `about:` is the blank page.
+ */
+export function mayRequest(url: string, origin: string | null): boolean {
+  if (/^(data|blob|devtools|about):/i.test(url)) return true;
+  return origin !== null && isOurServer(url, origin);
+}
+
+/**
+ * Chromium switches set before the app starts.
+ *
+ * `host-resolver-rules` is the hard stop: with every host name mapped to "not
+ * found", the browser side of the app cannot reach any server by name, whatever
+ * feature asks. The loopback address is excluded because that is where our
+ * server is. The rest switch off background services that would otherwise try.
+ *
+ * None of this touches the agent: Pi runs in its own process and makes the
+ * model calls from there.
+ */
+export const CHROMIUM_SWITCHES: ReadonlyArray<readonly [name: string, value?: string]> = [
+  ["host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"],
+  ["disable-background-networking"],
+  ["disable-component-update"],
+  ["disable-domain-reliability"],
+  ["disable-sync"],
+  ["disable-client-side-phishing-detection"],
+  ["no-pings"],
+  ["no-first-run"],
+];
+
+/** `webPreferences` for every window. The page is plain web content: no Node, no preload script, its own process sandbox. */
+export const WEB_PREFERENCES = {
+  contextIsolation: true,
+  sandbox: true,
+  nodeIntegration: false,
+  nodeIntegrationInWorker: false,
+  nodeIntegrationInSubFrames: false,
+  webviewTag: false,
+  spellcheck: false,
+  webSecurity: true,
+  allowRunningInsecureContent: false,
+} as const;
+
+// ---- command line -------------------------------------------------------------
+
+export interface AppArgs {
+  /** Folder to open at launch; none means "ask". */
+  project?: string;
+  /** The `node` binary to run the server with (the launcher passes its own). */
+  node?: string;
+  /** Replay the recording instead of running Pi. */
+  demo: boolean;
+  /** Run the built-in self-check, write its report to this file, and quit. */
+  selfCheck?: string;
+}
+
+/** Read our own flags from the app's command line, ignoring everything else (Chromium adds its own). */
+export function parseAppArgs(argv: readonly string[]): AppArgs {
+  const valueOf = (flag: string): string | undefined => {
+    const index = argv.indexOf(flag);
+    const value = index === -1 ? undefined : argv[index + 1];
+    return value !== undefined && !value.startsWith("--") ? value : undefined;
+  };
+  const project = valueOf("--project");
+  const node = valueOf("--node");
+  const selfCheck = valueOf("--self-check");
+  return {
+    demo: argv.includes("--demo"),
+    ...(project !== undefined ? { project } : {}),
+    ...(node !== undefined ? { node } : {}),
+    ...(selfCheck !== undefined ? { selfCheck } : {}),
+  };
+}

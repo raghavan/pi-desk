@@ -1,0 +1,12 @@
+#!/bin/sh
+# Runs before every commit. Nothing personal or machine-specific may be
+# committed: file contents and names are checked as they are staged.
+# The rules are in scripts/pii/rules.ts; see README, "Before anything is committed".
+#
+# It fails closed: if the check cannot run, the commit does not happen.
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "pre-commit: node was not found, so the PII check could not run. Commit from a shell where Node 24 or newer is on the PATH." >&2
+  exit 1
+fi
+exec node scripts/pii-check.ts --staged

@@ -1,0 +1,16 @@
+# Dependencies and build output
+node_modules
+dist
+
+# Local-only: editor and agent settings (they hold paths on this machine),
+# and your private word list for the PII check
+.claude/
+.pii-denylist
+
+# Never commit these, whatever they contain
+.env
+.env.*
+*.pem
+*.key
+*.log
+.DS_Store

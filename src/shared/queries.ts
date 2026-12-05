@@ -1,0 +1,136 @@
+/**
+ * Questions the reader asks the server, and the answers.
+ *
+ * These are queries, not events: "where is this defined?" is asked once and
+ * answered once, and the answer changes nothing in the session. So they do
+ * not go through the shared reducer and the event log. They travel on the
+ * same socket as a request with an id and get exactly one reply.
+ * Java analogy: a plain request/response call next to an event stream — the
+ * read side of CQRS, if you like, kept apart from the write side.
+ *
+ * Positions are 1-based lines and columns counted in UTF-16 code units, which
+ * is what the Monaco editor uses. The language server counts from 0; the
+ * conversion happens in one place, on the server.
+ */
+
+export interface CodePosition {
+  line: number;
+  column: number;
+}
+
+/** A place in a file. `path` is absolute. */
+export interface CodeLocation extends CodePosition {
+  path: string;
+  endLine: number;
+  endColumn: number;
+}
+
+export type Query =
+  /** Every file of the project, as paths relative to the project folder. */
+  | { type: "files" }
+  /** The sessions Pi has stored for this project, newest first. */
+  | { type: "sessions" }
+  /** The models that can be chosen, and the thinking levels of the current one. */
+  | { type: "models" }
+  /** The text of a file. `path` may be relative to the project folder. */
+  | { type: "file"; path: string }
+  /** The classes, functions and other named things in a file. */
+  | { type: "outline"; path: string }
+  | ({ type: "definition"; path: string } & CodePosition)
+  | ({ type: "references"; path: string } & CodePosition)
+  | ({ type: "hover"; path: string } & CodePosition);
+
+export interface FileAnswer {
+  /** Absolute, normalized. Use this, not what was asked for, in later questions. */
+  path: string;
+  /** Relative to the project folder when inside it; otherwise the absolute path. */
+  displayPath: string;
+  text: string;
+  /** True when the language server can answer navigation questions about this file. */
+  navigable: boolean;
+}
+
+export interface SessionSummary {
+  /** The session file. Quoted back to switch to it. */
+  path: string;
+  id: string;
+  name?: string;
+  /** ISO time of the last change. */
+  modified: string;
+  messageCount: number;
+  /** The start of the first thing you asked, as a reminder of what the session was about. */
+  firstMessage: string;
+  current: boolean;
+}
+
+export interface ModelChoice {
+  provider: string;
+  id: string;
+  name: string;
+  contextWindow: number;
+  current: boolean;
+}
+
+export interface ModelsAnswer {
+  models: ModelChoice[];
+  /** Thinking levels the current model supports. */
+  thinkingLevels: string[];
+}
+
+export interface OutlineItem extends CodePosition {
+  name: string;
+  /** "class", "function", "method", … in words. */
+  kind: string;
+  /** 0 for top level, 1 for a member of that, and so on. */
+  depth: number;
+}
+
+export interface ReferenceHit extends CodeLocation {
+  displayPath: string;
+  /** The text of that line, trimmed. */
+  preview: string;
+}
+
+/** The type of the answer for each kind of question. */
+export interface Answers {
+  files: string[];
+  sessions: SessionSummary[];
+  models: ModelsAnswer;
+  file: FileAnswer;
+  outline: OutlineItem[];
+  definition: CodeLocation[];
+  references: ReferenceHit[];
+  /** Type and documentation as plain text, or null when there is nothing to say. */
+  hover: string | null;
+}
+
+export type AnswerFor<Q extends Query> = Answers[Q["type"]];
+
+const MAX_PATH_CHARS = 4096;
+
+/** Validate a question from the browser. Returns `null` for anything unexpected. */
+export function parseQuery(value: unknown): Query | null {
+  if (typeof value !== "object" || value === null) return null;
+  const v = value as Record<string, unknown>;
+  if (v["type"] === "files" || v["type"] === "sessions" || v["type"] === "models") return { type: v["type"] };
+  const path = v["path"];
+  if (typeof path !== "string" || path === "" || path.length > MAX_PATH_CHARS) return null;
+  switch (v["type"]) {
+    case "file":
+    case "outline":
+      return { type: v["type"], path };
+    case "definition":
+    case "references":
+    case "hover": {
+      const { line, column } = v;
+      if (!isPositiveInt(line) || !isPositiveInt(column)) return null;
+      return { type: v["type"], path, line, column };
+    }
+    default:
+      return null;
+  }
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 10_000_000;
+}

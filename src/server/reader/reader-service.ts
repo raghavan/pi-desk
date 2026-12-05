@@ -1,0 +1,74 @@
+/**
+ * Answers the reader's questions (`shared/queries.ts`): files from the
+ * FileService, navigation from CodeIntel. This is the only thing the web
+ * server knows about the reader.
+ */
+import type { Answers, CodeLocation, Query, ReferenceHit } from "../../shared/queries.ts";
+import { CodeIntel, isNavigable, locateTypeScript } from "./code-intel.ts";
+import { listProjectFiles } from "./file-list.ts";
+import { FileService } from "./file-service.ts";
+
+/** The questions about files and code. Questions about sessions and models go to the agent host. */
+export type ReaderQuery = Exclude<Query, { type: "sessions" | "models" }>;
+
+/** A reference list longer than this is cut: nobody reads that many, and each costs a line lookup. */
+export const MAX_REFERENCES = 300;
+
+export class ReaderService {
+  readonly files: FileService;
+  readonly intel: CodeIntel;
+  private readonly projectDir: string;
+
+  constructor(projectDir: string, parts?: { files: FileService; intel: CodeIntel }) {
+    this.projectDir = projectDir;
+    if (parts) {
+      this.files = parts.files;
+      this.intel = parts.intel;
+      return;
+    }
+    const typescript = locateTypeScript();
+    this.files = new FileService(projectDir, [typescript.libDir]);
+    this.intel = new CodeIntel({ projectDir, command: typescript.command });
+  }
+
+  async answer<Q extends ReaderQuery>(query: Q): Promise<Answers[Q["type"]]>;
+  async answer(query: ReaderQuery): Promise<Answers[ReaderQuery["type"]]> {
+    if (query.type === "files") return listProjectFiles(this.projectDir);
+    const file = this.files.read(query.path);
+    switch (query.type) {
+      case "file":
+        return { path: file.path, displayPath: file.displayPath, text: file.text, navigable: isNavigable(file.path) };
+      case "outline":
+        return this.intel.outline(file.path, file.text);
+      case "definition":
+        return this.intel.definition(file.path, file.text, query);
+      case "hover":
+        return this.intel.hover(file.path, file.text, query);
+      case "references":
+        return this.withPreviews(await this.intel.references(file.path, file.text, query));
+    }
+  }
+
+  stop(): Promise<void> {
+    return this.intel.stop();
+  }
+
+  /** Add the text of each referenced line, reading every file once. */
+  private withPreviews(locations: CodeLocation[]): ReferenceHit[] {
+    const lines = new Map<string, string[] | null>();
+    const hits: ReferenceHit[] = [];
+    for (const location of locations.slice(0, MAX_REFERENCES)) {
+      let fileLines = lines.get(location.path);
+      if (fileLines === undefined) {
+        try {
+          fileLines = this.files.read(location.path).text.split("\n");
+        } catch {
+          fileLines = null; // outside what the reader may open, or gone: list it without a preview
+        }
+        lines.set(location.path, fileLines);
+      }
+      hits.push({ ...location, displayPath: this.files.display(location.path), preview: (fileLines?.[location.line - 1] ?? "").trim().slice(0, 200) });
+    }
+    return hits;
+  }
+}

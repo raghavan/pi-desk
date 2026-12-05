@@ -1,0 +1,135 @@
+/**
+ * The app checking its own lock-down, from the inside. Started with
+ * `--self-check <report.json>` (see `npm run app:check`): the window stays
+ * hidden, the checks run against the real page, the report is written and the
+ * app quits. Each check tries to do something the app must not allow.
+ */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { BrowserWindow, Menu, net } from "electron";
+import type { Session } from "electron";
+
+export interface Check {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** What the check needs from the app besides the window. */
+export interface SelfCheckHooks {
+  /** The address of the server the window is on right now. */
+  origin(): string | null;
+  /** Open another project in the same window, as File → Open Recent does (minus the confirmation). */
+  openProject(dir: string): Promise<boolean>;
+}
+
+export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: SelfCheckHooks, reportFile: string, screenshotFile: string): Promise<boolean> {
+  const origin = hooks.origin() ?? "";
+  const checks: Check[] = [];
+  const check = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
+  /** Run code in the page, the way the page's own scripts would. */
+  const inPage = <T>(code: string): Promise<T> => win.webContents.executeJavaScript(code, true) as Promise<T>;
+
+  // What the page itself complains about, to explain a failed check.
+  const complaints: string[] = [];
+  win.webContents.on("console-message", (details) => {
+    if (details.level === "error" || details.level === "warning") complaints.push(details.message.slice(0, 300));
+  });
+
+  try {
+    // The UI really loaded and is talking to its server.
+    let text = "";
+    for (let i = 0; i < 100 && !/ready/.test(text); i++) {
+      await sleep(100);
+      text = await inPage<string>("document.body.innerText").catch(() => "");
+    }
+    check("the window shows the Pi Desk UI, connected to its server", /π desk/.test(text) && /ready/.test(text), text.split("\n").slice(0, 4).join(" | "));
+
+    const powers = await inPage<string>("[typeof require, typeof process, typeof module, typeof Buffer, typeof globalThis.electron].join(',')");
+    check("the page has no Node or Electron access", powers === "undefined,undefined,undefined,undefined,undefined", powers);
+
+    const opened = await inPage<boolean>("window.open('https://example.com/') === null");
+    await sleep(300);
+    check("the page cannot open another window", opened && BrowserWindow.getAllWindows().length === 1, `${BrowserWindow.getAllWindows().length} window(s)`);
+
+    const permission = await inPage<string>("navigator.permissions.query({ name: 'geolocation' }).then((p) => p.state, (e) => 'error: ' + e.message)");
+    const camera = await inPage<string>("navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'granted', (e) => e.name)");
+    check("device permissions are refused", permission === "denied" && camera !== "granted", `geolocation ${permission}, camera ${camera}`);
+
+    // Two separate layers, tested from the app's side so the page's own content policy is not what stops them.
+    const viaWindowSession = await ses.fetch("https://example.com/").then((r) => `reached (${r.status})`, (e: Error) => e.message);
+    check("requests from the window to any other address are cancelled", /ERR_BLOCKED_BY_CLIENT/.test(viaWindowSession), viaWindowSession);
+    const viaBrowser = await net.fetch("https://example.com/").then((r) => `reached (${r.status})`, (e: Error) => e.message);
+    check("the browser side of the app cannot look up any host name", /ERR_NAME_NOT_RESOLVED/.test(viaBrowser), viaBrowser);
+    const loopback = await ses.fetch(`${origin}/`).then((r) => `reached (${r.status})`, (e: Error) => e.message);
+    check("our own server on 127.0.0.1 is still reachable", /^reached/.test(loopback), loopback);
+
+    const image = await win.webContents.capturePage().catch(() => null);
+    if (image && !image.isEmpty()) writeFileSync(screenshotFile, image.toPNG());
+
+    // The reader, inside the real window: open a file of the project by link and
+    // wait for the editor to show it and for the language server's outline.
+    await inPage("void (location.hash = '#open=src/greet.ts:3')");
+    let reader = { path: "", code: "", chips: [] as string[] };
+    for (let i = 0; i < 150 && !(reader.code.includes("greet") && reader.chips.length > 0); i++) {
+      await sleep(100);
+      reader = await inPage<typeof reader>(
+        `({ path: document.querySelector('.reader-path')?.textContent ?? '', code: document.querySelector('.reader .view-lines')?.textContent ?? '', chips: [...document.querySelectorAll('.reader-outline .chip')].map((c) => c.textContent) })`,
+      ).catch(() => reader);
+    }
+    check(
+      "the reader opens a project file with colouring and an outline from the language server",
+      reader.path === "src/greet.ts" && reader.code.includes("greet") && reader.chips.includes("greet()"),
+      `path "${reader.path}", outline: ${reader.chips.join(", ") || "(none)"}, code ${reader.code.length} chars${complaints.length > 0 ? `; page said: ${complaints.join(" | ")}` : ""}`,
+    );
+    const chip = await inPage<string>("document.querySelector('.composer .viewing-chip')?.textContent ?? ''").catch(() => "");
+    check("what the reader shows is offered to go with the next prompt", /greet\.ts/.test(chip) && /line 3/.test(chip), chip || "(no chip)");
+
+    await inPage("void (location.hash = '#open=/etc/hosts')");
+    let refusal = "";
+    for (let i = 0; i < 50 && refusal === ""; i++) {
+      await sleep(100);
+      refusal = await inPage<string>("document.querySelector('.reader-error')?.textContent ?? ''").catch(() => "");
+    }
+    check("the reader refuses a file outside the project", /outside the project folder/.test(refusal), refusal || "(no message)");
+
+    const menu = Menu.getApplicationMenu();
+    const file = menu?.items.find((item) => item.label === "File")?.submenu?.items ?? [];
+    const openFolder = file.find((item) => item.label === "Open Folder…");
+    check(
+      "the File menu offers Open Folder (⌘O) and Open Recent",
+      openFolder?.accelerator === "CmdOrCtrl+O" && file.some((item) => item.label === "Open Recent" && item.submenu !== undefined),
+      file.map((item) => item.label).filter(Boolean).join(", "),
+    );
+
+    // Switch to a second project in the same window: the first server must be gone, the page on the new one.
+    const second = join(dirname(reportFile), "second-project");
+    mkdirSync(second, { recursive: true });
+    const switched = await hooks.openProject(second);
+    const newOrigin = hooks.origin() ?? "";
+    let after = "";
+    for (let i = 0; i < 100 && !(after.includes(basename(second)) && /ready/.test(after)); i++) {
+      await sleep(100);
+      after = await inPage<string>("document.body.innerText").catch(() => "");
+    }
+    const oldServer = await net.fetch(`${origin}/`).then((r) => `still answering (${r.status})`, () => "gone");
+    check(
+      "opening another project replaces the server and the page",
+      switched && newOrigin !== "" && newOrigin !== origin && after.includes(basename(second)) && oldServer === "gone" && win.getTitle() === `${basename(second)} — Pi Desk`,
+      `window "${win.getTitle()}", first server ${oldServer}`,
+    );
+
+    // Last, because it tries to leave the page.
+    await inPage("void (location.href = 'https://example.com/')").catch(() => undefined);
+    await sleep(500);
+    const where = win.webContents.getURL();
+    check("the page cannot navigate away from our server", newOrigin !== "" && where.startsWith(newOrigin), where.replace(/\?.*/, ""));
+  } catch (err) {
+    check("self-check ran to the end", false, (err as Error).message);
+  }
+
+  writeFileSync(reportFile, `${JSON.stringify(checks, null, 2)}\n`);
+  return checks.every((c) => c.ok);
+}
