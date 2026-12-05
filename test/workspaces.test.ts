@@ -1696,7 +1696,7 @@ describe("a thread's memory", () => {
     expect(r.hub.state().workspaces).toContainEqual({ id: "feed-reader", name: "feed-reader", folders: [reader], kbProject: "feed-reader" });
     expect(r.hub.state().threads.find((t) => t.id === id)?.workspaceId).toBe("feed-reader");
     await until(() => gate().folders.includes(notes));
-    expect(gate()).toMatchObject({ folders: [reader, notes], readOnly: [notes] });
+    expect(gate()).toMatchObject({ folders: [notes, reader], readOnly: [notes] });
     const env: PolicyEnv = { cwd: conversations, home, folders: gate().folders, readOnly: gate().readOnly ?? [] };
     expect(evaluate("read", { path: join(notes, "CONTEXT.md") }, env, new Set())).toMatchObject({ action: "allow" });
     expect(evaluate("read", { path: join(r.kb, "AGENTS.md") }, env, new Set())).toMatchObject({ action: "block" }); // the rest of the knowledge base stays closed
@@ -1736,5 +1736,72 @@ describe("a thread's memory", () => {
     await r.hub.archiveThread(scratch);
     await r.hub.archiveThread(kept);
     expect(readdirSync(work)).toEqual(["kept"]);
+  });
+});
+
+describe("found by the second review", () => {
+  it("never files a knowledge base folder as one you added, and keeps the memory among the folders the gate reads", async () => {
+    const r = rig();
+    const a = dir("reader");
+    const notes = dir("kb", "projects", "reader");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    // The notes folder is away for a moment (a sync, a checkout) while a folder is added in the header.
+    rmSync(notes, { recursive: true });
+    host.addFolder(dir("lib"));
+    mkdirSync(notes, { recursive: true });
+    expect(r.store.read().threads[0]?.extras.map((e) => e.path)).toEqual([join(base, "lib")]);
+    r.hub.syncFolders(id);
+    const list = readFolderList(r.specs[0]!.foldersFile, "new0", dir("home"));
+    expect(list.readOnly).toEqual([notes]);
+    expect(list.folders[0]).toBe(notes); // the knowledge base folders come first
+    await r.hub.stop();
+  });
+
+  it("tells Pi once when its memory moves or goes, and nothing when nothing changed", async () => {
+    const r = rig();
+    const a = dir("reader");
+    dir("kb", "projects", "reader");
+    const lib = dir("lib");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    const prompts = () => r.children[0]!.received.filter((c) => c.type === "prompt").map((c) => String(c["message"]));
+    const say = async (text: string) => {
+      r.hub.prepareForPrompt(id);
+      await host.prompt(text);
+      finish(r.children[0]!);
+      await ready(r, id);
+    };
+    await say("one");
+    expect(prompts()[0]).toContain("[Memory of this thread");
+    await say("two");
+    expect(prompts()[1]).toBe("two");
+    host.addFolder(lib);
+    await say("three");
+    r.hub.setFolderAccess(id, lib, "read"); // the list is the same list
+    await say("four");
+    expect(prompts()[3]).toBe("four");
+    await r.hub.stop();
+  });
+
+  it("does not take a link, or a name that matches only by case, for a place in the knowledge base", async () => {
+    const r = rig();
+    const a = dir("reader");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    dir("kb", "projects", "feeds", "work", "plan");
+    dir("kb", "projects", "feeds", "traces");
+    symlinkSync(join(r.kb, "projects", "feeds", "traces"), join(r.kb, "projects", "feeds", "work", "alias"));
+    symlinkSync(join(r.kb, "projects", "feeds"), join(r.kb, "projects", "mirror"));
+    expect(() => r.hub.setMemory(id, { project: "feeds", topic: "alias" })).toThrow(/not in the knowledge base/);
+    expect(() => r.hub.setMemory(id, { project: "mirror", topic: "plan" })).toThrow(/not in the knowledge base/);
+    r.hub.setMemory(id, { project: "mirror" });
+    expect(r.hub.state().threads[0]?.folders.some((f) => f.role === "notes")).toBe(false); // a linked project gives nothing to read
+    r.hub.setMemory(id, { project: "feeds", topic: "plan" });
+    expect(r.hub.state().threads[0]?.folders.filter((f) => f.role !== "primary").map((f) => f.role)).toEqual(["notes", "work"]);
+    // Keeping the place it has is never refused, also before its folder is made.
+    const second = await r.hub.createThread({ workspaceId: "reader", title: "Named", folders: [] });
+    r.hub.setMemory(second, { project: "reader", topic: "named" });
   });
 });

@@ -65,6 +65,11 @@ export function NewThread({ hub, connection, workspaceId, onClose }: { hub: HubS
   const inherited = workspace?.kbProject ?? NO_FOLDER_PROJECT;
   const defaultProject = defaultMemoryProject(inherited, writable, (name) => places?.projects.some((p) => p.name === name) === true);
   const chosenMemory = memoryChoice(memory, defaultProject);
+  // A work folder picked under the offered project belongs to that project: when the offer changes
+  // (another folder became the working one, the list of projects arrived), the pick does not carry over.
+  useEffect(() => {
+    setMemory((now) => (now.mode === "default" && now.topic !== null ? DEFAULT_MEMORY : now));
+  }, [defaultProject]);
   const problem =
     worktrees.length > 0 && title.trim() === ""
       ? "Give the thread a title: its worktree and branch are named after it."

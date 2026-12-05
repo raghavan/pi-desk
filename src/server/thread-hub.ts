@@ -23,7 +23,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, rmdirSync, statSync } from "node:fs";
 import { basename, join, sep } from "node:path";
-import { checkFolder } from "../pi-extension/folder-list.ts";
+import { MAX_FOLDERS, checkFolder } from "../pi-extension/folder-list.ts";
 import { artifactPrompt } from "../shared/artifact-prompts.ts";
 import { folderName } from "../shared/folders.ts";
 import type { MemoryPaths } from "../shared/folders.ts";
@@ -305,9 +305,16 @@ export class ThreadHub {
     return folders;
   }
 
-  /** Is this folder really in the knowledge base? A link in its place leads elsewhere, and is not followed. */
+  /**
+   * Is this folder really where its path says, in the knowledge base? A link
+   * in its place, or anywhere on the way to it, leads elsewhere (to another
+   * project, to a `traces` folder, out of the knowledge base) and is not
+   * followed; nor is a name that only matches because the disk ignores case.
+   */
   private insideKb(dir: string): boolean {
-    return real(dir).startsWith(real(this.options.kbRoot) + sep);
+    const root = real(this.options.kbRoot);
+    const rel = dir.startsWith(`${this.options.kbRoot}${sep}`) ? dir.slice(this.options.kbRoot.length + 1) : dir.startsWith(root + sep) ? dir.slice(root.length + 1) : null;
+    return rel !== null && real(dir) === join(root, rel);
   }
 
   private foldersOf(thread: StoredThread): ThreadFolder[] {
@@ -522,7 +529,8 @@ export class ThreadHub {
     const thread = this.data.threads.find((t) => t.id === threadId);
     if (!thread) return [];
     const extras = thread.extras.flatMap((extra) => ThreadHub.realFolder(extra.path) ?? []);
-    return [...new Set([...extras, ...this.kbFolders(thread).map((folder) => folder.path)])];
+    // The knowledge base folders first: the gate reads only so many, and the thread's memory must be among them.
+    return [...new Set([...this.kbFolders(thread).map((folder) => folder.path), ...extras])].slice(0, MAX_FOLDERS);
   }
 
   /**
@@ -542,16 +550,29 @@ export class ThreadHub {
   private onHostFolders(threadId: string, folders: readonly string[]): void {
     this.update(threadId, (thread) => {
       const kb = new Set(this.kbFolders(thread).map((folder) => folder.path));
+      // Nothing in the knowledge base becomes a folder "you added" by this route. Its folders are given by the
+      // thread's memory, and one that was gone for a moment when this ran would otherwise come back writable.
+      const kbRoot = real(this.options.kbRoot);
+      const inKb = (path: string) => path === kbRoot || path.startsWith(kbRoot + sep);
       // Kept folders are stored by their real path from here on, with the access they had.
       const kept = thread.extras.flatMap((extra): StoredFolder[] => {
         const actual = ThreadHub.realFolder(extra.path);
         return actual !== null && folders.includes(actual) ? [{ ...extra, path: actual }] : [];
       });
       // A folder added from the header is one Pi may change, as before threads existed.
-      const added = folders.filter((path) => !kb.has(path) && !kept.some((extra) => extra.path === path)).map((path): StoredFolder => ({ path, access: "write" }));
+      const added = folders.filter((path) => !kb.has(path) && !inKb(path) && !kept.some((extra) => extra.path === path)).map((path): StoredFolder => ({ path, access: "write" }));
       thread.extras = [...kept, ...added];
     });
-    if (this.fileUnderFolder(threadId)) queueMicrotask(() => this.syncFolders(threadId)); // not now: the host is in the middle of changing its list
+    if (this.fileUnderFolder(threadId)) {
+      // Not now: the host is in the middle of changing its list.
+      queueMicrotask(() => {
+        try {
+          this.syncFolders(threadId);
+        } catch (err) {
+          console.error("[thread-hub] could not bring a thread's folders up to date:", err); // the next prompt tries again
+        }
+      });
+    }
   }
 
   /**
@@ -588,6 +609,9 @@ export class ThreadHub {
     const dir = this.workDirOf(thread);
     if (dir === null || !isDir(dir)) return true;
     if (!this.insideKb(dir)) return false;
+    // Another thread keeps its memory there: the folder is not this thread's to remove, empty or not.
+    const project = this.kbProjectOf(thread);
+    if (this.data.threads.some((t) => t.id !== thread.id && !t.archived && t.topic === thread.topic && this.kbProjectOf(t) === project)) return false;
     try {
       rmdirSync(dir); // fails unless the folder is empty
       return true;
@@ -840,8 +864,10 @@ export class ThreadHub {
   setMemory(threadId: string, choice: MemoryChoice): void {
     this.refresh();
     const thread = this.thread(threadId);
-    const next = this.checkedMemory(choice);
-    if (next.project === this.kbProjectOf(thread) && next.topic === thread.topic) {
+    // The place it has already is never refused, also when its work folder is not made yet.
+    const same = choice.project === this.kbProjectOf(thread) && choice.topic === thread.topic;
+    const next = same ? choice : this.checkedMemory(choice);
+    if (same) {
       // The same place. Say that it was chosen, so that a folder added later does not move it.
       if (thread.kbProject === undefined) this.update(threadId, (t) => void (t.kbProject = next.project));
       return;
@@ -863,8 +889,10 @@ export class ThreadHub {
    * the prompt up; the thread is told once.
    */
   prepareForPrompt(threadId: string): void {
+    if (!this.data.threads.some((t) => t.id === threadId && !t.archived)) return; // not a thread any more: the host says what is wrong
     try {
       this.ensureWorkDir(threadId);
+      this.noWorkDirSaid.delete(threadId); // it worked: a later failure is news again
     } catch (err) {
       this.syncFolders(threadId);
       if (this.noWorkDirSaid.has(threadId)) return;
@@ -887,6 +915,9 @@ export class ThreadHub {
     const dir = this.workDirOf(thread);
     if (dir === null) throw new HostError("The thread has no place in the knowledge base.");
     const made = !isDir(dir);
+    // Looked at before anything is made: a project folder that is a link would have the new folder made wherever it leads.
+    const project = projectDir(this.options.kbRoot, this.kbProjectOf(thread));
+    if (isDir(project) && !this.insideKb(project)) throw new HostError(`${project} is a link to a place outside the knowledge base. Pi Desk does not save there.`);
     try {
       if (made) mkdirSync(dir, { recursive: true });
     } catch (err) {

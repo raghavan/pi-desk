@@ -54,7 +54,8 @@ export function Overview({ hub, thread, connection, refreshKey, canAsk, onOpenAr
 
   const changeMemory = () => {
     setMemoryError("");
-    setMemory({ mode: "default", project: "", topic: thread.memory.topic ?? null });
+    // The work folder it has is offered only once it is there: before the first message it is a name, not a folder to pick.
+    setMemory({ mode: "default", project: "", topic: overview?.workDirExists ? (thread.memory.topic ?? null) : null });
     connection.query({ type: "memory_places" }).then(setPlaces, () => setPlaces({ projects: [] }));
   };
   const chosenMemory = memory === null ? null : memoryChoice(memory, thread.memory.project);
@@ -140,6 +141,11 @@ export function Overview({ hub, thread, connection, refreshKey, canAsk, onOpenAr
           {memory !== null && (
             <form
               className="card memory-form"
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
+                event.stopPropagation(); // Esc closes this form; it must not also stop Pi's run
+                setMemory(null);
+              }}
               aria-label="Where this thread's memory is kept"
               onSubmit={(event) => {
                 event.preventDefault();

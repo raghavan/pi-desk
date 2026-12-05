@@ -48,6 +48,7 @@ export interface MemoryPaths {
 const MEMORY_OPEN = "[Memory of this thread, in the knowledge base.";
 const MEMORY_WORK = [" Keep notes, specs and other artifacts of this work in ", ", by full path."] as const;
 const MEMORY_NOTES = [" The project's notes are in ", ": read them, do not change them."] as const;
+const MEMORY_NONE = "[This thread has no folder in the knowledge base at the moment. Do not write to the one named before.]";
 const MEMORY_CLOSE = " The rest of the knowledge base is not open to this thread.]";
 const QUOTED = '("(?:[^"\\\\]|\\\\.)*")';
 const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -58,8 +59,12 @@ const MEMORY_BODY = new RegExp(`^(?:${literal(MEMORY_WORK[0])}${QUOTED}${literal
  * folders like any added folder; this says what they are for, so it does not
  * go looking elsewhere in the knowledge base.
  */
-export function formatMemoryNote(memory: MemoryPaths, message: string): string {
-  if (memory.work === undefined && memory.notes === undefined) return message;
+export function formatMemoryNote(memory: MemoryPaths, message: string, gone = false): string {
+  if (memory.work === undefined && memory.notes === undefined) {
+    // It had a memory and has none now (the folder was removed): said once, or Pi keeps using a path that is refused.
+    if (!gone) return message;
+    return message === "" ? MEMORY_NONE : `${MEMORY_NONE}\n\n${message}`;
+  }
   const work = memory.work === undefined ? "" : `${MEMORY_WORK[0]}${JSON.stringify(memory.work)}${MEMORY_WORK[1]}`;
   const notes = memory.notes === undefined ? "" : `${MEMORY_NOTES[0]}${JSON.stringify(memory.notes)}${MEMORY_NOTES[1]}`;
   const note = `${MEMORY_OPEN}${work}${notes}${MEMORY_CLOSE}`;
@@ -68,6 +73,7 @@ export function formatMemoryNote(memory: MemoryPaths, message: string): string {
 
 /** Split a message into the memory its note names (null when it has no note) and the rest. */
 export function parseMemoryNote(text: string): { memory: MemoryPaths | null; message: string } {
+  if (text.startsWith(MEMORY_NONE)) return { memory: {}, message: text.slice(MEMORY_NONE.length).replace(/^\n{1,2}/, "") };
   if (!text.startsWith(MEMORY_OPEN)) return { memory: null, message: text };
   const end = text.indexOf(MEMORY_CLOSE);
   if (end === -1) return { memory: null, message: text };

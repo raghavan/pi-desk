@@ -18,7 +18,8 @@ export function memoryProject(value: MemoryValue, defaultProject: string): strin
   if (value.mode === "default") return defaultProject;
   if (value.mode === "existing") return value.project;
   const named = slugify(value.project, "");
-  return isKbProject(named) ? named : "";
+  // "conversations" is where threads of no project are kept, each closed to the others: not a project to join.
+  return isKbProject(named) && named !== NO_FOLDER_PROJECT ? named : "";
 }
 
 /** What is sent to the server, or null while the choice is not complete. */
@@ -78,13 +79,19 @@ export function MemoryPicker({ places, kbRoot, defaultProject, defaultLabel, new
         {value.mode === "new" && (
           <label className="field">
             <span>Its name</span>
-            <input autoFocus value={value.project} maxLength={64} placeholder="lowercase-with-hyphens" onChange={(event) => onChange({ mode: "new", project: event.target.value, topic: null })} />
+            <input autoFocus value={value.project} maxLength={64} placeholder="lowercase-with-hyphens"
+              onChange={(event) => onChange({ mode: "new", project: event.target.value, topic: null })}
+              onKeyDown={(event) => {
+                // Enter confirms the name; it does not send the form the picker sits in (which would create the thread).
+                if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) event.preventDefault();
+              }}
+            />
           </label>
         )}
         <label className="field">
           <span>Work folder</span>
           <select value={value.topic ?? ""} onChange={(event) => onChange({ ...value, topic: event.target.value === "" ? null : event.target.value })}>
-            <option value="">A new folder, named after the thread</option>
+            <option value="">A new folder for this thread</option>
             {topics.map((topic) => (
               <option key={topic} value={topic}>
                 {topic}

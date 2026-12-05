@@ -22,7 +22,7 @@ import { FOLDERS_FILE_ENV, MAX_FOLDERS, checkFolder, writeFolderList } from "../
 import { PERMISSIONS_FILE_ENV, changePermissionSettings, readPermissionSettings } from "../pi-extension/permission-settings.ts";
 import type { PermissionSettings, SettingsChange } from "../pi-extension/permission-settings.ts";
 import { sandboxAvailable } from "../pi-extension/sandbox.ts";
-import { formatFolderNote, formatMemoryNote } from "../shared/folders.ts";
+import { formatFolderNote, formatMemoryNote, parsePromptNotes } from "../shared/folders.ts";
 import type { MemoryPaths } from "../shared/folders.ts";
 import { initialAppState } from "../shared/state/app-state.ts";
 import type { ModelsAnswer, SessionSummary } from "../shared/queries.ts";
@@ -244,8 +244,8 @@ export class AgentHost {
     // Nor what those folders are for. The ones that are its memory are named, after the list.
     const memory = this.options.memory?.() ?? {};
     const memoryKey = memory.work === undefined && memory.notes === undefined ? "" : JSON.stringify([memory.work ?? null, memory.notes ?? null]);
-    const tellMemory = memoryKey !== "" && memoryKey !== this.memoryTold;
-    const noted = tellMemory ? formatMemoryNote(memory, text) : text;
+    const tellMemory = memoryKey !== this.memoryTold; // also when it had one and has none now
+    const noted = tellMemory ? formatMemoryNote(memory, text, true) : text;
     const message = tell ? formatFolderNote(this.state.folders, noted) : noted;
     // Pi itself rejects a prompt sent while it is streaming; we do not second-guess it here.
     await pi.request({ type: "prompt", message, ...(images.length > 0 ? { images } : {}) });
@@ -285,7 +285,8 @@ export class AgentHost {
         ...(s.name !== undefined ? { name: s.name } : {}),
         modified: s.modified.toISOString(),
         messageCount: s.messageCount,
-        firstMessage: s.firstMessage.replace(/\s+/g, " ").trim().slice(0, FIRST_MESSAGE_CHARS),
+        // Without what the server put in front of it: those notes are longer than what is kept, and would be all that is left.
+        firstMessage: parsePromptNotes(s.firstMessage).message.replace(/\s+/g, " ").trim().slice(0, FIRST_MESSAGE_CHARS),
         current: s.path === current,
       }));
   }
@@ -435,7 +436,7 @@ export class AgentHost {
   }
 
   /** A session was opened (start, restart, new, switch): bring back its folders, dropping any that are gone. */
-  private restoreFolders(): void {
+  private restoreFolders(sameSession = false): void {
     const sessionId = this.state.session?.sessionId;
     if (sessionId === undefined || this.options.foldersFile === undefined) return;
     const folders = (this.options.folderStore?.load(sessionId) ?? (sessionId === this.foldersSession ? this.state.folders : [])).flatMap((folder) => {
@@ -443,8 +444,12 @@ export class AgentHost {
       return checked.ok ? [checked.real] : [];
     });
     this.foldersSession = sessionId;
-    this.foldersTold = ""; // a freshly opened session is told again with its next prompt
-    this.memoryTold = "";
+    // A freshly opened session is told again with its next prompt. A session that is only having its list
+    // brought up to date is told what changed, and nothing when nothing did.
+    if (!sameSession) {
+      this.foldersTold = "";
+      this.memoryTold = "";
+    }
     writeFolderList(this.options.foldersFile, sessionId, folders, this.readOnlyAmong(folders));
     if (JSON.stringify(folders) !== JSON.stringify(this.state.folders)) this.dispatch({ type: "folders_changed", folders });
     this.options.onFolders?.(folders);
@@ -457,7 +462,7 @@ export class AgentHost {
    * a session is open; opening one reads the store anyway.
    */
   reloadFolders(): void {
-    if (this.state.agent.phase === "ready") this.restoreFolders();
+    if (this.state.agent.phase === "ready") this.restoreFolders(true);
   }
 
   private readOnlyAmong(folders: readonly string[]): string[] {
