@@ -28,6 +28,8 @@ import { spawn as nodeSpawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { crc32, deflateSync } from "node:zlib";
+import type { ImageRef } from "../src/shared/images.ts";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 import { AgentHost } from "../src/server/agent-host.ts";
@@ -100,6 +102,25 @@ const lastAssistant = (s: AppState) => s.timeline.filter((it): it is AssistantIt
 const textOf = (item: AssistantItem | undefined) => (item?.blocks ?? []).map((b) => (b.type === "text" ? b.text : "")).join("");
 const settled = (count: number) => (s: AppState) =>
   s.run.phase === "idle" && s.timeline.filter((it) => it.kind === "assistant" && it.status !== "streaming").length >= count;
+/** A PNG filled with one colour, written by hand (signature, header, one compressed block of pixels, end). */
+function solidPng(width: number, height: number, rgb: readonly [number, number, number]): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    const out = Buffer.alloc(8 + data.length + 4);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), 8 + data.length);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8); // 8 bits per channel, RGB
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: width }, () => [...rgb]).flat())]);
+  const pixels = Buffer.concat(Array.from({ length: height }, () => row));
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(pixels)), chunk("IEND", Buffer.alloc(0))]);
+}
+
 const check = (label: string, ok: boolean, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"}  ${label}${detail ? `  — ${detail}` : ""}`);
   if (!ok) process.exitCode = 1;
@@ -247,6 +268,28 @@ try {
   send({ kind: "set_thinking", level: target });
   s = await until("the thinking level to change", (st) => st.session?.thinkingLevel === target);
   check("the thinking level can be changed for the session", s.session?.thinkingLevel === target, `${levelBefore} → ${s.session?.thinkingLevel}`);
+
+  // 7. An image: uploaded over HTTP, sent to Pi by reference, seen by the model, and never carried in the state.
+  if (s.session?.model?.imageInput === false) {
+    console.log("SKIP  image prompt  — the current model does not take images");
+  } else {
+    const picture = solidPng(96, 96, [255, 0, 0]);
+    const here = { Origin: `http://127.0.0.1:${web.port}`, Cookie: `pidesk_${web.port}=${web.token}` };
+    const uploaded = await fetch(`http://127.0.0.1:${web.port}/upload`, { method: "POST", body: new Uint8Array(picture), headers: here });
+    const image = (await uploaded.json()) as ImageRef;
+    const items = s.timeline.length;
+    send({ kind: "prompt", text: "What single colour fills this image? Answer with one word and do not use any tools.", images: [image.ref] });
+    s = await until("a reply about the image", (st) => st.run.phase === "idle" && st.timeline.length > items + 1 && lastAssistant(st)?.status !== "streaming");
+    const mine = s.timeline.filter((it) => it.kind === "user").at(-1);
+    const shown = mine?.kind === "user" ? (mine.images ?? []) : [];
+    check("the model sees an attached image", /\bred\b/i.test(textOf(lastAssistant(s))), `reply "${textOf(lastAssistant(s)).trim().slice(0, 60)}"`);
+    const served = await fetch(`http://127.0.0.1:${web.port}/blob/${shown[0]?.ref ?? "none"}`, { headers: here });
+    check(
+      "the message shows the image by reference, and no image data is in the state",
+      shown.length === 1 && served.ok && !JSON.stringify(s).includes(picture.toString("base64").slice(0, 60)),
+      `${shown.length} image(s) on the message, ${shown[0]?.ref === image.ref ? "the same bytes Pi was given" : "re-encoded by Pi"}`,
+    );
+  }
 } catch (err) {
   check((err as Error).message, false);
   const st = state as AppState | null;

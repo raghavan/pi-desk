@@ -7,7 +7,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { BrowserWindow, Menu, net } from "electron";
-import type { Session } from "electron";
+import type { OpenDialogOptions, Session } from "electron";
 
 export interface Check {
   name: string;
@@ -23,7 +23,14 @@ export interface SelfCheckHooks {
   origin(): string | null;
   /** Open another project in the same window, as File → Open Recent does (minus the confirmation). */
   openProject(dir: string): Promise<boolean>;
+  /** The folder the "attach images" dialog must start in. */
+  desktopDir(): string;
+  /** Answer the "attach images" dialog in the user's place (a hidden app cannot click one). Null restores the real dialog. */
+  answerImageDialog(answer: ((options: OpenDialogOptions) => string[]) | null): void;
 }
+
+/** A 1 by 1 pixel PNG. */
+const TINY_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/p1cS1wAAAABJRU5ErkJggg==", "base64");
 
 export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: SelfCheckHooks, reportFile: string, screenshotFile: string): Promise<boolean> {
   const origin = hooks.origin() ?? "";
@@ -128,6 +135,30 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
       "opening another project replaces the server and the page",
       switched && newOrigin !== "" && newOrigin !== origin && after.includes(basename(second)) && oldServer === "gone" && win.getTitle() === `${basename(second)} — Pi Desk`,
       `window "${win.getTitle()}", first server ${oldServer}`,
+    );
+
+    // The attach button: the app's own dialog must open, at the Desktop, and what
+    // is chosen there must arrive in the page as an attached image. Run after the
+    // project switch, so it also shows the takeover survives a new page.
+    const picture = join(dirname(reportFile), "picked.png");
+    writeFileSync(picture, TINY_PNG);
+    let asked: OpenDialogOptions | null = null;
+    hooks.answerImageDialog((options) => {
+      asked = options;
+      return [picture];
+    });
+    await inPage("document.querySelector('.btn-attach')?.click()");
+    let attachedImage = "";
+    for (let i = 0; i < 50 && attachedImage === ""; i++) {
+      await sleep(100);
+      attachedImage = await inPage<string>("document.querySelector('.attachment.ready img')?.getAttribute('src') ?? ''").catch(() => "");
+    }
+    hooks.answerImageDialog(null);
+    const dialogSeen = asked as OpenDialogOptions | null;
+    check(
+      "the attach button opens the app's dialog at the Desktop and the chosen image is attached",
+      dialogSeen?.defaultPath === hooks.desktopDir() && /^\/blob\/[0-9a-f]{64}$/.test(attachedImage),
+      `dialog ${dialogSeen ? `at ${dialogSeen.defaultPath === hooks.desktopDir() ? "the Desktop" : "another folder"}` : "never opened"}, image ${attachedImage ? "attached" : "not attached"}`,
     );
 
     // Last, because it tries to leave the page.

@@ -16,9 +16,10 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrowserWindow, Menu, app, dialog, session, shell } from "electron";
-import type { MenuItemConstructorOptions, Session } from "electron";
+import type { MenuItemConstructorOptions, OpenDialogOptions, Session } from "electron";
 import { projectFolderProblem } from "../server/startup.ts";
 import { CHROMIUM_SWITCHES, WEB_PREFERENCES, mayNavigate, mayRequest, parseAppArgs } from "./guards.ts";
+import { imageDialogOptions, installImagePicker } from "./image-picker.ts";
 import { addRecent, loadRecents, saveRecents } from "./recents.ts";
 import { runSelfCheck } from "./self-check.ts";
 import { ServerStartError, startServer } from "./server-process.ts";
@@ -80,6 +81,18 @@ const page = (body: string) =>
     `<meta charset="utf-8"><body style="margin:0;height:100vh;display:grid;place-items:center;background:#16161a;color:#8d8b93;font:14px ui-monospace,Menlo,monospace">${body}</body>`,
   )}`;
 
+/** Set by the self-check, which cannot click through a real dialog: it answers in the dialog's place. */
+let dialogStandIn: ((options: OpenDialogOptions) => string[]) | null = null;
+
+/** The "attach images" dialog. It always starts at the Desktop, where screenshots are saved. */
+async function chooseImages(multiple: boolean): Promise<string[]> {
+  const options = imageDialogOptions(app.getPath("desktop"), multiple);
+  if (dialogStandIn) return dialogStandIn(options);
+  if (!win) return [];
+  const result = await dialog.showOpenDialog(win, options);
+  return result.canceled ? [] : result.filePaths;
+}
+
 function createWindow(ses: Session): BrowserWindow {
   const window = new BrowserWindow({
     width: 1280,
@@ -91,6 +104,7 @@ function createWindow(ses: Session): BrowserWindow {
     backgroundColor: "#16161a",
     webPreferences: { ...WEB_PREFERENCES, session: ses },
   });
+  installImagePicker(window, chooseImages, (line) => appendFileSync(logFile(), `${line}\n`));
   // The window title is ours (the project); the page's <title> does not replace it.
   window.on("page-title-updated", (event) => event.preventDefault());
   window.on("closed", () => {
@@ -285,7 +299,12 @@ async function start(): Promise<void> {
     const opened = await openProject(args.project);
     if (checking) {
       const reportFile = args.selfCheck ?? "";
-      const hooks = { origin: () => origin, openProject };
+      const hooks = {
+        origin: () => origin,
+        openProject,
+        desktopDir: () => app.getPath("desktop"),
+        answerImageDialog: (answer: ((options: OpenDialogOptions) => string[]) | null) => void (dialogStandIn = answer),
+      };
       const passed = opened && (await runSelfCheck(window, ses, hooks, reportFile, reportFile.replace(/\.json$/, ".png")));
       quitting = true;
       await stopServer();

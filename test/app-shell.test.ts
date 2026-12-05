@@ -182,6 +182,7 @@ describe.runIf(process.platform === "darwin")("the app itself, started hidden", 
       "PASS the reader refuses a file outside the project",
       "PASS the File menu offers Open Folder (⌘O) and Open Recent",
       "PASS opening another project replaces the server and the page",
+      "PASS the attach button opens the app's dialog at the Desktop and the chosen image is attached",
       "PASS the page cannot navigate away from our server",
     ]);
     expect(result.exitCode).toBe(0);

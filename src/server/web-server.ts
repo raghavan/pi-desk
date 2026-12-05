@@ -10,6 +10,14 @@
  *     browser opening a socket to us (browsers always send the true Origin).
  *  4. A random per-launch token, exchanged once for an HttpOnly cookie —
  *     keeps out other local users and processes that cannot see your terminal.
+ *
+ * Two routes carry image bytes, so that they never ride in the state or on the
+ * socket (see `shared/images.ts`):
+ *   POST /upload      the body is one image; the reply is its reference
+ *   GET  /blob/<ref>  the bytes of an image in the blob store
+ * The upload is the only request that changes anything, so it also has to
+ * carry our own `Origin`: a page on another site cannot make the browser send
+ * that, whatever cookie the browser holds.
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createReadStream, existsSync, statSync } from "node:fs";
@@ -19,10 +27,12 @@ import { extname, join, normalize, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 import type { WebSocket } from "ws";
+import { MAX_IMAGE_BYTES, isBlobId } from "../shared/images.ts";
 import { parseClientMsg } from "../shared/protocol.ts";
 import type { ClientMsg, ServerMsg } from "../shared/protocol.ts";
 import type { Query } from "../shared/queries.ts";
 import type { AgentHost } from "./agent-host.ts";
+import type { BlobStore } from "./blob-store.ts";
 
 export const BIND_HOST = "127.0.0.1";
 
@@ -97,9 +107,14 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     res.setHeader("Cache-Control", "no-store");
 
     if (!hostAllowed(req)) return void sendText(res, 403, "Forbidden: unexpected Host header.");
-    if (req.method !== "GET" && req.method !== "HEAD") return void sendText(res, 405, "Method not allowed.");
-
     const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
+
+    if (req.method === "POST" && url.pathname === "/upload") {
+      if (!hasSession(req)) return void sendText(res, 401, "Not signed in to this Pi Desk server.");
+      if (!allowedOrigins.has(req.headers.origin ?? "")) return void sendText(res, 403, "Forbidden: unexpected Origin header.");
+      return void receiveUpload(req, res, options.agent.blobs);
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") return void sendText(res, 405, "Method not allowed.");
 
     // One-time token exchange: /?t=<token> sets the cookie and redirects to a
     // clean URL, so the token does not linger in the address bar or history.
@@ -114,6 +129,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       return void sendText(res, 401, "Pi Desk: open the link printed in the terminal where the server is running.");
     }
 
+    if (url.pathname.startsWith("/blob/")) return void serveBlob(options.agent.blobs, url.pathname.slice("/blob/".length), req, res);
     if (vite) return void vite(req, res, () => sendText(res, 404, "Not found."));
     serveStatic(options.clientDir, url.pathname, res);
   });
@@ -186,7 +202,7 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, agent
   try {
     switch (msg.kind) {
       case "prompt":
-        await agent.prompt(msg.text);
+        await agent.prompt(msg.text, msg.images ?? []);
         break;
       case "abort":
         await agent.abort();
@@ -245,6 +261,56 @@ function serveStatic(clientDir: string, pathname: string, res: ServerResponse): 
   }
   res.writeHead(200);
   createReadStream(file).pipe(res);
+}
+
+/** Read one image from the request body into the blob store and answer with its reference. */
+function receiveUpload(req: IncomingMessage, res: ServerResponse, blobs: BlobStore): void {
+  const tooLarge = `The image is larger than ${Math.round(MAX_IMAGE_BYTES / (1024 * 1024))} MB.`;
+  if (Number(req.headers["content-length"] ?? 0) > MAX_IMAGE_BYTES) {
+    // Answer without reading the body; closing the connection stops the sender.
+    res.setHeader("Connection", "close");
+    return sendText(res, 413, tooLarge);
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let refused = false;
+  req.on("data", (chunk: Buffer) => {
+    if (refused) return;
+    size += chunk.length;
+    if (size > MAX_IMAGE_BYTES) {
+      refused = true;
+      res.setHeader("Connection", "close");
+      sendText(res, 413, tooLarge);
+      return;
+    }
+    chunks.push(chunk);
+  });
+  req.on("error", () => {
+    if (!res.headersSent) sendText(res, 400, "The upload was cut off.");
+  });
+  req.on("end", () => {
+    if (refused) return;
+    if (size === 0) return sendText(res, 400, "The upload was empty.");
+    const ref = blobs.put(Buffer.concat(chunks));
+    if (ref === null) return sendText(res, 415, "Not a PNG, JPEG, GIF or WebP image.");
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(ref));
+  });
+}
+
+function serveBlob(blobs: BlobStore, id: string, req: IncomingMessage, res: ServerResponse): void {
+  const image = isBlobId(id) ? blobs.get(id) : undefined;
+  if (!image) return sendText(res, 404, "No such image. It may have been dropped to free memory.");
+  res.writeHead(200, {
+    // Only ever one of four image types, decided from the bytes when they were stored.
+    "Content-Type": image.mimeType,
+    "Content-Length": image.bytes.length,
+    // The URL is the hash of the content, so the content behind it cannot change.
+    "Cache-Control": "private, max-age=31536000, immutable",
+    // If someone opens the URL directly, nothing in the response may run or load anything.
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+  });
+  res.end(req.method === "HEAD" ? undefined : image.bytes);
 }
 
 function sendText(res: ServerResponse, status: number, text: string): void {

@@ -14,6 +14,8 @@
  *  - Only `agent_settled` means "idle". `agent_end` closes one low-level run,
  *    but Pi may still retry, compact, or process queued messages.
  */
+import { parseImageRef } from "../images.ts";
+import type { ImageRef } from "../images.ts";
 import type { PiAssistantUpdate, PiEvent, PiMessage } from "../pi-records.ts";
 import type {
   AppAction,
@@ -311,7 +313,9 @@ function loadHistory(state: AppState, messages: PiMessage[], isStreaming: boolea
 // `role`), so these converters look before they leap.
 
 function userItem(id: string, message: PiMessage): UserItem {
-  return { kind: "user", id, ...timestampOf(message), text: textOfUserContent((message as { content?: unknown }).content) };
+  const content = (message as { content?: unknown }).content;
+  const images = Array.isArray(content) ? content.map(parseImageRef).filter((ref): ref is ImageRef => ref !== null) : [];
+  return { kind: "user", id, ...timestampOf(message), text: textOfUserContent(content), ...(images.length > 0 ? { images } : {}) };
 }
 
 function finalAssistant(id: string, message: PiMessage): AssistantItem {
@@ -339,7 +343,8 @@ function textOfUserContent(content: unknown): string {
     .map((part: unknown) => {
       if (!isRecord(part)) return "";
       if (part["type"] === "text" && typeof part["text"] === "string") return part["text"];
-      if (part["type"] === "image") return "[image]";
+      // An image the server kept is drawn as a picture (`UserItem.images`); one it could not keep is named in the text.
+      if (part["type"] === "image") return parseImageRef(part) ? "" : "[image]";
       return "";
     })
     .join("");

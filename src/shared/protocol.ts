@@ -8,13 +8,14 @@
  * Browser → server is a small set of intents. Each carries a `reqId` and gets
  * exactly one `result` back, so the UI can show a failure next to its cause.
  */
+import { MAX_IMAGES_PER_PROMPT, isBlobId } from "./images.ts";
 import { isPermissionChoice } from "./permission-wire.ts";
 import type { PermissionChoice } from "./permission-wire.ts";
 import { parseQuery } from "./queries.ts";
 import type { Query } from "./queries.ts";
 import type { AppAction, AppState } from "./state/app-state.ts";
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 export type ServerMsg =
   | { kind: "snapshot"; protocol: number; seq: number; state: AppState }
@@ -26,7 +27,11 @@ export type ServerMsg =
   | { kind: "answer"; reqId: string; ok: false; error: string };
 
 export type ClientMsg =
-  | { kind: "prompt"; reqId: string; text: string }
+  /**
+   * `images` are references to images already uploaded with `POST /upload`
+   * (see `images.ts`). The text may be empty when there is at least one image.
+   */
+  | { kind: "prompt"; reqId: string; text: string; images?: string[] }
   | { kind: "abort"; reqId: string }
   | { kind: "restart_agent"; reqId: string }
   /** The user's answer to an open question from the permission gate. */
@@ -61,8 +66,12 @@ export function parseClientMsg(raw: string): ClientMsg | null {
   switch (value["kind"]) {
     case "prompt": {
       const text = value["text"];
-      if (typeof text !== "string" || text.trim() === "" || text.length > MAX_PROMPT_CHARS) return null;
-      return { kind: "prompt", reqId, text };
+      if (typeof text !== "string" || text.length > MAX_PROMPT_CHARS) return null;
+      const images = value["images"] ?? [];
+      if (!Array.isArray(images) || images.length > MAX_IMAGES_PER_PROMPT || !images.every(isBlobId)) return null;
+      if (new Set(images).size !== images.length) return null;
+      if (text.trim() === "" && images.length === 0) return null;
+      return images.length > 0 ? { kind: "prompt", reqId, text, images } : { kind: "prompt", reqId, text };
     }
     case "abort":
       return { kind: "abort", reqId };

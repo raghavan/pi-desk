@@ -1,4 +1,6 @@
-import { memo, useEffect, useLayoutEffect, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { blobPath } from "../../shared/images.ts";
+import type { ImageRef } from "../../shared/images.ts";
 import type { PermissionChoice } from "../../shared/permission-wire.ts";
 import type { AssistantItem, Block, PermissionRequest, RunState, TimelineItem, ToolRun } from "../../shared/state/app-state.ts";
 import { describeViewing, parseViewing } from "../../shared/viewing.ts";
@@ -93,7 +95,7 @@ const Item = memo(function Item({ item, tools, permissions, onPermission, onOpen
           <span className="gutter" aria-hidden="true">
             &gt;
           </span>
-          <UserBody text={item.text} onOpenFile={onOpenFile} />
+          <UserBody text={item.text} images={item.images} onOpenFile={onOpenFile} />
         </div>
       );
     case "assistant":
@@ -112,10 +114,42 @@ function sameItem(a: ItemProps, b: ItemProps): boolean {
 }
 
 /** Your message: the "viewing" header, if it has one, as a chip that leads back to that place. */
-function UserBody({ text, onOpenFile }: { text: string; onOpenFile: OnOpenFile }) {
+/** One attached image, as large as the window allows. Click or Esc closes it. */
+function Lightbox({ image, onClose }: { image: ImageRef; onClose: () => void }) {
+  useEffect(() => {
+    // Registered for the capture phase and stopped there, so Esc closes the
+    // picture and does not also reach the handler that stops a run.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+  return (
+    <div className="lightbox" role="dialog" aria-label="Attached image" onClick={onClose}>
+      <img src={blobPath(image.ref)} alt="Attached image, enlarged" />
+    </div>
+  );
+}
+
+function UserBody({ text, images, onOpenFile }: { text: string; images: ImageRef[] | undefined; onOpenFile: OnOpenFile }) {
   const { viewing, message } = parseViewing(text);
+  const [enlarged, setEnlarged] = useState<ImageRef | null>(null);
   return (
     <div className="body">
+      {images && images.length > 0 && (
+        <div className="msg-images">
+          {images.map((image, i) => (
+            <button key={image.ref} type="button" className="msg-image" title="Show larger" onClick={() => setEnlarged(image)}>
+              <img src={blobPath(image.ref)} alt={`Attached image ${i + 1}`} loading="lazy" />
+            </button>
+          ))}
+        </div>
+      )}
+      {enlarged && <Lightbox image={enlarged} onClose={() => setEnlarged(null)} />}
       {viewing && (
         <button type="button" className="viewing-chip sent" title="Open this place in the reader" onClick={() => onOpenFile({ path: viewing.path, line: viewing.startLine })}>
           <span className="viewing-label">viewing</span>

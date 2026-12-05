@@ -10,7 +10,8 @@
 </p>
 
 Status: **all planned phases built** — the agent (Phases 1 to 3), the Mac app (R1), the reader with navigation
-(R2, R3), the reader tied to the agent (R4), and sessions and polish (R5). See [PLAN.md](PLAN.md).
+(R2, R3), the reader tied to the agent (R4), and sessions and polish (R5). Images can be attached to a prompt
+(added after the plan). See [PLAN.md](PLAN.md).
 
 ## The header
 
@@ -37,14 +38,39 @@ Sessions and the model cannot be changed while Pi is working. Sessions are store
 
 Pi's replies are drawn as Markdown: headings, lists, code blocks, tables. A file name in a reply opens in the reader.
 
+## Images
+
+Three ways to attach an image to your next message:
+
+| How | What happens |
+|---|---|
+| The picture button beside Send | Opens the Mac file dialog **at your Desktop**, where screenshots are saved. Choose one or several |
+| ⌘V in the prompt box | Attaches a copied image, such as a screenshot taken with ⌃⇧⌘4 |
+| Drag files onto the window | Attaches them |
+
+Each image appears as a small picture above the prompt box, with a × to remove it. Send works with an image and
+no text. In the conversation, click an attached image to see it larger; click again or press Esc to close it.
+
+| Limit | Value |
+|---|---|
+| Kinds | PNG, JPEG, GIF, WebP. The kind is read from the file's contents, not its name |
+| Size | 20 MB a file. Pi scales an image down to at most 2000 by 2000 pixels before the model sees it |
+| Number | 8 a message |
+
+The images go to the model with your prompt, and Pi saves them in the session file as it saves the text. If the
+current model is not listed as taking images, the prompt box says so.
+
+In the browser form (`pi-desk --browser`) the button opens the browser's own dialog, and a web page cannot choose
+the folder that starts in.
+
 ## What leaves your machine
 
 **The app sends nothing about you, or about how you use it, to anyone.** There is no telemetry, no analytics, no
 crash reporting, no update check and no feedback channel, and the app has no server of its own to send them to.
 
 One thing uses the network, and only when you send a prompt: **Pi's request to the model provider you signed in
-to.** It carries your prompt, the conversation so far, and whatever files and command output the agent read on
-the way. Pi may also contact that provider to renew your sign-in. What the provider keeps is a matter between you
+to.** It carries your prompt, any images you attached, the conversation so far, and whatever files and command
+output the agent read on the way. Pi may also contact that provider to renew your sign-in. What the provider keeps is a matter between you
 and them; this app cannot see or change it.
 
 Commands you approve can use the network too (`npm install`, `curl`). You are shown each command before it runs.
@@ -203,6 +229,7 @@ src/shared/     contract + state, used by both sides (pure, no I/O)
   protocol.ts         server <-> browser messages
   permission-wire.ts  the strings the permission gate and the server exchange through Pi
   queries.ts          the reader's questions and their answers
+  images.ts           attached images: limits, reading the kind from the bytes, references instead of data
   viewing.ts          the "what you are viewing" header of a prompt: writing and reading it
   state/              AppState, actions, and the reducer
 bin/pi-desk.js  the `pi-desk` command: checks, builds what is stale, opens the app (or the server with --browser)
@@ -211,11 +238,13 @@ src/app/        the Mac app (Electron main process)
   guards.ts           the lock-down rules, as plain functions
   server-process.ts   starts the server as a child process and waits for "ready"
   recents.ts          the Open Recent list
+  image-picker.ts     makes the attach button open the Mac file dialog at the Desktop
   self-check.ts       the app testing its own lock-down
 src/server/     Node process
   transport/          JSONL framing; the Pi child process (spawn, correlate, crash)
   agent-host.ts       owns the state, supervises Pi, fans out to browsers
-  web-server.ts       HTTP + WebSocket on 127.0.0.1, Host/Origin/token checks
+  web-server.ts       HTTP + WebSocket on 127.0.0.1, Host/Origin/token checks; image upload and serving
+  blob-store.ts       image bytes, in memory, by content hash
   pi-launch.ts        how Pi is started (flags, tool allowlist, environment)
   startup.ts          project-folder check, opening the browser
   session-list.ts     lists Pi's stored sessions for the project (through Pi's SDK, read-only)
@@ -232,7 +261,7 @@ src/pi-extension/     code Pi loads into its own process
   permission-gate.ts  applies the policy to every tool call and asks you
 src/demo/             a stand-in for Pi that replays a recording (`npm run demo`)
 src/client/     browser
-  net/                WebSocket with reconnect
+  net/                WebSocket with reconnect; image upload
   state/              store + UI reducer (replica of the server state)
   view-model/         what a tool card says, how a diff is laid out, which text is a file link (pure)
   reader/             loads the Monaco editor, lazily

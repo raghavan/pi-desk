@@ -18,7 +18,8 @@ type Outgoing = DistributiveOmit<Exclude<ClientMsg, { kind: "resync" | "query" }
 const QUERY_TIMEOUT_MS = 20_000;
 
 export interface Connection {
-  prompt(text: string): void;
+  /** `images` are references from `uploadImage`. */
+  prompt(text: string, images?: readonly string[]): void;
   abort(): void;
   restartAgent(): void;
   answerPermission(requestId: string, choice: PermissionChoice): void;
@@ -103,7 +104,7 @@ export function connect(store: Store<UiState, UiAction>, url = defaultUrl()): Co
   open();
 
   return {
-    prompt: (text) => send({ kind: "prompt", text }),
+    prompt: (text, images = []) => send(images.length > 0 ? { kind: "prompt", text, images: [...images] } : { kind: "prompt", text }),
     abort: () => send({ kind: "abort" }),
     restartAgent: () => send({ kind: "restart_agent" }),
     answerPermission: (requestId, choice) => send({ kind: "permission", requestId, choice }),

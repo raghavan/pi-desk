@@ -11,6 +11,7 @@
  * Java analogy: a small supervisor/actor. All state changes go through
  * `dispatch`, and Node's single thread gives us what `synchronized` would.
  */
+import { BlobStore } from "./blob-store.ts";
 import { DECISION_STATUS_KEY, GATE_READY, GATE_STATUS_KEY, decodeAsk, decodeDecision } from "../shared/permission-wire.ts";
 import type { PermissionChoice } from "../shared/permission-wire.ts";
 import type { PiRecord, RpcExtensionUIRequest, RpcSessionState } from "../shared/pi-records.ts";
@@ -38,6 +39,8 @@ export interface AgentHostOptions {
   gateTimeoutMs?: number;
   /** Lists the sessions stored for a folder. Tests substitute a fake; the default asks Pi's SDK. */
   listSessions?: (cwd: string) => Promise<StoredSession[]>;
+  /** Where image bytes are kept. A fresh store unless one is passed in (tests). */
+  blobs?: BlobStore;
 }
 
 /** How much of a session's first message is sent to the browser as a reminder of what it was about. */
@@ -62,8 +65,12 @@ export class AgentHost {
   private gateSeen = false;
   private gateWaiters: Array<() => void> = [];
 
+  /** Image bytes, kept out of the state. The web server serves them and takes uploads into it. */
+  readonly blobs: BlobStore;
+
   constructor(options: AgentHostOptions) {
     this.options = options;
+    this.blobs = options.blobs ?? new BlobStore();
     this.state = initialAppState({ cwd: options.projectDir });
   }
 
@@ -138,7 +145,7 @@ export class AgentHost {
         throw new Error("the permission gate did not load, so Pi was stopped rather than run without it");
       }
       if (generation !== this.generation) return;
-      this.dispatch({ type: "history_loaded", messages, isStreaming: rpcState.isStreaming });
+      this.dispatch({ type: "history_loaded", messages: this.blobs.externalize(messages), isStreaming: rpcState.isStreaming });
       this.dispatch({ type: "agent_status", status: { phase: "ready" }, session: toSessionInfo(rpcState) });
       void this.refreshUsage();
     } catch (err) {
@@ -171,9 +178,16 @@ export class AgentHost {
 
   // ---- intents from the browser ---------------------------------------------
 
-  async prompt(text: string): Promise<void> {
+  /** `imageRefs` name images already in the blob store (uploaded by the page). */
+  async prompt(text: string, imageRefs: readonly string[] = []): Promise<void> {
+    const pi = this.readyPi();
+    const images = imageRefs.map((ref) => {
+      const image = this.blobs.get(ref);
+      if (!image) throw new HostError("An attached image is no longer available. Attach it again.");
+      return { type: "image" as const, data: image.bytes.toString("base64"), mimeType: image.mimeType };
+    });
     // Pi itself rejects a prompt sent while it is streaming; we do not second-guess it here.
-    await this.readyPi().request({ type: "prompt", message: text });
+    await pi.request({ type: "prompt", message: text, ...(images.length > 0 ? { images } : {}) });
   }
 
   async abort(): Promise<void> {
@@ -277,7 +291,7 @@ export class AgentHost {
   private async reload(pi: PiProcess): Promise<void> {
     const rpcState = await pi.request({ type: "get_state" });
     const { messages } = await pi.request({ type: "get_messages" });
-    this.dispatch({ type: "history_loaded", messages, isStreaming: rpcState.isStreaming });
+    this.dispatch({ type: "history_loaded", messages: this.blobs.externalize(messages), isStreaming: rpcState.isStreaming });
     this.dispatch({ type: "agent_status", status: { phase: "ready" }, session: toSessionInfo(rpcState) });
     await this.refreshUsage();
   }
@@ -321,7 +335,8 @@ export class AgentHost {
   private onRecord(pi: PiProcess, record: PiRecord): void {
     switch (record.kind) {
       case "event":
-        this.dispatch({ type: "pi_event", event: record.event });
+        // Images in the event go to the blob store; the state and the page get references.
+        this.dispatch({ type: "pi_event", event: this.blobs.externalize(record.event) });
         // After each model turn and at the end of a run, the figures have moved.
         if (record.event.type === "turn_end" || record.event.type === "agent_settled") void this.refreshUsage();
         return;
@@ -442,6 +457,7 @@ function toSessionInfo(state: RpcSessionState): SessionInfo {
             id: state.model.id,
             name: state.model.name,
             contextWindow: state.model.contextWindow,
+            ...(Array.isArray(state.model.input) ? { imageInput: state.model.input.includes("image") } : {}),
           },
         }
       : {}),

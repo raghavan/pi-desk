@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import type { ToolRun } from "../../shared/state/app-state.ts";
+import type { ImageRef } from "../../shared/images.ts";
 import { formatViewing } from "../../shared/viewing.ts";
 import type { Connection } from "../net/connection.ts";
 import type { Store } from "../state/store.ts";
@@ -57,7 +58,11 @@ export function App({ store, connection }: { store: Store<UiState, UiAction>; co
   const [focusSignal, setFocusSignal] = useState(0);
   const viewing = reader.visible && reader.current !== null && reader.current.proposal === undefined ? reader.viewing : null;
   const send = useCallback(
-    (text: string) => connection.prompt(viewing && attached ? formatViewing(viewing, text) : text),
+    (text: string, images: ImageRef[]) =>
+      connection.prompt(
+        viewing && attached ? formatViewing(viewing, text) : text,
+        images.map((image) => image.ref),
+      ),
     [connection, viewing, attached],
   );
   const askPi = useCallback(() => {
@@ -173,7 +178,7 @@ export function App({ store, connection }: { store: Store<UiState, UiAction>; co
             run={app?.run ?? null}
             loaded={app !== null}
           />
-          <Composer canSend={canPrompt(ui)} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} onToggleAttached={() => setAttached((on) => !on)} focusSignal={focusSignal} />
+          <Composer canSend={canPrompt(ui)} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} focusSignal={focusSignal} />
         </div>
         {reader.visible && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} onAskPi={askPi} cwd={cwd} />}
       </div>

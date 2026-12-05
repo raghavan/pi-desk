@@ -1,6 +1,6 @@
 # PLAN — "Pi Desk": a local Claude-Code-style web UI on top of Pi
 
-Status: **Phases 1 to 3 built (sections 9 to 11). Section 12 (Mac app with a code reader) approved; R1 to R5 built — see sections 13 to 16. Nothing in the plan is left unbuilt.**
+Status: **Phases 1 to 3 built (sections 9 to 11). Section 12 (Mac app with a code reader) approved; R1 to R5 built — see sections 13 to 16. Nothing in the plan is left unbuilt. Section 17 (image attachments) was asked for and built afterwards.**
 
 ## 0. What I found (facts from the installed docs, not memory)
 
@@ -353,3 +353,17 @@ Also finishes the two items left over from R2 (open by name, follow Pi).
 - Navigation for languages other than TypeScript and JavaScript (each needs its language server).
 - Allow and Deny buttons inside the reader; they are on the card only.
 - Links to web pages in replies open a browser tab in the browser form; in the Mac app they do nothing, because the window is not allowed to open anything.
+
+## 17. Image attachments, as built (2026-12-05)
+
+Asked for after the plan: "a way for me to upload images and button by default should open desktop".
+
+- **From the docs, not memory.** Pi's `prompt` command takes `images: [{ type: "image", data: <base64>, mimeType }]` (`docs/rpc-commands.md`). Pi scales each image to at most 2000 by 2000 pixels and 4.5 MiB before events and the session file see it (`images.autoResize`, `docs/models.md`). A model's `input` list says whether it takes images.
+- **Image bytes never ride in the state or on the WebSocket** (`shared/images.ts`). The state is sent to the page in full on every connect, and Pi repeats a message's image in several events. So the agent host passes everything from Pi through `BlobStore.externalize`: each inline image moves into an in-memory store keyed by its SHA-256, and a reference `{ ref, mimeType, bytes }` takes its place. The reducer and the page only ever see references. Java analogy: a row that holds a BLOB id, not the BLOB.
+- **Two HTTP routes carry the bytes** (`web-server.ts`). `POST /upload` takes one image as the raw request body and answers with its reference; `GET /blob/<ref>` serves it. The prompt message then names references (`images: [ref, …]`), and the host turns them back into base64 for Pi. The WebSocket limit stays at 2 MiB.
+- **The upload is the only request that changes anything, so it is the only one that must carry our own `Origin`**, besides the session cookie. Its kind is decided from the first bytes (`sniffImageType`), never from the name or the declared type; SVG is refused because it is markup. A served image has a fixed content type, `nosniff`, and a policy that lets nothing in it run if the URL is opened directly.
+- **The store is a cache, not the record.** It holds at most 512 MiB and drops the least recently used image first. Pi's session file is the durable copy; loading a session fills the store again. Nothing is written to disk by Pi Desk.
+- **The Desktop default is done from outside the page** (`app/image-picker.ts`). A web page cannot say where its file dialog starts, and the window has no channel into the app (no preload script), by design. The app uses the browser's debugging protocol to be told when the page opens a file chooser, shows its own dialog with `defaultPath` set to the Desktop, and hands the chosen files to the same `<input>`. The page has no code for this and behaves the same in a plain browser, where the browser's dialog opens instead.
+- **One code path in the page** for the button, ⌘V and drag and drop (`Composer.tsx`, rules in `view-model/attachments.ts`): choose what fits, upload, show a chip per image, hold Send until uploads finish. A drop anywhere on the window is caught, which also stops the browser from trying to navigate to the dropped file.
+- **Checked:** 38 unit tests (`test/images.test.ts`); the app's self-check clicks the button with a stand-in for the dialog and sees the image arrive (`npm run app:check`); `npm run smoke` uploads a red image and the model answers "Red". Five planted bugs were each caught.
+- **Not built:** attaching other kinds of file (PDF, HEIC); showing images that a tool returns (they are still counted on the card, not drawn); remembering the last folder used (the dialog always starts at the Desktop).

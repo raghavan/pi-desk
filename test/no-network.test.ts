@@ -41,6 +41,7 @@ describe("the app's own code and the network", () => {
     expect([...used.keys()].sort()).toEqual([
       "src/app/self-check.ts", // tries to reach other addresses and must fail; reaches our own server
       "src/client/net/connection.ts", // one WebSocket, to the server the page came from
+      "src/client/net/upload.ts", // an attached image, sent to the server the page came from (a path, never an address)
       "src/server/web-server.ts", // the local server itself, bound to 127.0.0.1
     ]);
   });

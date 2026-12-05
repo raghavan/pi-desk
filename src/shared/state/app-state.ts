@@ -12,6 +12,7 @@
  * aggregate with an `apply(Event)` method and no setters; a late joiner gets a
  * snapshot plus the tail of the log, like a consumer of a compacted Kafka topic.
  */
+import type { ImageRef } from "../images.ts";
 import type { GateDecision, PermissionKind } from "../permission-wire.ts";
 import type { PiEvent, PiMessage } from "../pi-records.ts";
 
@@ -30,6 +31,8 @@ export interface ModelRef {
   id: string;
   name: string;
   contextWindow: number;
+  /** Does the model take images? Absent when Pi does not say. */
+  imageInput?: boolean;
 }
 
 export interface SessionInfo {
@@ -144,6 +147,8 @@ export interface UserItem {
   /** Pi's message timestamp (Unix ms). Used to recognise the same message again. */
   ts?: number;
   text: string;
+  /** Images sent with the message, by reference (see `images.ts`). */
+  images?: ImageRef[];
 }
 
 export interface AssistantItem {
