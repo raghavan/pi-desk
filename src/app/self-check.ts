@@ -95,6 +95,30 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
     check("Add folder asks the app's dialog once and the chosen folder joins the conversation", asked === 1 && chips.includes("added-folder"), `dialog asked ${asked} time(s); folders: ${chips || "(none)"}`);
   };
 
+  /**
+   * With workspaces (every run but the recording): "+ New workspace" must ask
+   * the app's dialog, and the folder chosen there must become a workspace
+   * named after it. Again the page names no path.
+   */
+  const workspaceCheck = async (): Promise<void> => {
+    if (!(await inPage<boolean>("document.querySelector('.sidebar') !== null"))) return; // one conversation only: no sidebar to check
+    const folder = join(dirname(reportFile), "second-workspace");
+    mkdirSync(folder, { recursive: true });
+    let asked = 0;
+    hooks.answerFolderDialog(() => {
+      asked++;
+      return folder;
+    });
+    await inPage("document.querySelector('.side-quiet')?.click()");
+    let names = "";
+    for (let i = 0; i < 50 && !names.includes("second-workspace"); i++) {
+      await sleep(100);
+      names = await inPage<string>("[...document.querySelectorAll('.side-heading h2')].map((h) => h.textContent).join(' | ')").catch(() => "");
+    }
+    hooks.answerFolderDialog(null);
+    check("New workspace asks the app's dialog once and the chosen folder becomes a workspace", asked === 1 && names.includes("second-workspace"), `dialog asked ${asked} time(s); workspaces: ${names || "(none)"}`);
+  };
+
   // What the page itself complains about, to explain a failed check.
   const complaints: string[] = [];
   win.webContents.on("console-message", (details) => {
@@ -122,6 +146,7 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
       // folder dialog was put up: the app is hidden, so a dialog would never be answered.
       check("started without a project, the app opens a conversation and asks for no folder", /no folder/.test(text) && /Add a folder from the header/.test(text), text.replace(/\s+/g, " ").slice(0, 160));
       await addFolderCheck();
+      await workspaceCheck();
       writeFileSync(reportFile, `${JSON.stringify(checks, null, 2)}\n`);
       return checks.every((c) => c.ok);
     }
@@ -234,6 +259,7 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
     );
 
     await addFolderCheck();
+    await workspaceCheck();
 
     // Last, because it tries to leave the page.
     await inPage("void (location.href = 'https://example.com/')").catch(() => undefined);

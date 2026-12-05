@@ -13,7 +13,7 @@
  * snapshot plus the tail of the log, like a consumer of a compacted Kafka topic.
  */
 import type { ImageRef } from "../images.ts";
-import type { GateDecision, PermissionKind } from "../permission-wire.ts";
+import type { GateDecision, PermissionChoice, PermissionKind, PermissionMode } from "../permission-wire.ts";
 import type { PiEvent, PiMessage } from "../pi-records.ts";
 
 // ---- agent process --------------------------------------------------------
@@ -130,7 +130,27 @@ export interface PermissionRequest {
   /** Exactly what will run if allowed, as the gate checked it. */
   path?: string;
   command?: string;
+  /** The answers offered. Absent: allow once, allow for the session, deny. */
+  choices?: PermissionChoice[];
+  /** For a command that reaches the internet: can it send things out, what in it reaches out, and what "always allow" would save. */
+  publish?: boolean;
+  names?: string[];
+  rules?: string[];
 }
+
+/** How permissions are set up for this project: the mode, and the internet commands the user said to always allow. */
+export interface PermissionSetup {
+  /** Can "auto-approve local" be chosen here? It needs macOS's sandbox and a place to keep the choice. */
+  autoAvailable: boolean;
+  mode: PermissionMode;
+  /** The mode a project starts in when none was chosen for it. */
+  defaultMode: PermissionMode;
+  /** Saved for this project, and for every project. See `internet.ts` for what a rule is. */
+  projectRules: string[];
+  globalRules: string[];
+}
+
+export const NO_PERMISSION_SETUP: PermissionSetup = { autoAvailable: false, mode: "ask", defaultMode: "ask", projectRules: [], globalRules: [] };
 
 // ---- timeline -------------------------------------------------------------
 
@@ -202,6 +222,7 @@ export interface AppState {
   tools: Record<string, ToolRun>;
   /** Open questions from the permission gate, oldest first. */
   permissions: PermissionRequest[];
+  permissionSetup: PermissionSetup;
   /** Id of the assistant item currently receiving deltas, if any. */
   streamingId: string | null;
   /** Counter for timeline ids. Part of the state so that ids are deterministic. */
@@ -224,7 +245,9 @@ export type AppAction =
   | { type: "tool_permission"; toolCallId: string; decision: GateDecision }
   | { type: "notice"; level: NoticeItem["level"]; text: string }
   /** The whole list of added folders, after one was added or removed, or another session was opened. */
-  | { type: "folders_changed"; folders: string[] };
+  | { type: "folders_changed"; folders: string[] }
+  /** The mode or the saved answers changed. */
+  | { type: "permission_setup"; setup: PermissionSetup };
 
 export function initialAppState(project: ProjectInfo): AppState {
   return {
@@ -237,6 +260,7 @@ export function initialAppState(project: ProjectInfo): AppState {
     timeline: [],
     tools: {},
     permissions: [],
+    permissionSetup: NO_PERMISSION_SETUP,
     streamingId: null,
     nextId: 1,
     diagnostics: { malformed: 0, unknown: 0 },

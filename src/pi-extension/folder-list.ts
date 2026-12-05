@@ -15,12 +15,15 @@
  * Java analogy: a properties file that an admin tool rewrites and the service
  * re-reads on each request, instead of a management API the service lacks.
  */
-import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync as realpathAsWritten, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, sep } from "node:path";
 
 export const FOLDERS_FILE_ENV = "PI_DESK_FOLDERS_FILE";
 export const MAX_FOLDERS = 16;
+
+/** In the spelling the disk has (see `policy.ts`). */
+const realpathSync = (path: string): string => realpathAsWritten.native(path);
 
 const within = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 
@@ -47,39 +50,52 @@ export function checkFolder(path: string, home: string = homedir()): { ok: true;
   return { ok: true, real };
 }
 
+function sameFolder(entry: string, real: string, home: string): boolean {
+  const checked = checkFolder(entry, home);
+  return checked.ok && checked.real === real;
+}
+
 /** What the gate works with for one tool call. */
 export interface FolderList {
   /** Real paths of the folders added to this session. */
   folders: string[];
+  /** Those of `folders` that may be read but not changed. Absent means none. */
+  readOnly?: string[];
   /** Where the list itself is kept. No file tool may touch it, whatever was added. */
   sealed: string[];
 }
 
 /** Read the list for `sessionId`. Never throws. */
 export function readFolderList(file: string | undefined, sessionId: string, home: string = homedir()): FolderList {
-  if (file === undefined || file === "") return { folders: [], sealed: [] };
+  if (file === undefined || file === "") return { folders: [], readOnly: [], sealed: [] };
   const sealed = [dirname(file)];
   try {
     const data: unknown = JSON.parse(readFileSync(file, "utf8"));
-    if (typeof data !== "object" || data === null) return { folders: [], sealed };
+    if (typeof data !== "object" || data === null) return { folders: [], readOnly: [], sealed };
     const record = data as Record<string, unknown>;
     // The list belongs to one session. During a switch the file may still describe the previous one.
-    if (record["sessionId"] !== sessionId || !Array.isArray(record["folders"])) return { folders: [], sealed };
+    if (record["sessionId"] !== sessionId || !Array.isArray(record["folders"])) return { folders: [], readOnly: [], sealed };
     const folders: string[] = [];
     for (const entry of record["folders"].slice(0, MAX_FOLDERS)) {
       const checked = typeof entry === "string" ? checkFolder(entry, home) : null;
       if (checked?.ok && !folders.includes(checked.real)) folders.push(checked.real);
     }
-    return { folders, sealed };
+    // A list of read-only folders that cannot be read is a damaged file: every added folder is then read-only.
+    const closed = record["readOnly"] === undefined ? [] : Array.isArray(record["readOnly"]) ? record["readOnly"] : null;
+    if (closed === null) return { folders, readOnly: [...folders], sealed };
+    const readOnly = folders.filter((folder) => closed.some((entry) => typeof entry === "string" && sameFolder(entry, folder, home)));
+    // An entry that names none of the folders is damage too: the server never writes one. Better all closed than one open by mistake.
+    const strays = closed.some((entry) => typeof entry !== "string" || !folders.some((folder) => sameFolder(entry, folder, home)));
+    return { folders, readOnly: strays ? [...folders] : readOnly, sealed };
   } catch {
-    return { folders: [], sealed };
+    return { folders: [], readOnly: [], sealed };
   }
 }
 
 /** Replace the list in one step (write beside it, then rename), so the gate never reads half a file. */
-export function writeFolderList(file: string, sessionId: string, folders: readonly string[]): void {
+export function writeFolderList(file: string, sessionId: string, folders: readonly string[], readOnly: readonly string[] = []): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const next = `${file}.next`;
-  writeFileSync(next, `${JSON.stringify({ sessionId, folders })}\n`, { mode: 0o600 });
+  writeFileSync(next, `${JSON.stringify(readOnly.length === 0 ? { sessionId, folders } : { sessionId, folders, readOnly })}\n`, { mode: 0o600 });
   renameSync(next, file);
 }

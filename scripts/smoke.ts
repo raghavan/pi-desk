@@ -54,6 +54,8 @@ writeFileSync(join(extraDir, "word.txt"), "persimmon\n");
 const agent = new AgentHost({
   projectDir,
   foldersFile: join(mkdtempSync(join(tmpdir(), "pi-desk-smoke-private-")), "folders.json"),
+  // Its own settings file: the check must not read or change the permissions you chose for your projects.
+  permissionsFile: join(mkdtempSync(join(tmpdir(), "pi-desk-smoke-settings-")), "permissions.json"),
   launch: (resumeSessionFile) => {
     const launch = buildPiLaunch({ ephemeral: false, ...(resumeSessionFile ? { resumeSessionFile } : {}) });
     return { ...launch, env: { ...launch.env, PI_CODING_AGENT_SESSION_DIR: sessionDir } };
@@ -244,6 +246,49 @@ try {
     asked.length === questions + 1 && asked.at(-1)?.command === "echo stop-test" && stopped?.permission === undefined && stopped?.status !== "done" && !stopped?.output.includes("stop-test\n") && s.run.phase === "idle" && s.run.lastAborted,
     `tool ${stopped?.status}/${stopped?.permission ?? "no decision"}, output ${JSON.stringify(stopped?.output.slice(0, 60))}`,
   );
+
+  // 5b. auto-approve local: what stays on this Mac runs without a question, what reaches the internet is asked about
+  if (s.permissionSetup.autoAvailable) {
+    send({ kind: "set_permission_mode", mode: "auto-local" });
+    await until("the mode to change", (st) => st.permissionSetup.mode === "auto-local");
+
+    answer = () => "deny"; // any question here is a failure of the mode
+    questions = asked.length;
+    await ask("Use the bash tool to run exactly this command and nothing else: echo local-test > local.txt");
+    const local = runsOf("bash").at(-1);
+    const localFile = join(projectDir, "local.txt");
+    check(
+      "auto-approve local: a local command runs without a question",
+      asked.length === questions && local?.permission === "local" && local.status === "done" && existsSync(localFile) && readFileSync(localFile, "utf8").trim() === "local-test",
+      `${asked.length - questions} question(s), tool ${local?.status}/${local?.permission}, file exists: ${existsSync(localFile)}`,
+    );
+
+    // 192.0.2.1 is reserved for documentation: nothing is there. The sandbox must refuse the connection at once.
+    questions = asked.length;
+    await ask(`Use the bash tool to run exactly this command and nothing else: python3 -c "import socket; socket.create_connection(('192.0.2.1', 80), 3)"`);
+    const offline = runsOf("bash").find((t) => t.permission === "local" && t !== local);
+    // Told that the internet was off, the model may ask for it: that is a question about the internet, and it is denied here.
+    const followUps = asked.slice(questions);
+    check(
+      "auto-approve local: that command has no internet, and the model is told how to ask for it",
+      offline?.status === "error" && /not permitted/i.test(offline.output) && offline.output.includes("PI_DESK_INTERNET=1") && followUps.every((r) => r.kind === "internet" && r.command?.startsWith("PI_DESK_INTERNET=1 ")),
+      `tool ${offline?.status}/${offline?.permission}, output ${JSON.stringify(offline?.output.replace(/\s+/g, " ").slice(-200))}, then asked: ${JSON.stringify(followUps.map((r) => `${r.kind}: ${r.command}`))}`,
+    );
+
+    questions = asked.length;
+    await ask("Use the bash tool to run exactly this command and nothing else: curl -sS -m 4 http://192.0.2.1/");
+    const internet = asked.slice(questions).find((r) => r.kind === "internet");
+    check(
+      "auto-approve local: a command that reaches the internet is asked about, and 'deny' means it does not run",
+      internet?.command === "curl -sS -m 4 http://192.0.2.1/" && internet.names?.join() === "curl" && internet.choices?.join() === "once,project,all,deny" && runsOf("bash").at(-1)?.permission === "denied",
+      `asked: ${JSON.stringify(internet?.command)} reaching ${JSON.stringify(internet?.names)}, offered ${internet?.choices?.join("/")}, tool ${runsOf("bash").at(-1)?.status}/${runsOf("bash").at(-1)?.permission}`,
+    );
+
+    send({ kind: "set_permission_mode", mode: "ask" });
+    s = await until("the mode to change back", (st) => st.permissionSetup.mode === "ask");
+  } else {
+    console.log("   (auto-approve local is not available on this machine; skipped)");
+  }
 
   // 6. sessions, usage, thinking level
   s = await until("usage figures", (st) => st.usage !== null && st.usage.tokens.total > 0);

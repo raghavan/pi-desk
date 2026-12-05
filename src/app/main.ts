@@ -152,7 +152,7 @@ async function openProject(dir: string, noFolder = false): Promise<boolean> {
       fresh: args.fresh,
       noFolder,
       stateDir: stateDirectory(),
-      onChooseFolder: () => void addFolderFromDialog(),
+      onChooseFolder: (purpose) => void addFolderFromDialog(purpose),
       onOutput: log,
     });
   } catch (err) {
@@ -186,21 +186,28 @@ let folderStandIn: (() => string | null) | null = null;
  * The page can ask for this dialog but never names the folder itself, so
  * nothing a page does can add a folder you did not pick.
  */
-async function addFolderFromDialog(): Promise<void> {
+async function addFolderFromDialog(purpose?: string): Promise<void> {
   if (!win || !server) return;
   const target = server;
   let chosen: string | null | undefined;
   if (folderStandIn) chosen = folderStandIn();
   else {
+    // The same dialog serves three requests; the server says which, and gets its own words back with the answer.
+    const forWorkspace = purpose?.startsWith("workspace:") === true;
+    const newWorkspace = purpose === "new-workspace";
     const result = await dialog.showOpenDialog(win, {
-      title: "Add a folder to this conversation",
-      message: "Choose a folder Pi may work in. You can add more, or remove it, at any time.",
+      title: newWorkspace ? "New workspace" : forWorkspace ? "Add a folder to this workspace" : "Add a folder to this conversation",
+      message: newWorkspace
+        ? "Choose the first folder of the workspace. The workspace is named after it; you can rename it and add more folders."
+        : forWorkspace
+          ? "Choose a folder (a repository) that threads of this workspace may use."
+          : "Choose a folder Pi may work in. You can add more, or remove it, at any time.",
       buttonLabel: "Add",
       properties: ["openDirectory", "createDirectory"],
     });
     chosen = result.canceled ? null : result.filePaths[0];
   }
-  if (chosen && server === target) target.addFolder(chosen);
+  if (chosen && server === target) target.addFolder(chosen, purpose);
 }
 
 async function chooseFolder(): Promise<void> {

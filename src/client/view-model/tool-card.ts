@@ -3,6 +3,8 @@
  * the components only arrange what these return. Java analogy: a presenter
  * (or a DTO mapper) between the domain model and the template.
  */
+import { describeRule } from "../../pi-extension/internet.ts";
+import { DEFAULT_CHOICES } from "../../shared/permission-wire.ts";
 import type { GateDecision, PermissionChoice } from "../../shared/permission-wire.ts";
 import type { AssistantStatus, PermissionRequest, ToolRun } from "../../shared/state/app-state.ts";
 import { splitLines } from "./diff.ts";
@@ -53,31 +55,59 @@ export interface PermissionPrompt {
   question: string;
   /** The exact thing being approved: the whole command, or the absolute path. */
   subject: string;
+  /** Why it is being asked, when that needs saying. Empty otherwise. */
+  note: string;
   /** Button labels. Each says precisely what it grants. */
   choices: ReadonlyArray<{ choice: PermissionChoice; label: string }>;
 }
 
 export function permissionPrompt(request: PermissionRequest): PermissionPrompt {
+  const offered = request.choices ?? DEFAULT_CHOICES;
+  const choices = (labels: Partial<Record<PermissionChoice, string>>) =>
+    offered.flatMap((choice) => {
+      const label = labels[choice];
+      return label === undefined ? [] : [{ choice, label }];
+    });
+  if (request.kind === "internet") {
+    const names = request.names ?? [];
+    const rules = request.rules ?? [];
+    // What "always" covers: the program and subcommand ("npm install …"), or this one command when that is all that can be said.
+    const exact = rules.some((rule) => rule.startsWith("="));
+    const covered = exact ? "this exact command" : listOf(rules.map(describeRule));
+    return {
+      question: request.publish ? "Pi wants to run this command, which can send things to the internet:" : "Pi wants to run this command, which reaches the internet:",
+      subject: request.command ?? "",
+      note:
+        (names.length > 0 ? `Reaches the internet: ${listOf(names)}.` : "Pi asked for the internet for this command.") +
+        (request.publish ? " A command that can send things out is asked about every time." : ""),
+      choices: choices({
+        once: "Allow once",
+        project: `Always allow ${covered} in this project`,
+        all: "Always, in all projects",
+        deny: "Deny",
+      }),
+    };
+  }
   if (request.kind === "command") {
     return {
       question: "Pi wants to run this command:",
       subject: request.command ?? "",
-      choices: [
-        { choice: "once", label: "Allow once" },
-        { choice: "session", label: "Allow this exact command for the session" },
-        { choice: "deny", label: "Deny" },
-      ],
+      note: "",
+      choices: choices({ once: "Allow once", session: "Allow this exact command for the session", deny: "Deny" }),
     };
   }
   return {
     question: request.toolName === "write" ? "Pi wants to write this file:" : "Pi wants to change this file:",
     subject: request.path ?? "",
-    choices: [
-      { choice: "once", label: "Allow once" },
-      { choice: "session", label: "Allow all file changes in this project for the session" },
-      { choice: "deny", label: "Deny" },
-    ],
+    note: "",
+    choices: choices({ once: "Allow once", session: "Allow all file changes in this project for the session", deny: "Deny" }),
   };
+}
+
+/** "a", "a and b", "a, b and c". */
+function listOf(items: readonly string[]): string {
+  if (items.length <= 1) return items[0] ?? "";
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
 /** A remark on a finished or refused call: on whose authority. Empty when nobody had to decide. */
@@ -89,6 +119,16 @@ export function permissionRemark(decision: GateDecision | undefined): string {
       return "You allowed this for the session.";
     case "standing":
       return "Allowed without asking, under your earlier answer for this session.";
+    case "project":
+      return "You allowed this, and saved that for this project.";
+    case "all":
+      return "You allowed this, and saved that for all projects.";
+    case "auto":
+      return "Changed without asking: auto-approve local is on.";
+    case "local":
+      return "Ran without asking, with the internet off.";
+    case "saved":
+      return "Ran with the internet without asking, under an answer you saved.";
     case "denied":
       return "You denied this.";
     case "blocked":

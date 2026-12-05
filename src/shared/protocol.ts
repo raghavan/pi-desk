@@ -8,18 +8,26 @@
  * Browser → server is a small set of intents. Each carries a `reqId` and gets
  * exactly one `result` back, so the UI can show a failure next to its cause.
  */
+import { ARTIFACT_REQUESTS, MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, isBranchName } from "./hub.ts";
+import type { ArtifactRequest, FolderAccess, HubState, NewThreadFolder } from "./hub.ts";
 import { MAX_IMAGES_PER_PROMPT, isBlobId } from "./images.ts";
-import { isPermissionChoice } from "./permission-wire.ts";
-import type { PermissionChoice } from "./permission-wire.ts";
+import { isPermissionChoice, isPermissionMode } from "./permission-wire.ts";
+import type { PermissionChoice, PermissionMode, RuleScope } from "./permission-wire.ts";
 import { parseQuery } from "./queries.ts";
 import type { Query } from "./queries.ts";
 import type { AppAction, AppState } from "./state/app-state.ts";
 
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 9;
 
 export type ServerMsg =
   | { kind: "snapshot"; protocol: number; seq: number; state: AppState }
   | { kind: "action"; seq: number; action: AppAction }
+  /**
+   * The workspaces and threads, whole, each time they change; and which thread
+   * this page is showing. Sent before the snapshot of that thread. A server
+   * started for one conversation only (the recording, `--ephemeral`) never sends it.
+   */
+  | { kind: "hub"; hub: HubState; current: string | null }
   | { kind: "result"; reqId: string; ok: true }
   | { kind: "result"; reqId: string; ok: false; error: string }
   /** The reply to one `query`. `data` has the type `Answers[query.type]` (see `queries.ts`). */
@@ -36,6 +44,10 @@ export type ClientMsg =
   | { kind: "restart_agent"; reqId: string }
   /** The user's answer to an open question from the permission gate. */
   | { kind: "permission"; reqId: string; requestId: string; choice: PermissionChoice }
+  /** Choose how this project asks: every time, or only for what reaches the internet. `asDefault` sets what new projects start with instead. */
+  | { kind: "set_permission_mode"; reqId: string; mode: PermissionMode; asDefault?: boolean }
+  /** Forget one saved "always allow". */
+  | { kind: "remove_permission_rule"; reqId: string; scope: RuleScope; rule: string }
   | { kind: "new_session"; reqId: string }
   /** `path` must be one of the session files Pi lists for this project. */
   | { kind: "switch_session"; reqId: string; path: string }
@@ -46,6 +58,32 @@ export type ClientMsg =
   /** Add a folder by path (the browser form only, where there is no dialog to ask). */
   | { kind: "add_folder"; reqId: string; path: string }
   | { kind: "remove_folder"; reqId: string; path: string }
+  // ---- workspaces and threads (see `hub.ts`) ----
+  /** Show another thread in this page. Its Pi is started if it is not running. */
+  | { kind: "open_thread"; reqId: string; threadId: string }
+  /** Make a thread and show it. An empty title means "name it after the first message". */
+  | { kind: "create_thread"; reqId: string; workspaceId: string; title: string; folders: NewThreadFolder[] }
+  | { kind: "rename_thread"; reqId: string; threadId: string; title: string }
+  /** Take a thread off the lists. Nothing of it is deleted. */
+  | { kind: "archive_thread"; reqId: string; threadId: string }
+  /** May Pi change files in an added folder of the thread shown, or only read them? */
+  | { kind: "set_folder_access"; reqId: string; path: string; access: FolderAccess }
+  /** `folder` only in the browser form; in the app a workspace is made from the folder dialog (`choose_workspace_folder` without an id). */
+  | { kind: "create_workspace"; reqId: string; name: string; folder?: string }
+  | { kind: "rename_workspace"; reqId: string; workspaceId: string; name: string }
+  /** Forget a workspace and its threads. Nothing on disk is deleted. */
+  | { kind: "remove_workspace"; reqId: string; workspaceId: string }
+  /** Ask the app for its folder dialog: the choice is added to the workspace, or, without an id, becomes a new workspace. */
+  | { kind: "choose_workspace_folder"; reqId: string; workspaceId?: string }
+  /** The browser form, which has no dialog. */
+  | { kind: "add_workspace_folder"; reqId: string; workspaceId: string; path: string }
+  | { kind: "remove_workspace_folder"; reqId: string; workspaceId: string; path: string }
+  /** Save where the thread shown stands into its work folder in the knowledge base. */
+  | { kind: "save_snapshot"; reqId: string; note: string }
+  /** Ask Pi, in the thread shown, to make an artifact. */
+  | { kind: "make_artifact"; reqId: string; artifact: ArtifactRequest }
+  /** Speak the explainer of the thread shown. The result arrives when the sound is built. */
+  | { kind: "build_narration"; reqId: string }
   /** A question from the reader pane or the header. Answered with one `answer`, not a `result`. */
   | { kind: "query"; reqId: string; query: Query }
   | { kind: "resync" };
@@ -54,6 +92,9 @@ export const MAX_PROMPT_CHARS = 1_000_000;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const shortString = (v: unknown, max: number): string | null => (typeof v === "string" && v !== "" && v.length <= max ? v : null);
+
+/** A workspace or thread id: what the server itself makes up, and nothing else. */
+const idString = (v: unknown): string | null => (typeof v === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(v) ? v : null);
 
 /** Validate a message from the browser. Returns `null` for anything unexpected. */
 export function parseClientMsg(raw: string): ClientMsg | null {
@@ -104,9 +145,88 @@ export function parseClientMsg(raw: string): ClientMsg | null {
       const path = shortString(value["path"], 4096);
       return path === null ? null : { kind: value["kind"], reqId, path };
     }
+    case "open_thread":
+    case "archive_thread": {
+      const threadId = idString(value["threadId"]);
+      return threadId === null ? null : { kind: value["kind"], reqId, threadId };
+    }
+    case "rename_thread": {
+      const threadId = idString(value["threadId"]);
+      const title = shortString(value["title"], MAX_TITLE_CHARS);
+      return threadId === null || title === null ? null : { kind: "rename_thread", reqId, threadId, title };
+    }
+    case "create_thread": {
+      const workspaceId = idString(value["workspaceId"]);
+      const title = value["title"];
+      const list = value["folders"];
+      if (workspaceId === null || typeof title !== "string" || title.length > MAX_TITLE_CHARS || !Array.isArray(list) || list.length > MAX_THREAD_FOLDERS) return null;
+      const folders: NewThreadFolder[] = [];
+      for (const entry of list) {
+        if (!isRecord(entry)) return null;
+        const path = shortString(entry["path"], 4096);
+        const access = entry["access"];
+        const branch = entry["branch"];
+        if (path === null || !path.startsWith("/") || (access !== "read" && access !== "write")) return null;
+        if (branch !== undefined && (typeof branch !== "string" || !isBranchName(branch))) return null;
+        folders.push(branch === undefined ? { path, access } : { path, access, branch });
+      }
+      return { kind: "create_thread", reqId, workspaceId, title, folders };
+    }
+    case "set_folder_access": {
+      const path = shortString(value["path"], 4096);
+      const access = value["access"];
+      return path === null || (access !== "read" && access !== "write") ? null : { kind: "set_folder_access", reqId, path, access };
+    }
+    case "create_workspace": {
+      const name = shortString(value["name"], MAX_TITLE_CHARS);
+      if (name === null) return null;
+      if (value["folder"] === undefined) return { kind: "create_workspace", reqId, name };
+      const folder = shortString(value["folder"], 4096);
+      return folder === null ? null : { kind: "create_workspace", reqId, name, folder };
+    }
+    case "rename_workspace": {
+      const workspaceId = idString(value["workspaceId"]);
+      const name = shortString(value["name"], MAX_TITLE_CHARS);
+      return workspaceId === null || name === null ? null : { kind: "rename_workspace", reqId, workspaceId, name };
+    }
+    case "remove_workspace": {
+      const workspaceId = idString(value["workspaceId"]);
+      return workspaceId === null ? null : { kind: "remove_workspace", reqId, workspaceId };
+    }
+    case "choose_workspace_folder": {
+      if (value["workspaceId"] === undefined) return { kind: "choose_workspace_folder", reqId };
+      const workspaceId = idString(value["workspaceId"]);
+      return workspaceId === null ? null : { kind: "choose_workspace_folder", reqId, workspaceId };
+    }
+    case "add_workspace_folder":
+    case "remove_workspace_folder": {
+      const workspaceId = idString(value["workspaceId"]);
+      const path = shortString(value["path"], 4096);
+      return workspaceId === null || path === null ? null : { kind: value["kind"], reqId, workspaceId, path };
+    }
+    case "save_snapshot": {
+      const note = value["note"] ?? "";
+      return typeof note !== "string" || note.length > 4000 ? null : { kind: "save_snapshot", reqId, note };
+    }
+    case "make_artifact": {
+      const artifact = ARTIFACT_REQUESTS.find((kind) => kind === value["artifact"]);
+      return artifact === undefined ? null : { kind: "make_artifact", reqId, artifact };
+    }
+    case "build_narration":
+      return { kind: "build_narration", reqId };
     case "query": {
       const query = parseQuery(value["query"]);
       return query ? { kind: "query", reqId, query } : null;
+    }
+    case "set_permission_mode": {
+      const mode = value["mode"];
+      if (!isPermissionMode(mode)) return null;
+      return value["asDefault"] === true ? { kind: "set_permission_mode", reqId, mode, asDefault: true } : { kind: "set_permission_mode", reqId, mode };
+    }
+    case "remove_permission_rule": {
+      const scope = value["scope"];
+      const rule = shortString(value["rule"], 4000);
+      return (scope !== "project" && scope !== "all") || rule === null ? null : { kind: "remove_permission_rule", reqId, scope, rule };
     }
     case "permission": {
       const requestId = value["requestId"];
@@ -136,6 +256,8 @@ export function parseServerMsg(raw: string): ServerMsg | null {
       return typeof value["seq"] === "number" && isRecord(value["state"]) ? (value as unknown as ServerMsg) : null;
     case "action":
       return typeof value["seq"] === "number" && isRecord(value["action"]) ? (value as unknown as ServerMsg) : null;
+    case "hub":
+      return isRecord(value["hub"]) && (value["current"] === null || typeof value["current"] === "string") ? (value as unknown as ServerMsg) : null;
     case "result":
     case "answer":
       return typeof value["reqId"] === "string" && typeof value["ok"] === "boolean" ? (value as unknown as ServerMsg) : null;

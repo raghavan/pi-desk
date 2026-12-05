@@ -1,6 +1,6 @@
 # PLAN — "Pi Desk": a local Claude-Code-style web UI on top of Pi
 
-Status: **Phases 1 to 3 built (sections 9 to 11). Section 12 (Mac app with a code reader) approved; R1 to R5 built — see sections 13 to 16. Nothing in the plan is left unbuilt. Sections 17 (image attachments) and 18 (folders at any time) were asked for and built afterwards.**
+Status: **Phases 1 to 3 built (sections 9 to 11). Section 12 (Mac app with a code reader) approved; R1 to R5 built — see sections 13 to 16. Nothing in the plan is left unbuilt. Sections 17 (image attachments), 18 (folders at any time), 19 (auto-approve local) and 20 (workspaces and threads) were asked for and built afterwards.**
 
 ## 0. What I found (facts from the installed docs, not memory)
 
@@ -395,3 +395,142 @@ Asked for: "should not ask me to open a folder each time it start; adding a fold
 - **Checked:** 38 unit tests (`test/folders.test.ts`); in the app, started as from the Dock with the real Pi: no dialog, no Dock app, and a folder added through the dialog (`npm run app:check -- --no-project --from-dock --real-pi`); `npm run smoke` shows a read blocked, allowed after the folder is added, and blocked again after it is removed. Seven planted bugs: five caught at once, two exposed missing tests, which were added.
 - **A mistake while building this:** the launcher test started the real app once, because running `pi-desk` from a home folder now opens it. A window appeared for under a minute. The launcher has a `--dry-run` for the tests now.
 - **Not built, not checked:** while a prompt is running, Pi is not told of a new folder (the gate allows it at once; Pi hears of it with the next prompt). Go to definition and references inside an added folder have not been checked: the language server is started for Pi's working folder.
+
+## 19. Auto-approve local (2026-12-05)
+
+Asked for: "approve any operation that will happen only on [the] machine like grep or any bash commands; unless some write is going to happen outside my computer I don't want to be notified." Then: "build the simpler first version without the proxy."
+
+### What changed in principle
+
+- **Section 11 said a broader bash grant would be a grant of everything.** That still holds for a grant judged by the command's text. This mode does not judge by text: a command nobody was asked about runs inside macOS's sandbox with the internet off. The text is only read to decide which commands to ask about first.
+- **Permissions are organized by where the effect lands**, not by tool: on this Mac (no question), reaches the internet (question), refused by a fixed rule (no question). "Ask every time" is unchanged and is still what a project starts in.
+
+### How it works
+
+- **The mode and the saved answers are in one file** (`permission-settings.ts`, `permissions/permissions.json` in the settings folder), per project with a default. The server is the only writer. The gate reads it before every tool call, the same arrangement as the added folders, so a change of mode counts from Pi's next step. The file's own folder is sealed against the file tools and against sandboxed commands.
+- **The policy** (`policy.ts`, `env.auto`): file changes allowed; a command is classified by `internet.ts`; local ones are allowed to run offline, internet ones are asked about unless a saved answer covers the whole line.
+- **Reading a command** (`internet.ts`): split at `;`, `&&`, `|` and the like with quotes respected, find the program past `VAR=x`, `sudo`, `env`; a table says which programs and subcommands fetch and which can send. `bash -c "…"` is read inside. Where there is a `$(…)` or backticks it is read a second time without regard to quotes.
+- **Fetch or send.** A fetch (`npm install`) may be saved as program plus subcommand. A send (`git push`, `curl -d`) is asked every time. The two cannot be told apart reliably on the wire, only by name, which is why the user is the judge of each send.
+- **`bash` is now Pi Desk's own tool** (`bash-tool.ts`): Pi's implementation, registered under the same name. The gate leaves a plan per call id (as usual, or with a sandbox profile), and the tool runs a call only if it finds its plan. Pi's spawn hook wraps the command in `sandbox-exec`; the command the model wrote and the card shows is unchanged. A call the gate did not see is refused, which is a second lock.
+- **Asking for the internet.** A sandboxed command whose output reads like "no internet" gets a line appended telling the model to run it again with `PI_DESK_INTERNET=1` in front. The gate treats that marker as a request and asks the user. The tool's guidelines say the same up front.
+- **The page**: a mode button in the header with the saved answers; the question says what in the command reaches the internet and what each answer covers; each card records why a call ran without a question.
+
+### A mistake caught while building
+
+- **The first sandbox profile let connections by IP address out.** `(allow network* (local ip "localhost:*"))` was meant to permit listening on localhost; it also matches an outgoing connection to anywhere. A request by host name failed (no DNS), which is what the first trial looked at; a request by address went through. The profile now allows outgoing connections by their far end only. The unit test connects by address and requires the refusal to be immediate.
+
+- **The settings file sealed the folder that conversations without a project run in.** The file was `permissions.json` directly in Pi Desk's settings folder, and the folder holding it is sealed whole. That folder also holds `conversations/`, where a thread with no project folder runs, so in such a thread the file tools treated their own folder as off limits and sandboxed commands could not write there. Found the same day, when the owner asked whether the change was live. The file now has a folder of its own (`permissionsFileIn`), and a test checks that a conversation beside it is not sealed. The smoke test did not catch it because it runs with a project folder.
+
+### Limits, all stated in the README
+
+- Local files are not protected, by request. A few places that run things by themselves are closed to sandboxed commands (shell profiles, LaunchAgents, `~/.ssh`, git's global settings).
+- A file written now can be run later outside the sandbox (git hook, package script).
+- `localhost` is reachable, so anything on this Mac that forwards to the internet is too.
+- The sandbox is `(allow default)` with denials. It is not a wall against a command written to get around it.
+- macOS only. Elsewhere the mode is not offered and the gate does not honour it.
+
+### Checked
+
+- 35 unit tests (`test/auto-local.test.ts`), among them Pi's real `bash` tool run under the sandbox with no model: local work and `localhost` succeed; a connection by address, a write to the settings folder and `open` are refused.
+- `npm run smoke` with the real Pi and model: a local command runs with no question; a socket to another address is refused; `curl` is asked about with the four answers and does not run when denied.
+
+### Not built
+
+- Asking per host while a command runs, without a re-run (needs a proxy in the server).
+- Editing the list of commands that fetch or send.
+- Limiting where sandboxed commands may write.
+
+
+## 20. Workspaces, threads and the knowledge base (2026-12-05)
+
+Asked for: several features in one repository at once, each in its own worktree; work across repositories; an
+explainer and artifacts (data flow, architecture, problems and solutions) for each conversation; quick
+navigation between them; seeing which folders a conversation deals with; snapshots and artifacts kept in the
+knowledge base; and one view of memory, context used and the explainer. Mock-ups were agreed first (five
+screens); this section is what was built from them.
+
+### The model
+
+- **Workspace**: a name and folders. **Thread**: one Pi session plus what Pi Desk adds to it (title, folders
+  with read or write, worktree, topic). **Artifacts**: files in the thread's work folder in the knowledge base.
+- **One `AgentHost` per open thread** (`thread-hub.ts`). `AgentHost` did not change shape: it is still one
+  conversation, one Pi, one working folder. The hub starts a host when a thread is first shown, keeps it
+  running in the background, and stops idle unwatched ones above four. Java analogy: a registry of actors with
+  lazy creation and idle eviction.
+- **The page shows one thread at a time.** The server sends `{kind: "hub"}` (the whole list and which thread
+  this page shows) before that thread's snapshot. A page that changes thread drops the old conversation until
+  the new snapshot arrives, so an action of the old thread can never be applied to the new one.
+- **A thread owns its folders, not the session.** The host's `folderStore` is an adapter onto the thread
+  record. The gate still reads a file, one per thread.
+- **Sessions from before** are taken in as threads the first time their folder is seen, with the folders the
+  old `folder-store.ts` remembered for them.
+
+### Decisions worth knowing
+
+- **A thread never uses Pi's `--continue`.** "The folder's last session" may be another thread's. A thread
+  resumes the session file it names, or starts a new session.
+- **Read-only is a rule of the policy, not of the list.** `policy.ts` takes `readOnly`; of all the folders a
+  path is in, the deepest decides, so the thread's work folder stays writable inside the project's read-only
+  notes folder. A damaged list closes every folder.
+- **Worktrees go beside the repository** (`../.worktrees/<repo>/<topic>`), never inside it, and are never
+  removed by Pi Desk.
+- **The snapshot holds no conversation.** The knowledge base's own rule is that unredacted conversations do not
+  belong in it. A snapshot is state: folders, branches, changed files, figures, artifacts, the user's note.
+- **Artifacts are written by Pi, on request, into a folder it may write in.** Pi Desk has no model. The request
+  is a visible message (`artifact-prompts.ts`).
+- **The explainer is a script, played in the page**, not a video file: scenes, lines and SVG pictures. A
+  finished `.mp4` beside the script is played instead when there is one.
+- **Narration is Kokoro `am_fenrir` or nothing.** Built per line, only for lines that changed, by a Python
+  process with the network off. No fallback voice.
+- **`/kb/<path>`** serves pictures, sound and video from the knowledge base and nothing else; never from a
+  `traces/` folder, a hidden file or through a link out of it; with a sandbox policy on the response.
+
+### A fault found with the real Pi
+
+- The thread's work folder was made after Pi had started. The header (computed fresh) said "write"; the gate's
+  file was from the start of the session and had only the notes folder, so the write was refused as read-only.
+  The gate's list is now brought up to date before every prompt and whenever the work folder is made
+  (`ThreadHub.syncFolders`). The unit tests had passed because they made the folder through the hub.
+
+### Review by four agents (2026-12-05)
+
+Four agents attacked the change, each from one side: security, lifecycle and races, the page, data on disk.
+Each wrote tests that proved its findings. What they found and what was done:
+
+| Found | Done |
+|---|---|
+| The server's `git status` ran `core.fsmonitor` from a `.git/config` Pi may write; `worktree add` ran `post-checkout` | git runs with both off, and with no network |
+| `TRACES/`, `VENDOR/`: a sealed, trace or read-only place reached in another spelling on a case-blind disk | Paths are compared in the disk's own spelling (`realpathSync.native`) |
+| Read-only was a deny list matched by string: a link, a stale list or a removed thread opened the folder | Turned round: writable only if the thread says so by name; an unknown thread closes everything; a stray entry in the gate's file closes everything |
+| A workspace made by name (no dialog) got the knowledge base project of that name; a title got an existing work folder to write in | In the app a workspace needs the dialog; a new topic never takes a folder that exists |
+| The first message, as the made-up title, became a folder name and a snapshot heading | Auto-titled threads are filed under a plain name |
+| Narration written through a link; an explainer read through one | Links are refused for the explainer folder and its audio |
+| ⌘↵ in a dialog also answered the permission question underneath | Shortcuts rest under a dialog and off the conversation view |
+| A thread opened while being archived; a second Pi started while the first was stopping; a viewer left behind by a closed socket; a prompt lost to eviction | Archived first, then stopped; no start while stopping; closed sockets show nothing; five seconds of grace after leaving |
+| A remote-only branch was made anew from local HEAD | Started from the remote branch, tracking it |
+| Changed files as git quotes them; a partial narration build replaced old sound; two scenes with one id | `status -z`; all lines checked before any is moved; ids made unique |
+| `workspaces.json` and `settings.json` were outside the sealed folder | Both are in it |
+
+Left as they are, and listed in the README's limits or here: no lock on `workspaces.json` between two windows;
+a half-failed two-worktree request leaves the first worktree (the message says so); checkboxes inside code
+fences are counted in `problems.md`; a worktree of a repository nested in another lands inside the outer one;
+dialogs have no focus trap; archived threads cannot be restored from the page.
+
+### Checked
+
+- `test/workspaces.test.ts`: the store, read-only folders in the policy and the gate's file, real git worktrees
+  in temporary repositories, the knowledge base listing and its refusals, snapshots, narration with a stand-in
+  for Kokoro, the hub with a scripted Pi (start, import, switching, eviction, archive, folders), and a page
+  over a real socket (`/kb/` included).
+- In the browser, against a scratch state folder and knowledge base, with the real Pi: new thread with a
+  worktree, switching threads, the overview, the knowledge base, ⌘K, a snapshot, narration built with the real
+  Kokoro, and Pi writing `problems.md` after the permission question.
+- `npm run app:check`, also with `--real-pi` and `--no-project --from-dock --real-pi`.
+
+### Not built
+
+- Reviewing what a thread wants to add to the project's DECISIONS and STATUS notes (in the mock-up).
+- Search inside memory files from ⌘K.
+- Rendering the explainer to a video file.
+- Removing a worktree or a branch from Pi Desk.
+- Read-only folders are not enforced on shell commands (see the README's limits).

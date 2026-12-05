@@ -110,7 +110,8 @@ function block(token: Tokens.Generic, key: number, ctx: Context): ReactNode {
 
 /** A list item's content: tight lists hold bare text, loose ones hold paragraphs. */
 function listItem(tokens: readonly Token[], ctx: Context): ReactNode[] {
-  return tokens.map((token, key) => (token.type === "text" ? <span key={key}>{(token as Tokens.Text).tokens ? inline((token as Tokens.Text).tokens ?? [], ctx) : linked((token as Tokens.Text).text, ctx)}</span> : block(token as Tokens.Generic, key, ctx)));
+  // A task item's "[x]" is drawn as the checkbox in front of it (see "list" above), not as text.
+  return tokens.filter((token) => token.type !== "checkbox").map((token, key) => (token.type === "text" ? <span key={key}>{(token as Tokens.Text).tokens ? inline((token as Tokens.Text).tokens ?? [], ctx) : linked((token as Tokens.Text).text, ctx)}</span> : block(token as Tokens.Generic, key, ctx)));
 }
 
 function inline(tokens: readonly Token[], ctx: Context): ReactNode[] {

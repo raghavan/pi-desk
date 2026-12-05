@@ -17,12 +17,18 @@
  * It fails closed. No UI, a cancelled dialog, an unexpected answer or an
  * exception in this code all end in "blocked".
  */
+import { dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { DECISION_STATUS_KEY, GATE_READY, GATE_STATUS_KEY, PERMISSION_CHOICES, encodeAsk, encodeDecision } from "../shared/permission-wire.ts";
-import type { GateDecision } from "../shared/permission-wire.ts";
+import { DECISION_STATUS_KEY, DEFAULT_CHOICES, GATE_READY, GATE_STATUS_KEY, encodeAsk, encodeDecision } from "../shared/permission-wire.ts";
+import type { GateDecision, PermissionAsk, PermissionChoice } from "../shared/permission-wire.ts";
+import { registerBash } from "./bash-tool.ts";
+import type { BashPlan } from "./bash-tool.ts";
 import { FOLDERS_FILE_ENV, readFolderList } from "./folder-list.ts";
 import type { FolderList } from "./folder-list.ts";
+import { PERMISSIONS_FILE_ENV, readPermissionSettings } from "./permission-settings.ts";
+import type { PermissionSettings } from "./permission-settings.ts";
 import { evaluate } from "./policy.ts";
+import { sandboxAvailable, sandboxProfile } from "./sandbox.ts";
 
 /** The parts of Pi's event and context this gate uses. Tests pass plain objects of this shape. */
 export interface GateEvent {
@@ -44,6 +50,18 @@ export interface GateContext {
   sessionManager: { getSessionId(): string };
 }
 
+/** What the gate needs from outside. Tests replace each; the defaults read what the server wrote. */
+export interface GateOptions {
+  /** The folders the user added to this session; read afresh for every call, so a folder added mid-run counts at once. */
+  foldersFor?: (sessionId: string) => FolderList;
+  /** The user's permission settings for the project in `cwd`, and where they are kept. Read afresh for every call too. */
+  settingsFor?: (cwd: string) => { settings: PermissionSettings; sealed: string[] };
+  /** Can a command be run with the internet off here? Without that, "auto-approve local" is not honoured. */
+  canSandbox?: boolean;
+  /** Told how each `bash` call that may run is to be run. `bash` refuses a call this was not told about. */
+  onBash?: (toolCallId: string, plan: BashPlan) => void;
+}
+
 export type GateResult = { block: true; reason: string } | undefined;
 
 const DENIED = "The user denied permission for this call. Do not retry it or try to reach the same result another way. Tell the user what you wanted to do and ask how to proceed.";
@@ -51,11 +69,18 @@ const DENIED = "The user denied permission for this call. Do not retry it or try
 /**
  * Build the handler. Standing grants live in this closure — in Pi's memory,
  * per session id — so they end when the Pi process ends and never touch disk.
+ * What the user saved for good ("always allow") is in the settings file, which
+ * the server writes; the gate only reads it.
  */
-export function createGate(
-  /** The folders the user added to this session; read afresh for every call, so a folder added mid-run counts at once. */
-  foldersFor: (sessionId: string) => FolderList = (sessionId) => readFolderList(process.env[FOLDERS_FILE_ENV], sessionId),
-): (event: GateEvent, ctx: GateContext) => Promise<GateResult> {
+export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: GateContext) => Promise<GateResult> {
+  const foldersFor = options.foldersFor ?? ((sessionId: string) => readFolderList(process.env[FOLDERS_FILE_ENV], sessionId));
+  const settingsFor =
+    options.settingsFor ??
+    ((cwd: string) => {
+      const file = process.env[PERMISSIONS_FILE_ENV];
+      return { settings: readPermissionSettings(file, cwd), sealed: file === undefined || file === "" ? [] : [dirname(file)] };
+    });
+  const canSandbox = options.canSandbox ?? sandboxAvailable();
   const grantsBySession = new Map<string, Set<string>>();
 
   return async function gate(event, ctx) {
@@ -71,7 +96,11 @@ export function createGate(
       let grants = grantsBySession.get(sessionId);
       if (!grants) grantsBySession.set(sessionId, (grants = new Set()));
 
-      const verdict = evaluate(event.toolName, event.input, { cwd: ctx.cwd, ...foldersFor(sessionId) }, grants);
+      const added = foldersFor(sessionId);
+      const { settings, sealed: settingsSealed } = settingsFor(ctx.cwd);
+      const sealed = [...added.sealed, ...settingsSealed];
+      const auto = settings.mode === "auto-local" && canSandbox ? { auto: { saved: new Set([...settings.projectRules, ...settings.globalRules]) } } : {};
+      const verdict = evaluate(event.toolName, event.input, { cwd: ctx.cwd, folders: added.folders, readOnly: added.readOnly ?? [], sealed, ...auto }, grants);
       if (verdict.action === "block") {
         report("blocked");
         return { block: true, reason: verdict.reason };
@@ -80,35 +109,48 @@ export function createGate(
       if ("path" in verdict && verdict.path !== undefined && typeof event.input === "object" && event.input !== null) {
         (event.input as { path?: string }).path = verdict.path;
       }
-      if (verdict.action === "allow") {
-        if (verdict.standing) report("standing");
+      /** Let the call run. A command is run with the internet off only when nobody was asked about it. */
+      const run = (decision: GateDecision | null, offline = false): GateResult => {
+        if (event.toolName === "bash") options.onBash?.(event.toolCallId, { profile: offline ? sandboxProfile({ sealed }) : null });
+        if (decision !== null) report(decision);
         return undefined;
+      };
+      if (verdict.action === "allow") {
+        if (verdict.auto === "local") return run("local", true);
+        if (verdict.auto === "change") return run("auto");
+        if (verdict.auto === "saved") return run("saved");
+        return run(verdict.standing ? "standing" : null);
       }
 
       if (!ctx.hasUI) {
         report("blocked");
         return { block: true, reason: "This call needs the user's permission and there is no way to ask." };
       }
-      const question =
-        verdict.kind === "change"
-          ? encodeAsk({ toolCallId: event.toolCallId, toolName: event.toolName, kind: "change", path: verdict.path })
-          : encodeAsk({ toolCallId: event.toolCallId, toolName: event.toolName, kind: "command", command: verdict.command });
-      const answer = await ctx.ui.select(question, [...PERMISSION_CHOICES], ctx.signal ? { signal: ctx.signal } : {});
+      const asking = { toolCallId: event.toolCallId, toolName: event.toolName };
+      let ask: PermissionAsk;
+      if (verdict.kind === "change") ask = { ...asking, kind: "change", path: verdict.path };
+      else if (verdict.kind === "command") ask = { ...asking, kind: "command", command: verdict.command };
+      else {
+        // An answer can be saved only when there is something to save, and never for a command that sends things out.
+        const choices: PermissionChoice[] = verdict.publish || verdict.rules.length === 0 ? ["once", "deny"] : ["once", "project", "all", "deny"];
+        ask = { ...asking, kind: "internet", command: verdict.command, publish: verdict.publish, names: verdict.names, rules: verdict.rules, choices };
+      }
+      const choices = ask.choices ?? DEFAULT_CHOICES;
+      const answer = await ctx.ui.select(encodeAsk(ask), [...choices], ctx.signal ? { signal: ctx.signal } : {});
+      const offered = choices.find((choice) => choice === answer);
 
-      if (answer === "once") {
-        report("once");
-        return undefined;
-      }
-      if (answer === "session") {
+      if (offered === "once") return run("once");
+      if (offered === "session" && "grant" in verdict) {
         grants.add(verdict.grant);
-        report("session");
-        return undefined;
+        return run("session");
       }
+      // Saved by the server before it passed the answer on; the next call reads it from the settings file.
+      if (offered === "project" || offered === "all") return run(offered);
       if (answer === undefined && ctx.signal?.aborted) {
         // The user pressed Stop, which is not an answer to this question: no decision to report.
         return { block: true, reason: "The run was stopped before the user answered." };
       }
-      // "deny", a dismissed dialog (undefined), or anything unexpected.
+      // "deny", a dismissed dialog (undefined), an answer that was not offered, or anything unexpected.
       report("denied");
       return { block: true, reason: DENIED };
     } catch (err) {
@@ -119,7 +161,9 @@ export function createGate(
 }
 
 export default function permissionGate(pi: ExtensionAPI): void {
-  const gate = createGate();
+  // `bash` is replaced by one that runs a call only as the gate said to (see `bash-tool.ts`).
+  const bash = registerBash(pi);
+  const gate = createGate({ onBash: bash.plan });
   pi.on("tool_call", (event, ctx) => gate(event, ctx));
   // Proof of life for the app, sent only after the handler above is registered.
   pi.on("session_start", (_event, ctx) => ctx.ui.setStatus(GATE_STATUS_KEY, GATE_READY));

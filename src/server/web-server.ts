@@ -33,12 +33,21 @@ import type { ClientMsg, ServerMsg } from "../shared/protocol.ts";
 import type { Query } from "../shared/queries.ts";
 import type { AgentHost } from "./agent-host.ts";
 import type { BlobStore } from "./blob-store.ts";
+import { KB_MIME, kbFile } from "./knowledge.ts";
+import type { ThreadHub } from "./thread-hub.ts";
 
 export const BIND_HOST = "127.0.0.1";
 
 export interface WebServerOptions {
   port: number;
-  agent: AgentHost;
+  /** The one conversation this server has, when it has no hub (the recording, `--ephemeral`, tests). */
+  agent?: AgentHost;
+  /** Workspaces and threads. With a hub, each page shows one of its threads and `agent` and `reader` are not used. */
+  hub?: ThreadHub;
+  /** Where image bytes are kept. With a hub every thread shares one store. Default: the agent's. */
+  blobs?: BlobStore;
+  /** The knowledge base folder, for the `/kb/` route. Without it that route answers 404. */
+  kbRoot?: string;
   /** Directory with the built browser bundle (production mode). */
   clientDir: string;
   /** Use Vite's dev middleware (hot reload) instead of the built bundle. */
@@ -52,7 +61,7 @@ export interface WebServerOptions {
    * may only ask for the dialog; it may not name a folder to add itself. When
    * it is not set (the browser form), the page sends the path.
    */
-  chooseFolder?: () => void;
+  chooseFolder?: (purpose?: string) => void;
 }
 
 /** The one thing the web server needs from the reader service. */
@@ -84,6 +93,8 @@ const MIME: Record<string, string> = {
 };
 
 export async function startWebServer(options: WebServerOptions): Promise<RunningWebServer> {
+  const blobs = options.blobs ?? options.agent?.blobs;
+  if (!blobs) throw new Error("startWebServer needs an agent or a blob store.");
   const token = options.token ?? randomBytes(24).toString("base64url");
   const server = createServer();
 
@@ -118,7 +129,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     if (req.method === "POST" && url.pathname === "/upload") {
       if (!hasSession(req)) return void sendText(res, 401, "Not signed in to this Pi Desk server.");
       if (!allowedOrigins.has(req.headers.origin ?? "")) return void sendText(res, 403, "Forbidden: unexpected Origin header.");
-      return void receiveUpload(req, res, options.agent.blobs);
+      return void receiveUpload(req, res, blobs);
     }
     if (req.method !== "GET" && req.method !== "HEAD") return void sendText(res, 405, "Method not allowed.");
 
@@ -135,7 +146,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       return void sendText(res, 401, "Pi Desk: open the link printed in the terminal where the server is running.");
     }
 
-    if (url.pathname.startsWith("/blob/")) return void serveBlob(options.agent.blobs, url.pathname.slice("/blob/".length), req, res);
+    if (url.pathname.startsWith("/blob/")) return void serveBlob(blobs, url.pathname.slice("/blob/".length), req, res);
+    if (url.pathname.startsWith("/kb/")) return void serveKbFile(options.kbRoot, url.pathname.slice("/kb/".length), req, res);
     if (vite) return void vite(req, res, () => sendText(res, 404, "Not found."));
     serveStatic(options.clientDir, url.pathname, res);
   });
@@ -153,7 +165,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       socket.destroy();
       return;
     }
-    wss.handleUpgrade(req, socket, head, (ws) => attachClient(ws, options.agent, options.reader, options.chooseFolder));
+    wss.handleUpgrade(req, socket, head, (ws) => attachClient(ws, options));
   });
 
   return {
@@ -169,80 +181,291 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   };
 }
 
-/** Wire one browser socket to the agent host. */
-function attachClient(ws: WebSocket, agent: AgentHost, reader: QueryAnswerer | undefined, chooseFolder: (() => void) | undefined): void {
+/** Thrown where a message needs a thread and the page is showing none. */
+const NO_THREAD = "No thread is open. Choose one in the sidebar.";
+const NO_HUB = "This server runs one conversation only: it has no workspaces or threads.";
+
+/**
+ * Wire one browser socket. With a hub, the socket shows one thread at a time
+ * and can move to another; without one it is tied to the single agent host.
+ */
+function attachClient(ws: WebSocket, options: WebServerOptions): void {
+  const hub = options.hub;
   const send = (msg: ServerMsg) => {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
   };
 
-  const { snapshot, unsubscribe } = agent.subscribe(send);
-  send(snapshot);
+  /** The thread this page shows, its host, and the way to stop listening to it. */
+  let threadId: string | null = null;
+  let agent: AgentHost | null = hub ? null : (options.agent ?? null);
+  let unsubscribe: () => void = () => undefined;
 
-  ws.on("close", unsubscribe);
-  ws.on("error", unsubscribe);
+  const listen = (host: AgentHost) => {
+    const subscription = host.subscribe(send);
+    unsubscribe = subscription.unsubscribe;
+    send(subscription.snapshot);
+  };
+  const sendHub = () => {
+    if (hub) send({ kind: "hub", hub: hub.state(), current: threadId });
+  };
+  /** Move this page to another thread. Throws, and changes nothing, if the thread cannot be opened. */
+  let closed = false;
+  const show = (id: string) => {
+    if (!hub) throw new Error(NO_HUB);
+    // The page went away while its request was being worked on (a worktree takes a moment): nobody is there to show it to.
+    if (closed) return;
+    if (id === threadId) return;
+    const host = hub.enter(id);
+    unsubscribe();
+    if (threadId !== null) hub.leave(threadId);
+    threadId = id;
+    agent = host;
+    sendHub();
+    listen(host);
+  };
+
+  let stopHub: () => void = () => undefined;
+  if (hub) {
+    const front = hub.front();
+    try {
+      if (front !== null) show(front);
+    } catch {
+      // The thread it would open on cannot be opened (its folder is gone): the page shows the list instead.
+    }
+    if (threadId === null) sendHub();
+    // Only now: opening the thread changes the list, and the page's first word about it must name the thread it shows.
+    stopHub = hub.subscribe((state) => send({ kind: "hub", hub: state, current: threadId }));
+  } else if (agent) listen(agent);
+
+  const close = () => {
+    closed = true;
+    unsubscribe();
+    stopHub();
+    if (hub && threadId !== null) hub.leave(threadId);
+    threadId = null;
+    unsubscribe = () => undefined;
+    stopHub = () => undefined;
+  };
+  ws.on("close", close);
+  ws.on("error", close);
+
+  const context: ClientContext = {
+    options,
+    send,
+    show,
+    agent: () => {
+      if (!agent) throw new Error(NO_THREAD);
+      return agent;
+    },
+    threadId: () => threadId,
+  };
   ws.on("message", (data, isBinary) => {
     const msg = isBinary ? null : parseClientMsg(data.toString());
     if (msg === null) return; // ignore anything that is not a valid intent
-    if (msg.kind === "query") void answerQuery(msg.reqId, msg.query, agent, reader, send);
-    else void handleClientMsg(msg, agent, send, chooseFolder);
+    if (msg.kind === "query") void answerQuery(msg.reqId, msg.query, context);
+    else void handleClientMsg(msg, context);
   });
 }
 
-/** A question from the reader: exactly one `answer` goes back, whatever happens. */
-async function answerQuery(reqId: string, query: Query, agent: AgentHost, reader: QueryAnswerer | undefined, send: (msg: ServerMsg) => void): Promise<void> {
+/** What handling one page's message needs to know about that page. */
+interface ClientContext {
+  options: WebServerOptions;
+  send: (msg: ServerMsg) => void;
+  show: (threadId: string) => void;
+  /** The host of the thread the page shows. Throws when it shows none. */
+  agent: () => AgentHost;
+  threadId: () => string | null;
+}
+
+/** The hub and the thread shown, for messages that are about a thread's place in the knowledge base. */
+function hubAndThread(context: ClientContext): { hub: ThreadHub; threadId: string } {
+  const hub = context.options.hub;
+  if (!hub) throw new Error(NO_HUB);
+  const threadId = context.threadId();
+  if (threadId === null) throw new Error(NO_THREAD);
+  return { hub, threadId };
+}
+
+/** A question from the page: exactly one `answer` goes back, whatever happens. */
+async function answerQuery(reqId: string, query: Query, context: ClientContext): Promise<void> {
+  const { options, send } = context;
   try {
-    // Questions about the session go to the agent host; questions about files and code to the reader.
     let data: unknown;
-    if (query.type === "sessions") data = await agent.listSessions();
-    else if (query.type === "models") data = await agent.listModels();
-    else if (reader) data = await reader.answer(query);
-    else throw new Error("The reader is not available in this server.");
+    switch (query.type) {
+      // Questions about the session go to the agent host.
+      case "sessions":
+        data = await context.agent().listSessions();
+        break;
+      case "models":
+        data = await context.agent().listModels();
+        break;
+      // Questions about workspaces, threads and the knowledge base go to the hub.
+      case "overview": {
+        const { hub, threadId } = hubAndThread(context);
+        data = await hub.overview(threadId);
+        break;
+      }
+      case "artifacts": {
+        if (!options.hub) throw new Error(NO_HUB);
+        data = query.scope === "all" ? options.hub.artifacts() : options.hub.artifacts(hubAndThread(context).threadId);
+        break;
+      }
+      case "artifact":
+        if (!options.hub) throw new Error(NO_HUB);
+        data = options.hub.artifactText(query.path);
+        break;
+      case "explainer":
+        if (!options.hub) throw new Error(NO_HUB);
+        data = query.rel === undefined ? options.hub.explainer(hubAndThread(context).threadId) : options.hub.explainer(undefined, query.rel);
+        break;
+      case "folder_facts":
+        if (!options.hub) throw new Error(NO_HUB);
+        data = await options.hub.folderFacts(query.path);
+        break;
+      // Questions about files and code go to the reader of the thread shown.
+      default: {
+        const threadId = context.threadId();
+        const reader = options.hub ? (threadId !== null ? options.hub.readerOf(threadId) : undefined) : options.reader;
+        if (!reader) throw new Error("The reader is not available in this server.");
+        data = await reader.answer(query);
+      }
+    }
     send({ kind: "answer", reqId, ok: true, data });
   } catch (err) {
     send({ kind: "answer", reqId, ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 }
 
-async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, agent: AgentHost, send: (msg: ServerMsg) => void, chooseFolder: (() => void) | undefined): Promise<void> {
-  if (msg.kind === "resync") return send(agent.snapshot());
+/** In the app a folder is named by the app's dialog, never by the page. */
+const USE_DIALOG = "Use the button: the app asks which folder.";
+const NO_DIALOG = "There is no folder dialog here. Type the folder's path instead.";
+
+async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, context: ClientContext): Promise<void> {
+  const { options, send } = context;
+  const { chooseFolder, hub } = options;
+  if (msg.kind === "resync") {
+    // The hub first: the page must know which thread the snapshot is of.
+    if (hub) send({ kind: "hub", hub: hub.state(), current: context.threadId() });
+    try {
+      send(context.agent().snapshot());
+    } catch {
+      // No thread is shown: there is no conversation to send.
+    }
+    return;
+  }
+  const needHub = (): ThreadHub => {
+    if (!hub) throw new Error(NO_HUB);
+    return hub;
+  };
   try {
     switch (msg.kind) {
-      case "prompt":
-        await agent.prompt(msg.text, msg.images ?? []);
+      case "prompt": {
+        const threadId = context.threadId();
+        if (hub && threadId !== null) hub.syncFolders(threadId);
+        await context.agent().prompt(msg.text, msg.images ?? []);
         break;
+      }
       case "abort":
-        await agent.abort();
+        await context.agent().abort();
         break;
       case "restart_agent":
-        await agent.restart();
+        await context.agent().restart();
         break;
       case "permission":
-        agent.answerPermission(msg.requestId, msg.choice);
+        context.agent().answerPermission(msg.requestId, msg.choice);
         break;
+      // With threads, a thread is its session: changing the session under it would leave two threads naming one file.
       case "new_session":
-        await agent.newSession();
+        if (hub) throw new Error("Start a new thread instead (⌘N): each thread has its own session.");
+        await context.agent().newSession();
         break;
       case "switch_session":
-        await agent.switchSession(msg.path);
+        if (hub) throw new Error("Open the other thread in the sidebar instead: each thread has its own session.");
+        await context.agent().switchSession(msg.path);
         break;
       case "set_model":
-        await agent.setModel(msg.provider, msg.modelId);
+        await context.agent().setModel(msg.provider, msg.modelId);
         break;
       case "set_thinking":
-        await agent.setThinkingLevel(msg.level);
+        await context.agent().setThinkingLevel(msg.level);
         break;
-      case "choose_folder":
-        if (!chooseFolder) throw new Error("There is no folder dialog here. Type the folder's path instead.");
-        chooseFolder();
+      case "choose_folder": {
+        if (!chooseFolder) throw new Error(NO_DIALOG);
+        context.agent(); // there must be a conversation to add it to
+        const threadId = context.threadId();
+        chooseFolder(threadId === null ? undefined : `thread:${threadId}`);
         break;
+      }
       case "add_folder":
-        // In the app the path comes from the app's dialog, never from the page.
         if (chooseFolder) throw new Error("Use the Add folder button: the app asks which folder.");
-        agent.addFolder(msg.path);
+        context.agent().addFolder(msg.path);
         break;
       case "remove_folder":
-        agent.removeFolder(msg.path);
+        context.agent().removeFolder(msg.path);
         break;
+      case "set_permission_mode":
+        context.agent().setPermissionMode(msg.mode, msg.asDefault === true);
+        break;
+      case "remove_permission_rule":
+        context.agent().removePermissionRule(msg.scope, msg.rule);
+        break;
+
+      case "open_thread":
+        context.show(msg.threadId);
+        break;
+      case "create_thread":
+        context.show(await needHub().createThread({ workspaceId: msg.workspaceId, title: msg.title, folders: msg.folders }));
+        break;
+      case "rename_thread":
+        needHub().renameThread(msg.threadId, msg.title);
+        break;
+      case "archive_thread":
+        await needHub().archiveThread(msg.threadId);
+        break;
+      case "set_folder_access":
+        needHub().setFolderAccess(hubAndThread(context).threadId, msg.path, msg.access);
+        break;
+      case "create_workspace":
+        // In the app a workspace begins with a folder chosen in the dialog. One made from a name alone would get
+        // the knowledge base project of that name, and with it its notes, with no dialog at all.
+        if (chooseFolder) throw new Error(USE_DIALOG);
+        needHub().createWorkspace(msg.name, msg.folder === undefined ? [] : [msg.folder]);
+        break;
+      case "rename_workspace":
+        needHub().renameWorkspace(msg.workspaceId, msg.name);
+        break;
+      case "remove_workspace":
+        needHub().removeWorkspace(msg.workspaceId);
+        break;
+      case "choose_workspace_folder":
+        needHub();
+        if (!chooseFolder) throw new Error(NO_DIALOG);
+        chooseFolder(msg.workspaceId === undefined ? "new-workspace" : `workspace:${msg.workspaceId}`);
+        break;
+      case "add_workspace_folder":
+        if (chooseFolder) throw new Error(USE_DIALOG);
+        needHub().addWorkspaceFolder(msg.workspaceId, msg.path);
+        break;
+      case "remove_workspace_folder":
+        needHub().removeWorkspaceFolder(msg.workspaceId, msg.path);
+        break;
+      case "save_snapshot": {
+        const { hub: h, threadId } = hubAndThread(context);
+        const file = await h.saveSnapshot(threadId, msg.note);
+        h.hostOf(threadId)?.notice("info", `Snapshot saved to the knowledge base: ${file}`);
+        break;
+      }
+      case "make_artifact": {
+        const { hub: h, threadId } = hubAndThread(context);
+        await h.makeArtifact(threadId, msg.artifact);
+        break;
+      }
+      case "build_narration": {
+        const { hub: h, threadId } = hubAndThread(context);
+        const built = await h.narrate(threadId);
+        h.hostOf(threadId)?.notice("info", built.spoken === 0 ? "The explainer's narration was already up to date." : `Narration built: ${built.spoken} ${built.spoken === 1 ? "line" : "lines"} spoken with Kokoro (am_fenrir).`);
+        break;
+      }
     }
     send({ kind: "result", reqId: msg.reqId, ok: true });
   } catch (err) {
@@ -329,6 +552,59 @@ function serveBlob(blobs: BlobStore, id: string, req: IncomingMessage, res: Serv
     "Content-Security-Policy": "default-src 'none'; sandbox",
   });
   res.end(req.method === "HEAD" ? undefined : image.bytes);
+}
+
+/**
+ * One picture, sound or video file from the knowledge base. Only those kinds
+ * (see `KB_MIME`), only files really inside it, and nothing the response
+ * carries may run: an SVG opened directly is shown with scripts off.
+ * `Range` is honoured so that a video can be scrubbed.
+ */
+function serveKbFile(kbRoot: string | undefined, encoded: string, req: IncomingMessage, res: ServerResponse): void {
+  let rel: string;
+  try {
+    rel = decodeURIComponent(encoded);
+  } catch {
+    return sendText(res, 400, "Bad request.");
+  }
+  const type = KB_MIME[extname(rel).toLowerCase()];
+  const file = kbRoot === undefined || type === undefined || rel.startsWith("/") ? null : kbFile(kbRoot, rel);
+  if (file === null || type === undefined) return sendText(res, 404, "Not found.");
+  let size: number;
+  try {
+    size = statSync(file).size;
+  } catch {
+    return sendText(res, 404, "Not found."); // gone since it was looked up
+  }
+  const headers: Record<string, string | number> = {
+    "Content-Type": type,
+    "Accept-Ranges": "bytes",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  };
+  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
+  if (range && (range[1] !== "" || range[2] !== "") && size > 0) {
+    // "a-b", "a-" (from a to the end) or "-n" (the last n bytes).
+    const start = range[1] === "" ? Math.max(0, size - Number(range[2])) : Number(range[1]);
+    const end = range[1] === "" || range[2] === "" ? size - 1 : Math.min(Number(range[2]), size - 1);
+    if (start > end || start >= size) {
+      res.writeHead(416, { "Content-Range": `bytes */${size}` });
+      return void res.end();
+    }
+    res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": end - start + 1 });
+    if (req.method === "HEAD") return void res.end();
+    return void pipeFile(file, res, { start, end });
+  }
+  res.writeHead(200, { ...headers, "Content-Length": size });
+  if (req.method === "HEAD") return void res.end();
+  pipeFile(file, res);
+}
+
+/** Send a file's bytes. A file that goes away or cannot be read ends the response; it must not end the server. */
+function pipeFile(file: string, res: ServerResponse, range?: { start: number; end: number }): void {
+  const stream = createReadStream(file, range);
+  stream.on("error", () => res.destroy());
+  res.on("close", () => stream.destroy());
+  stream.pipe(res);
 }
 
 function sendText(res: ServerResponse, status: number, text: string): void {

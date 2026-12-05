@@ -12,13 +12,16 @@
  * `dispatch`, and Node's single thread gives us what `synchronized` would.
  */
 import { BlobStore } from "./blob-store.ts";
-import { DECISION_STATUS_KEY, GATE_READY, GATE_STATUS_KEY, decodeAsk, decodeDecision } from "../shared/permission-wire.ts";
-import type { PermissionChoice } from "../shared/permission-wire.ts";
+import { DECISION_STATUS_KEY, DEFAULT_CHOICES, GATE_READY, GATE_STATUS_KEY, decodeAsk, decodeDecision } from "../shared/permission-wire.ts";
+import type { PermissionChoice, PermissionMode, RuleScope } from "../shared/permission-wire.ts";
 import type { PiRecord, RpcExtensionUIRequest, RpcSessionState } from "../shared/pi-records.ts";
 import { PROTOCOL_VERSION } from "../shared/protocol.ts";
 import type { ServerMsg } from "../shared/protocol.ts";
 import { appReducer } from "../shared/state/app-reducer.ts";
 import { FOLDERS_FILE_ENV, MAX_FOLDERS, checkFolder, writeFolderList } from "../pi-extension/folder-list.ts";
+import { PERMISSIONS_FILE_ENV, changePermissionSettings, readPermissionSettings } from "../pi-extension/permission-settings.ts";
+import type { PermissionSettings, SettingsChange } from "../pi-extension/permission-settings.ts";
+import { sandboxAvailable } from "../pi-extension/sandbox.ts";
 import { formatFolderNote } from "../shared/folders.ts";
 import { initialAppState } from "../shared/state/app-state.ts";
 import type { ModelsAnswer, SessionSummary } from "../shared/queries.ts";
@@ -51,8 +54,21 @@ export interface AgentHostOptions {
   foldersFile?: string;
   /** Remembers each session's folders between runs. Without it they last as long as this process. */
   folderStore?: { load(sessionId: string): string[]; save(sessionId: string, folders: readonly string[]): void };
+  /**
+   * Which of these added folders may be read but not changed, asked each time the list is written for the gate.
+   * Given the list (real paths) so that the answer can be "all but the ones I know to be writable". Default: none.
+   */
+  readOnlyFolders?: (folders: readonly string[]) => readonly string[];
   /** Told the new list whenever it changes (the reader lists the folders' files). */
   onFolders?: (folders: readonly string[]) => void;
+  /**
+   * Where the permission mode and the saved "always allow" answers are kept
+   * (see `permission-settings.ts`). The gate reads the same file. Without it
+   * every change and command is asked about, as if the mode were "ask".
+   */
+  permissionsFile?: string;
+  /** Can commands be run with the internet off on this machine? Default: whether macOS's sandbox is there. */
+  canSandbox?: boolean;
 }
 
 /** How much of a session's first message is sent to the browser as a reminder of what it was about. */
@@ -92,6 +108,7 @@ export class AgentHost {
       ...(options.noFolder ? { noFolder: true } : {}),
       ...(options.folderDialog ? { folderDialog: true } : {}),
     });
+    this.state = { ...this.state, permissionSetup: this.permissionSetup(readPermissionSettings(options.permissionsFile, options.projectDir)) };
   }
 
   // ---- subscriptions ------------------------------------------------------
@@ -137,7 +154,12 @@ export class AgentHost {
         command: launch.command,
         args: launch.args,
         // The gate inside Pi reads the added folders from this file.
-        env: { ...launch.env, ...(this.options.foldersFile !== undefined ? { [FOLDERS_FILE_ENV]: this.options.foldersFile } : {}) },
+        env: {
+          ...launch.env,
+          ...(this.options.foldersFile !== undefined ? { [FOLDERS_FILE_ENV]: this.options.foldersFile } : {}),
+          // ... and the permission mode and saved answers from this one.
+          ...(this.options.permissionsFile !== undefined ? { [PERMISSIONS_FILE_ENV]: this.options.permissionsFile } : {}),
+        },
         cwd: this.options.projectDir,
         ...(this.options.spawn ? { spawn: this.options.spawn } : {}),
         ...(this.options.shutdownGraceMs !== undefined ? { shutdownGraceMs: this.options.shutdownGraceMs } : {}),
@@ -300,7 +322,13 @@ export class AgentHost {
   answerPermission(requestId: string, choice: PermissionChoice): void {
     const pi = this.readyPi();
     // With two tabs open, the first answer wins.
-    if (!this.state.permissions.some((open) => open.requestId === requestId)) throw new HostError("That question is no longer open.");
+    const open = this.state.permissions.find((request) => request.requestId === requestId);
+    if (!open) throw new HostError("That question is no longer open.");
+    if (!(open.choices ?? DEFAULT_CHOICES).includes(choice)) throw new HostError("That is not one of the answers to this question.");
+    if (choice === "project" || choice === "all") {
+      // Saved before the gate hears the answer, so the gate's next reading of the file already has it.
+      this.changePermissions({ type: "add_rules", scope: choice, rules: open.rules ?? [] });
+    }
     pi.sendUiResponse({ type: "extension_ui_response", id: requestId, value: choice });
     this.dispatch({ type: "permission_closed", requestId });
   }
@@ -311,6 +339,42 @@ export class AgentHost {
   /** Show a line in the conversation that is not from Pi (for example why a folder could not be added). */
   notice(level: "info" | "warning" | "error", text: string): void {
     this.dispatch({ type: "notice", level, text });
+  }
+
+  // ---- permission mode and saved answers --------------------------------------
+
+  /**
+   * Choose how this project asks. Allowed at any time, also while Pi is
+   * working: the gate reads the settings before every tool call. With
+   * `asDefault` it sets what a project starts with when nothing was chosen for
+   * it, and leaves this project as it is.
+   */
+  setPermissionMode(mode: PermissionMode, asDefault = false): void {
+    if (mode === "auto-local" && !this.canSandbox()) throw new HostError("Auto-approve local needs macOS's sandbox, which is not available here.");
+    this.changePermissions(asDefault ? { type: "default_mode", mode } : { type: "mode", mode });
+  }
+
+  /** Forget one saved "always allow". */
+  removePermissionRule(scope: RuleScope, rule: string): void {
+    this.changePermissions({ type: "remove_rule", scope, rule });
+  }
+
+  private canSandbox(): boolean {
+    return this.options.canSandbox ?? sandboxAvailable();
+  }
+
+  /** The one place the settings change: the file first, so the state never claims what the gate would not honour. */
+  private changePermissions(change: SettingsChange): void {
+    if (this.options.permissionsFile === undefined) throw new HostError("This server was started without a place to keep permission settings.");
+    const settings = changePermissionSettings(this.options.permissionsFile, this.options.projectDir, change);
+    this.dispatch({ type: "permission_setup", setup: this.permissionSetup(settings) });
+  }
+
+  private permissionSetup(settings: PermissionSettings): AppState["permissionSetup"] {
+    const autoAvailable = this.options.permissionsFile !== undefined && this.canSandbox();
+    // A mode that cannot be honoured here is shown as what the gate will actually do.
+    const honoured = (mode: PermissionMode): PermissionMode => (autoAvailable ? mode : "ask");
+    return { autoAvailable, mode: honoured(settings.mode), defaultMode: honoured(settings.defaultMode), projectRules: settings.projectRules, globalRules: settings.globalRules };
   }
 
   // ---- folders added to the conversation -------------------------------------
@@ -349,8 +413,9 @@ export class AgentHost {
 
   /** The one place the list changes: the gate's file first, so the state never claims a folder the gate would refuse. */
   private setFolders(sessionId: string, folders: string[]): void {
-    if (this.options.foldersFile !== undefined) writeFolderList(this.options.foldersFile, sessionId, folders);
+    // The store first: who decides what is read-only (a thread) must know the folder before the gate's file is written.
     this.options.folderStore?.save(sessionId, folders);
+    if (this.options.foldersFile !== undefined) writeFolderList(this.options.foldersFile, sessionId, folders, this.readOnlyAmong(folders));
     this.dispatch({ type: "folders_changed", folders });
     this.options.onFolders?.(folders);
   }
@@ -365,9 +430,24 @@ export class AgentHost {
     });
     this.foldersSession = sessionId;
     this.foldersTold = ""; // a freshly opened session is told again with its next prompt
-    writeFolderList(this.options.foldersFile, sessionId, folders);
+    writeFolderList(this.options.foldersFile, sessionId, folders, this.readOnlyAmong(folders));
     if (JSON.stringify(folders) !== JSON.stringify(this.state.folders)) this.dispatch({ type: "folders_changed", folders });
     this.options.onFolders?.(folders);
+  }
+
+  /**
+   * The folders this session should have were changed from outside (a thread's
+   * folders, or which of them are read-only): read them again from the store
+   * and tell the gate. Pi hears of it with its next prompt. Does nothing until
+   * a session is open; opening one reads the store anyway.
+   */
+  reloadFolders(): void {
+    if (this.state.agent.phase === "ready") this.restoreFolders();
+  }
+
+  private readOnlyAmong(folders: readonly string[]): string[] {
+    const closed = this.options.readOnlyFolders?.(folders) ?? [];
+    return folders.filter((folder) => closed.includes(folder));
   }
 
   private idlePi(): PiProcess {

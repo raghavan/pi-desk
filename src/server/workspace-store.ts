@@ -1,0 +1,203 @@
+/**
+ * Workspaces and threads, as they are remembered between runs.
+ *
+ * One JSON file in Pi Desk's settings folder. Pi's session files stay where
+ * Pi keeps them; a thread only names its session file. Every change reads the
+ * file, applies the change and writes it back (write beside it, then rename),
+ * so a Pi Desk window sees what another one saved before. There is no lock:
+ * two windows saving within the same few milliseconds can lose one change.
+ *
+ * Reading is forgiving in one direction only: a record that does not have the
+ * expected shape is dropped, never guessed at. A file that cannot be read at
+ * all is treated as empty for reading, and is NOT overwritten: it is moved
+ * aside first, so a damaged file can still be looked at.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, NO_FOLDER_WORKSPACE } from "../shared/hub.ts";
+import type { FolderAccess } from "../shared/hub.ts";
+
+export interface StoredWorkspace {
+  id: string;
+  name: string;
+  folders: string[];
+  kbProject: string;
+}
+
+export interface StoredFolder {
+  path: string;
+  access: FolderAccess;
+  /** `path` is a worktree made for the thread. */
+  worktree?: { repo: string; branch: string };
+}
+
+export interface StoredThread {
+  id: string;
+  workspaceId: string;
+  title: string;
+  /** The title was made up (from the first message, or a session's name): the first real message may still replace "New thread". */
+  titleAuto?: boolean;
+  /** The work folder's name in the knowledge base, once decided. It does not change when the thread is renamed. */
+  topic?: string;
+  created: string;
+  lastActive: string;
+  /** Pi's working folder: a real path, or "" for a thread that has none (it runs in Pi Desk's own empty folder). */
+  cwd: string;
+  /** Set when `cwd` is a worktree made for the thread. */
+  worktree?: { repo: string; branch: string };
+  /** The other folders the thread may use. */
+  extras: StoredFolder[];
+  sessionFile?: string;
+  sessionId?: string;
+  /** Something was said in it. An unused thread's session file need not exist; a used one's must. */
+  used?: boolean;
+  /** Hidden from the lists. The session, its files and its artifacts are left as they are. */
+  archived?: boolean;
+}
+
+export interface StoreData {
+  workspaces: StoredWorkspace[];
+  threads: StoredThread[];
+}
+
+const VERSION = 1;
+/** Threads kept; beyond this the archived, then the least recently active, are forgotten. */
+export const MAX_THREADS = 2000;
+
+export class WorkspaceStore {
+  private readonly file: string;
+
+  constructor(file: string) {
+    this.file = file;
+  }
+
+  read(): StoreData {
+    return parse(this.readRaw());
+  }
+
+  /** Apply `change` to the stored data and save the result. Returns what was saved. */
+  mutate(change: (data: StoreData) => void): StoreData {
+    const raw = this.readRaw();
+    const data = parse(raw);
+    // A file that is there but is not ours to read is kept, not replaced.
+    if (raw !== null && !looksLikeOurs(raw)) {
+      try {
+        renameSync(this.file, `${this.file}.unreadable-${Date.now()}`);
+      } catch {
+        // If it cannot be moved it is overwritten below; there is nothing else to do with it.
+      }
+    }
+    change(data);
+    trim(data);
+    mkdirSync(dirname(this.file), { recursive: true });
+    const next = `${this.file}.next-${process.pid}`;
+    writeFileSync(next, `${JSON.stringify({ version: VERSION, ...data }, null, 1)}\n`, { mode: 0o600 });
+    renameSync(next, this.file);
+    return data;
+  }
+
+  private readRaw(): string | null {
+    try {
+      return existsSync(this.file) ? readFileSync(this.file, "utf8") : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function looksLikeOurs(raw: string): boolean {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return isRecord(value) && Array.isArray(value["workspaces"]) && Array.isArray(value["threads"]);
+  } catch {
+    return false;
+  }
+}
+
+function parse(raw: string | null): StoreData {
+  const empty: StoreData = { workspaces: [], threads: [] };
+  if (raw === null) return empty;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return empty;
+  }
+  if (!isRecord(value) || !Array.isArray(value["workspaces"]) || !Array.isArray(value["threads"])) return empty;
+  const ids = new Set<string>();
+  const workspaces = value["workspaces"].flatMap((entry) => {
+    const workspace = parseWorkspace(entry);
+    if (!workspace || ids.has(workspace.id)) return []; // two windows can each have added the same one
+    ids.add(workspace.id);
+    return [workspace];
+  });
+  const known = new Set([NO_FOLDER_WORKSPACE, ...workspaces.map((w) => w.id)]);
+  const seen = new Set<string>();
+  const threads = value["threads"].flatMap((entry) => {
+    const thread = parseThread(entry);
+    if (!thread || !known.has(thread.workspaceId) || seen.has(thread.id)) return [];
+    seen.add(thread.id);
+    return [thread];
+  });
+  return { workspaces, threads };
+}
+
+const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const isId = (value: unknown): value is string => typeof value === "string" && ID.test(value);
+const isPath = (value: unknown): value is string => typeof value === "string" && value.startsWith("/") && value.length <= 4096 && !value.includes("\0");
+const isText = (value: unknown, max: number): value is string => typeof value === "string" && value.trim() !== "" && value.length <= max;
+const isTime = (value: unknown): value is string => typeof value === "string" && !Number.isNaN(Date.parse(value));
+
+function parseWorkspace(value: unknown): StoredWorkspace | null {
+  if (!isRecord(value) || !isId(value["id"]) || value["id"] === NO_FOLDER_WORKSPACE || !isText(value["name"], MAX_TITLE_CHARS) || !Array.isArray(value["folders"])) return null;
+  const kbProject = typeof value["kbProject"] === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value["kbProject"]) ? value["kbProject"] : null;
+  if (kbProject === null) return null;
+  return { id: value["id"], name: value["name"], folders: [...new Set(value["folders"].filter(isPath))], kbProject };
+}
+
+function parseWorktree(value: unknown): { repo: string; branch: string } | undefined {
+  return isRecord(value) && isPath(value["repo"]) && isText(value["branch"], 200) ? { repo: value["repo"], branch: value["branch"] } : undefined;
+}
+
+function parseThread(value: unknown): StoredThread | null {
+  if (!isRecord(value) || !isId(value["id"]) || !isId(value["workspaceId"]) || !isText(value["title"], MAX_TITLE_CHARS)) return null;
+  if (!isTime(value["created"]) || !isTime(value["lastActive"])) return null;
+  const cwd = value["cwd"] === "" ? "" : isPath(value["cwd"]) ? value["cwd"] : null;
+  if (cwd === null) return null;
+  const extras: StoredFolder[] = [];
+  for (const entry of Array.isArray(value["extras"]) ? value["extras"].slice(0, MAX_THREAD_FOLDERS) : []) {
+    if (!isRecord(entry) || !isPath(entry["path"]) || extras.some((e) => e.path === entry["path"])) continue;
+    const worktree = parseWorktree(entry["worktree"]);
+    // Anything but an explicit "write" is read-only: a damaged record must not widen what Pi may change.
+    extras.push({ path: entry["path"], access: entry["access"] === "write" ? "write" : "read", ...(worktree ? { worktree } : {}) });
+  }
+  const worktree = parseWorktree(value["worktree"]);
+  const topic = typeof value["topic"] === "string" && /^[a-z0-9][a-z0-9-]{0,79}$/.test(value["topic"]) ? value["topic"] : undefined;
+  return {
+    id: value["id"],
+    workspaceId: value["workspaceId"],
+    title: value["title"],
+    ...(value["titleAuto"] === true ? { titleAuto: true } : {}),
+    ...(topic !== undefined ? { topic } : {}),
+    created: value["created"],
+    lastActive: value["lastActive"],
+    cwd,
+    ...(worktree && cwd !== "" ? { worktree } : {}),
+    extras,
+    ...(isPath(value["sessionFile"]) ? { sessionFile: value["sessionFile"] } : {}),
+    ...(isText(value["sessionId"], 200) ? { sessionId: value["sessionId"] } : {}),
+    ...(value["used"] === true ? { used: true } : {}),
+    ...(value["archived"] === true ? { archived: true } : {}),
+  };
+}
+
+function trim(data: StoreData): void {
+  if (data.threads.length <= MAX_THREADS) return;
+  const byAge = data.threads.slice().sort((a, b) => Number(a.archived === true) - Number(b.archived === true) || Date.parse(b.lastActive) - Date.parse(a.lastActive));
+  const keep = new Set(byAge.slice(0, MAX_THREADS).map((thread) => thread.id));
+  data.threads = data.threads.filter((thread) => keep.has(thread.id));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

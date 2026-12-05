@@ -34,7 +34,7 @@ export interface ServerOptions {
   /** Where the server keeps what it remembers between runs. */
   stateDir?: string;
   /** The page asked for the folder dialog ("Add folder"). */
-  onChooseFolder?: () => void;
+  onChooseFolder?: (purpose?: string) => void;
   /** Receives everything the server prints (for the log file). */
   onOutput?: (text: string) => void;
   startupTimeoutMs?: number;
@@ -46,8 +46,8 @@ export interface RunningServer {
   projectDir: string;
   /** The server's process id (the agent and the language server are its children). */
   pid: number | null;
-  /** Add a folder the user chose in the app's dialog to the conversation. */
-  addFolder(path: string): void;
+  /** Pass on a folder the user chose in the app's dialog, with what the server said it was for. */
+  addFolder(path: string, purpose?: string): void;
   /** Resolves when the process has gone, however that happened. */
   exited: Promise<{ code: number | null; signal: string | null }>;
   /** Ask it to shut down (it stops Pi first), and force it if it does not. */
@@ -115,11 +115,11 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
     child.on("message", (message: unknown) => {
       if (!isToParent(message)) return;
       if (message.type === "failed") return fail(message.message);
-      if (message.type === "choose-folder") return void options.onChooseFolder?.();
+      if (message.type === "choose-folder") return void options.onChooseFolder?.(message.purpose);
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      const addFolder = (path: string) => void (child.connected && child.send({ type: "add-folder", path }));
+      const addFolder = (path: string, purpose?: string) => void (child.connected && child.send({ type: "add-folder", path, ...(purpose !== undefined ? { purpose } : {}) }));
       resolve({ url: message.url, projectDir: message.projectDir, pid: child.pid ?? null, addFolder, exited, stop });
     });
     // Exited before saying "ready": its last words are the best explanation there is.

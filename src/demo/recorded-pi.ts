@@ -18,7 +18,7 @@
  */
 import { readFileSync } from "node:fs";
 import { createJsonlFramer, serializeJsonLine } from "../server/transport/jsonl.ts";
-import { DECISION_STATUS_KEY, GATE_READY, GATE_STATUS_KEY, PERMISSION_CHOICES, encodeAsk, encodeDecision } from "../shared/permission-wire.ts";
+import { DECISION_STATUS_KEY, GATE_READY, GATE_STATUS_KEY, DEFAULT_CHOICES, encodeAsk, encodeDecision } from "../shared/permission-wire.ts";
 import type { GateDecision } from "../shared/permission-wire.ts";
 
 type Json = Record<string, unknown>;
@@ -108,7 +108,7 @@ function ask(start: Json): Promise<GateDecision> {
       ? encodeAsk({ toolCallId, toolName, kind: "command", command: args.command ?? "" })
       : encodeAsk({ toolCallId, toolName, kind: "change", path: args.path ?? "" });
   const id = `demo-dialog-${++dialogs}`;
-  send({ type: "extension_ui_request", id, method: "select", title: question, options: [...PERMISSION_CHOICES] });
+  send({ type: "extension_ui_request", id, method: "select", title: question, options: [...DEFAULT_CHOICES] });
   return new Promise((resolve) => {
     asking = {
       id,

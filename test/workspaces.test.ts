@@ -1,0 +1,1491 @@
+/**
+ * Workspaces, threads and the knowledge base: the store, the git worktrees,
+ * read-only folders in the policy, the artifact listing, and the hub that
+ * ties them to one Pi per thread. No model and no real Pi: the hub's hosts
+ * run a scripted stand-in.
+ */
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
+import { readFolderList, writeFolderList } from "../src/pi-extension/folder-list.ts";
+import { evaluate } from "../src/pi-extension/policy.ts";
+import type { PolicyEnv } from "../src/pi-extension/policy.ts";
+import { AgentHost } from "../src/server/agent-host.ts";
+import { BlobStore } from "../src/server/blob-store.ts";
+import { kbFile, listArtifacts, readArtifactText, readExplainer, resolveKbRoot, saveSnapshot, workDir } from "../src/server/knowledge.ts";
+import { NARRATION_VOICE, buildNarration, findKokoroPython } from "../src/server/narration.ts";
+import type { RunPython } from "../src/server/narration.ts";
+import { contextParts, memoryFiles } from "../src/server/overview.ts";
+import type { StoredSession } from "../src/server/session-list.ts";
+import { ThreadHub, activityOf } from "../src/server/thread-hub.ts";
+import type { HostSpec } from "../src/server/thread-hub.ts";
+import { startWebServer } from "../src/server/web-server.ts";
+import type { RunningWebServer } from "../src/server/web-server.ts";
+import { MAX_THREADS, WorkspaceStore } from "../src/server/workspace-store.ts";
+import { addWorktree, changedFiles, currentBranch, folderFacts, worktreePath } from "../src/server/worktrees.ts";
+import { artifactPrompt } from "../src/shared/artifact-prompts.ts";
+import { DEFAULT_THREAD_TITLE, NO_FOLDER_WORKSPACE, isBranchName, parseExplainerScript, readingSeconds, slugify, titleFromMessage } from "../src/shared/hub.ts";
+import type { HubState } from "../src/shared/hub.ts";
+import { parseClientMsg, parseServerMsg } from "../src/shared/protocol.ts";
+import type { ServerMsg } from "../src/shared/protocol.ts";
+import { parseQuery } from "../src/shared/queries.ts";
+import { initialAppState } from "../src/shared/state/app-state.ts";
+import { initialUiState, uiReducer } from "../src/client/state/ui-reducer.ts";
+import { assistantMessage, userMessage } from "./helpers/events.ts";
+import { fakeSpawner, flush, until } from "./helpers/fake-child.ts";
+import type { FakeChild } from "./helpers/fake-child.ts";
+
+let base: string;
+beforeEach(() => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), "pi-desk-ws-")));
+});
+afterEach(() => {
+  rmSync(base, { recursive: true, force: true });
+});
+
+const dir = (...parts: string[]): string => {
+  const path = join(base, ...parts);
+  mkdirSync(path, { recursive: true });
+  return path;
+};
+const file = (path: string, text: string): string => {
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, text);
+  return path;
+};
+
+/** A git repository with one commit, in `base/<name>`. */
+function repo(name: string): string {
+  const path = dir(name);
+  const git = (...args: string[]) => execFileSync("git", ["-C", path, "-c", "user.name=Test", "-c", "user.email=test", "-c", "commit.gpgsign=false", ...args], { stdio: "pipe" });
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(path, "a.txt"), "a\n");
+  git("add", "a.txt");
+  git("commit", "-q", "-m", "first");
+  return path;
+}
+
+// ---- small pure things ---------------------------------------------------------
+
+describe("names", () => {
+  it("makes a folder name out of a title", () => {
+    expect(slugify("Offline save & sync!")).toBe("offline-save-sync");
+    expect(slugify("  ")).toBe("thread");
+    expect(slugify("../../etc/passwd")).toBe("etc-passwd");
+    expect(slugify("one two three four five six seven eight")).toBe("one-two-three-four-five-six");
+    expect(slugify("Ünïcödé")).toMatch(/^[a-z0-9-]+$/);
+  });
+
+  it("takes a thread's title from the first message, without what the app put in front", () => {
+    expect(titleFromMessage('[Folders added to this conversation: "/x". Files in them need their full path.]\n\n[Viewing src/a.ts:3]\n\nWhy is this slow?\nmore')).toBe("Why is this slow?");
+    expect(titleFromMessage("x".repeat(200)).length).toBeLessThanOrEqual(70);
+    expect(titleFromMessage("")).toBe("");
+  });
+
+  it("accepts ordinary branch names and nothing that git would read as something else", () => {
+    for (const good of ["feat/offline-sync", "fix-1", "release/1.2.x"]) expect(isBranchName(good), good).toBe(true);
+    for (const bad of ["", "-b", "--upload-pack=x", "a..b", "a b", "/a", "a/", "a.lock", "a//b", "a~1", "a:b", "a\nb", "a."]) expect(isBranchName(bad), JSON.stringify(bad)).toBe(false);
+  });
+});
+
+describe("the explainer script", () => {
+  it("keeps what is well formed and drops the rest", () => {
+    const parsed = parseExplainerScript({
+      title: "T",
+      scenes: [
+        { id: "one", title: "One", image: "one.svg", beats: [{ text: "Hello." }, { text: "" }, { text: "Pi Desk.", say: "Pie Desk." }, "junk"] },
+        { id: "one", title: "", beats: [{ text: "Same id." }] },
+        { id: "Bad Id", image: "../../secret.svg", beats: [{ text: "x" }] },
+        { id: "empty", beats: [] },
+      ],
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.script.scenes.map((s) => s.id)).toEqual(["one", "scene-2", "scene-3"]);
+    expect(parsed.script.scenes[0]?.beats).toEqual([{ text: "Hello." }, { text: "Pi Desk.", say: "Pie Desk." }]);
+    expect(parsed.script.scenes[0]?.image).toBe("one.svg");
+    expect(parsed.script.scenes[2]?.image).toBeUndefined(); // a picture may only be a plain file name beside the script
+    expect(parsed.script.scenes[1]?.title).toBe("Scene 2");
+  });
+
+  it("says why something is not a script", () => {
+    expect(parseExplainerScript(null).ok).toBe(false);
+    expect(parseExplainerScript({ scenes: "x" }).ok).toBe(false);
+    expect(parseExplainerScript({ scenes: [{ beats: [] }] })).toEqual({ ok: false, problem: "script.json has no scene with a line to say." });
+  });
+
+  it("gives a silent line time to be read", () => {
+    expect(readingSeconds("One.")).toBe(2.5);
+    expect(readingSeconds("word ".repeat(26))).toBeCloseTo(10, 0);
+    expect(readingSeconds("word ".repeat(500))).toBe(14);
+  });
+});
+
+// ---- the store ------------------------------------------------------------------
+
+describe("the workspace store", () => {
+  const thread = (id: string, extra: object = {}) => ({ id, workspaceId: "w", title: "T", created: "2026-01-01T00:00:00.000Z", lastActive: "2026-01-01T00:00:00.000Z", cwd: "/p", extras: [], ...extra });
+  const workspace = { id: "w", name: "W", folders: ["/p"], kbProject: "w" };
+
+  it("is empty when there is no file, and round-trips what it saved", () => {
+    const store = new WorkspaceStore(join(base, "state", "workspaces.json"));
+    expect(store.read()).toEqual({ workspaces: [], threads: [] });
+    store.mutate((data) => {
+      data.workspaces.push(workspace);
+      data.threads.push(thread("t1", { extras: [{ path: "/q", access: "read" }], worktree: { repo: "/r", branch: "b" }, topic: "x", sessionFile: "/s.jsonl", sessionId: "s" }));
+    });
+    const again = new WorkspaceStore(join(base, "state", "workspaces.json")).read();
+    expect(again.workspaces).toEqual([workspace]);
+    expect(again.threads[0]).toMatchObject({ id: "t1", topic: "x", extras: [{ path: "/q", access: "read" }], worktree: { repo: "/r", branch: "b" }, sessionFile: "/s.jsonl" });
+  });
+
+  it("drops records that are not what it wrote, and never widens access", () => {
+    const path = file(join(base, "workspaces.json"), JSON.stringify({ workspaces: [workspace, { id: "../x", name: "bad", folders: [], kbProject: "x" }, { id: "none", name: "reserved", folders: [], kbProject: "x" }, { id: "k", name: "bad project", folders: [], kbProject: "../../x" }], threads: [thread("t1", { extras: [{ path: "/q", access: "admin" }, { path: "relative", access: "write" }] }), thread("t1"), thread("t2", { workspaceId: "gone" }), thread("t3", { cwd: "relative" }), thread("t4", { topic: "../up" }), { id: "t5" }] }));
+    const data = new WorkspaceStore(path).read();
+    expect(data.workspaces.map((w) => w.id)).toEqual(["w"]);
+    expect(data.threads.map((t) => t.id)).toEqual(["t1", "t4"]);
+    expect(data.threads[0]?.extras).toEqual([{ path: "/q", access: "read" }]); // unknown access is read-only
+    expect(data.threads[1]?.topic).toBeUndefined();
+  });
+
+  it("moves a file it cannot read aside instead of overwriting it", () => {
+    const path = file(join(base, "workspaces.json"), "{ this is not json");
+    const store = new WorkspaceStore(path);
+    expect(store.read()).toEqual({ workspaces: [], threads: [] });
+    store.mutate((data) => void data.workspaces.push(workspace));
+    expect(store.read().workspaces).toHaveLength(1);
+    const kept = readdirSync(base).find((name) => name.startsWith("workspaces.json.unreadable-"));
+    expect(kept && readFileSync(join(base, kept), "utf8")).toBe("{ this is not json");
+  });
+
+  it("sees a change another process made between two of its own", () => {
+    const path = join(base, "workspaces.json");
+    const a = new WorkspaceStore(path);
+    const b = new WorkspaceStore(path);
+    a.mutate((data) => void data.workspaces.push(workspace));
+    b.mutate((data) => void data.threads.push(thread("from-b")));
+    a.mutate((data) => void data.threads.push(thread("from-a")));
+    expect(a.read().threads.map((t) => t.id)).toEqual(["from-b", "from-a"]);
+  });
+
+  it("forgets the archived and the oldest first when there are too many", () => {
+    const store = new WorkspaceStore(join(base, "workspaces.json"));
+    const saved = store.mutate((data) => {
+      data.workspaces.push(workspace);
+      data.threads.push(thread("archived", { archived: true, lastActive: "2027-01-01T00:00:00.000Z" }), thread("oldest", { lastActive: "2020-01-01T00:00:00.000Z" }));
+      for (let i = 0; i < MAX_THREADS - 1; i++) data.threads.push(thread(`t${i}`));
+    });
+    expect(saved.threads).toHaveLength(MAX_THREADS);
+    expect(saved.threads.some((t) => t.id === "archived")).toBe(false);
+    expect(saved.threads.some((t) => t.id === "oldest")).toBe(true);
+  });
+});
+
+// ---- read-only folders ------------------------------------------------------------
+
+describe("a folder added for reading only", () => {
+  const none: ReadonlySet<string> = new Set();
+  let env: PolicyEnv;
+  let project: string;
+  let notes: string;
+  let work: string;
+
+  beforeEach(() => {
+    project = dir("project");
+    notes = dir("kb", "projects", "p");
+    work = dir("kb", "projects", "p", "work", "t");
+    file(join(notes, "CONTEXT.md"), "c");
+    env = { cwd: project, home: dir("home"), folders: [notes, work], readOnly: [notes] };
+  });
+
+  it("may be read", () => {
+    expect(evaluate("read", { path: join(notes, "CONTEXT.md") }, env, none)).toMatchObject({ action: "allow" });
+    expect(evaluate("grep", { pattern: "x", path: notes }, env, none)).toMatchObject({ action: "allow" });
+  });
+
+  it("may not be changed, with or without a standing grant, in either mode", () => {
+    const target = { path: join(notes, "CONTEXT.md"), content: "x" };
+    for (const tool of ["write", "edit"]) {
+      expect(evaluate(tool, target, env, none)).toMatchObject({ action: "block" });
+      expect(evaluate(tool, target, env, new Set(["change"]))).toMatchObject({ action: "block" });
+      expect(evaluate(tool, target, { ...env, auto: { saved: new Set() } }, none)).toMatchObject({ action: "block" });
+    }
+    const verdict = evaluate("write", target, env, none);
+    expect(verdict.action === "block" && verdict.reason).toContain("reading only");
+  });
+
+  it("does not close a folder for writing that lies inside it", () => {
+    expect(evaluate("write", { path: join(work, "problems.md"), content: "x" }, env, none)).toMatchObject({ action: "ask", kind: "change" });
+    expect(evaluate("write", { path: join(work, "new", "deep", "file.md"), content: "x" }, env, none)).toMatchObject({ action: "ask" });
+  });
+
+  it("leaves the project folder and ordinary added folders writable", () => {
+    expect(evaluate("write", { path: "a.ts", content: "x" }, env, none)).toMatchObject({ action: "ask" });
+    const other = dir("other");
+    expect(evaluate("write", { path: join(other, "a.ts"), content: "x" }, { ...env, folders: [notes, other] }, none)).toMatchObject({ action: "ask" });
+  });
+
+  it("is judged by where the path really is, not by its spelling", () => {
+    symlinkSync(notes, join(project, "link"));
+    // Through the project by name, into the read-only folder in fact.
+    expect(evaluate("write", { path: join(project, "link", "CONTEXT.md"), content: "x" }, env, none)).toMatchObject({ action: "block" });
+    // A new file in a new folder below the read-only one.
+    expect(evaluate("write", { path: join(notes, "new", "x.md"), content: "x" }, env, none)).toMatchObject({ action: "block" });
+    expect(evaluate("write", { path: join(notes, "work", "..", "CONTEXT.md"), content: "x" }, env, none)).toMatchObject({ action: "block" });
+  });
+
+  it("is carried by the gate's file, and a damaged list closes every folder", () => {
+    const list = join(dir("private"), "folders.json");
+    const home = dir("home");
+    writeFolderList(list, "s1", [notes, work], [notes]);
+    expect(readFolderList(list, "s1", home)).toMatchObject({ folders: [notes, work], readOnly: [notes] });
+    // A read-only entry that is not among the folders is damage (the server never writes one): everything is closed.
+    writeFolderList(list, "s1", [work], [notes]);
+    expect(readFolderList(list, "s1", home).readOnly).toEqual([work]);
+    writeFileSync(list, JSON.stringify({ sessionId: "s1", folders: [notes, work], readOnly: [42] }));
+    expect(readFolderList(list, "s1", home).readOnly).toEqual([notes, work]);
+    writeFileSync(list, JSON.stringify({ sessionId: "s1", folders: [notes, work], readOnly: "all of them" }));
+    expect(readFolderList(list, "s1", home).readOnly).toEqual([notes, work]);
+    // Written before read-only folders existed: none are.
+    writeFileSync(list, JSON.stringify({ sessionId: "s1", folders: [notes] }));
+    expect(readFolderList(list, "s1", home).readOnly).toEqual([]);
+  });
+});
+
+// ---- git ------------------------------------------------------------------------
+
+describe("worktrees", () => {
+  it("tells a repository's top folder from a plain folder and from a folder inside one", async () => {
+    const r = repo("repo");
+    expect(await folderFacts(r)).toMatchObject({ repo: true, branch: "main", name: "repo" });
+    expect(await folderFacts(dir("plain"))).toMatchObject({ repo: false });
+    expect((await folderFacts(dir("repo", "sub"))).repo).toBe(false);
+    const empty = dir("empty");
+    execFileSync("git", ["-C", empty, "init", "-q"], { stdio: "pipe" });
+    expect((await folderFacts(empty)).repo).toBe(false); // nothing to check out a second time
+  });
+
+  it("makes a worktree beside the repository on a new branch, and reports what changed in it", async () => {
+    const r = repo("repo");
+    const path = worktreePath(r, "offline-sync");
+    expect(path).toBe(join(base, ".worktrees", "repo", "offline-sync"));
+    const made = await addWorktree(r, path, "feat/offline-sync");
+    expect(made).toBe(path);
+    expect(readFileSync(join(made, "a.txt"), "utf8")).toBe("a\n");
+    expect(await currentBranch(made)).toBe("feat/offline-sync");
+    expect(await currentBranch(r)).toBe("main"); // the repository itself is left where it was
+    expect(await changedFiles(made)).toEqual([]);
+    writeFileSync(join(made, "b.txt"), "b");
+    writeFileSync(join(made, "a.txt"), "changed");
+    expect((await changedFiles(made))?.sort()).toEqual(["a.txt", "b.txt"]);
+    expect(await changedFiles(r)).toEqual([]);
+    expect(await changedFiles(dir("plain"))).toBeUndefined();
+  });
+
+  it("checks out a branch that exists, and refuses one that is checked out elsewhere", async () => {
+    const r = repo("repo");
+    execFileSync("git", ["-C", r, "branch", "existing"], { stdio: "pipe" });
+    await addWorktree(r, worktreePath(r, "one"), "existing");
+    await expect(addWorktree(r, worktreePath(r, "two"), "existing")).rejects.toThrow(/already checked out/);
+    await expect(addWorktree(r, worktreePath(r, "three"), "main")).rejects.toThrow(/already checked out/);
+  });
+
+  it("refuses a branch name that is an option, and a place that is taken", async () => {
+    const r = repo("repo");
+    await expect(addWorktree(r, worktreePath(r, "x"), "--detach")).rejects.toThrow(/branch name/);
+    await expect(addWorktree(r, worktreePath(r, "x"), "a b")).rejects.toThrow(/branch name/);
+    const taken = dir(".worktrees", "repo", "taken");
+    await expect(addWorktree(r, taken, "feat/x")).rejects.toThrow(/already exists/);
+    expect(existsSync(join(taken, "a.txt"))).toBe(false);
+  });
+});
+
+// ---- the knowledge base -----------------------------------------------------------
+
+describe("the knowledge base", () => {
+  let kb: string;
+  let work: string;
+  beforeEach(() => {
+    kb = dir("kb");
+    work = dir("kb", "projects", "reader", "work", "offline-sync");
+    file(join(work, "explainer", "script.json"), JSON.stringify({ title: "Offline", scenes: [{ id: "one", title: "One", beats: [{ text: "A." }, { text: "B." }] }, { id: "two", title: "Two", beats: [{ text: "C." }] }] }));
+    file(join(work, "explainer", "one.svg"), "<svg/>");
+    file(join(work, "diagrams", "data-flow.svg"), "<svg/>");
+    file(join(work, "diagrams", "data-flow.md"), "# Data flow\n\nkey");
+    file(join(work, "problems.md"), "# Problems and solutions\n\n- [x] Save lost offline → queue\n- [X] Queue order → oldest first\n- [ ] Conflicts → open\n");
+    file(join(work, "snapshots", "2026-12-05-1120.md"), "# Snapshot: Offline\n");
+    file(join(work, "README.md"), "no heading here");
+    file(join(work, "mocks", "screen.html"), "<p>mock</p>");
+    file(join(work, "traces", "2026-12-05-session.md"), "# a conversation");
+    file(join(work, ".hidden.md"), "# hidden");
+    file(join(work, "big.bin"), "x");
+  });
+
+  it("uses the folder it is told, then the shared one, then its own", () => {
+    const before = process.env["PI_DESK_KB_DIR"];
+    try {
+      process.env["PI_DESK_KB_DIR"] = "/chosen";
+      expect(resolveKbRoot("/state", dir("home"))).toBe("/chosen");
+      delete process.env["PI_DESK_KB_DIR"];
+      expect(resolveKbRoot("/state", dir("home"))).toBe("/state/knowledge");
+      dir("home", "llm-knowledge");
+      expect(resolveKbRoot("/state", join(base, "home"))).toBe(join(base, "home", "llm-knowledge"));
+    } finally {
+      if (before === undefined) delete process.env["PI_DESK_KB_DIR"];
+      else process.env["PI_DESK_KB_DIR"] = before;
+    }
+  });
+
+  it("lists a work folder's artifacts by kind, and never a trace or a hidden file", () => {
+    const found = listArtifacts(kb, { project: "reader", topic: "offline-sync" });
+    const byRel = Object.fromEntries(found.map((a) => [a.rel.replace("projects/reader/work/offline-sync/", ""), a]));
+    expect(Object.keys(byRel).sort()).toEqual(["README.md", "diagrams/data-flow.md", "diagrams/data-flow.svg", "explainer/script.json", "mocks/screen.html", "problems.md", "snapshots/2026-12-05-1120.md"]);
+    expect(byRel["explainer/script.json"]).toMatchObject({ kind: "explainer", view: "explainer", title: "Offline", detail: "2 scenes" });
+    expect(byRel["diagrams/data-flow.svg"]).toMatchObject({ kind: "diagram", view: "image", title: "Data flow" });
+    expect(byRel["diagrams/data-flow.md"]).toMatchObject({ kind: "diagram", view: "markdown", title: "Data flow" });
+    expect(byRel["problems.md"]).toMatchObject({ kind: "problems", detail: "2 solved · 1 open" });
+    expect(byRel["snapshots/2026-12-05-1120.md"]).toMatchObject({ kind: "snapshot", title: "Snapshot: Offline" });
+    expect(byRel["README.md"]).toMatchObject({ kind: "note", title: "README (offline-sync)" });
+    expect(byRel["mocks/screen.html"]).toMatchObject({ kind: "note", view: "text" });
+    for (const artifact of found) expect(artifact).toMatchObject({ project: "reader", topic: "offline-sync" });
+  });
+
+  it("lists every project's work folders, and survives a knowledge base that is not there", () => {
+    file(join(kb, "projects", "other", "work", "t", "problems.md"), "- [ ] one");
+    file(join(kb, "projects", "other", "CONTEXT.md"), "not an artifact: not in a work folder");
+    expect(new Set(listArtifacts(kb).map((a) => `${a.project}/${a.topic}`))).toEqual(new Set(["reader/offline-sync", "other/t"]));
+    expect(listArtifacts(join(base, "nowhere"))).toEqual([]);
+  });
+
+  it("does not follow a link out of the knowledge base", () => {
+    const outside = file(join(dir("outside"), "secret.md"), "# secret");
+    symlinkSync(outside, join(work, "linked.md"));
+    symlinkSync(join(base, "outside"), join(kb, "projects", "reader", "work", "linked-topic"));
+    expect(listArtifacts(kb).some((a) => a.title === "secret" || a.topic === "linked-topic")).toBe(false);
+    expect(kbFile(kb, "projects/reader/work/offline-sync/linked.md")).toBeNull();
+    expect(kbFile(kb, "projects/reader/work/linked-topic/secret.md")).toBeNull();
+    expect(() => readArtifactText(kb, outside)).toThrow(/not in the knowledge base/);
+  });
+
+  it("gives the page only regular files inside it, never traces or hidden files", () => {
+    expect(kbFile(kb, "projects/reader/work/offline-sync/diagrams/data-flow.svg")).toBe(join(work, "diagrams", "data-flow.svg"));
+    expect(kbFile(kb, join(work, "problems.md"))).toBe(join(work, "problems.md"));
+    for (const bad of ["../outside/secret.md", "projects/reader/work/offline-sync/traces/2026-12-05-session.md", "projects/reader/work/offline-sync/.hidden.md", "projects/reader/work/offline-sync", "", "projects/reader/work/offline-sync/nothing.md", "/etc/hosts", "a\0b"]) {
+      expect(kbFile(kb, bad), JSON.stringify(bad)).toBeNull();
+    }
+    expect(readArtifactText(kb, join(work, "problems.md")).text).toContain("Save lost offline");
+    expect(() => readArtifactText(kb, join(work, "diagrams", "data-flow.svg"))).toThrow(/not text/);
+    expect(() => readArtifactText(kb, join(work, "traces", "2026-12-05-session.md"))).toThrow(/not in the knowledge base/);
+  });
+
+  it("writes snapshots side by side, never one over another", () => {
+    const now = new Date(2026, 11, 5, 11, 20);
+    const first = saveSnapshot(work, "one", now);
+    const second = saveSnapshot(work, "two", now);
+    expect(first).toBe(join(work, "snapshots", "2026-12-05-1120-2.md")); // the fixture already has 1120
+    expect(second).toBe(join(work, "snapshots", "2026-12-05-1120-3.md"));
+    expect(readFileSync(join(work, "snapshots", "2026-12-05-1120.md"), "utf8")).toBe("# Snapshot: Offline\n");
+    expect(readFileSync(first, "utf8")).toBe("one");
+  });
+
+  it("reads an explainer with the sound that is still current", () => {
+    file(join(work, "explainer", "audio", "one.1.wav"), "RIFF");
+    file(join(work, "explainer", "audio", "one.2.wav"), "RIFF");
+    file(join(work, "explainer", "audio", "timeline.json"), JSON.stringify({ voice: NARRATION_VOICE, lines: { "one.1": { seconds: 1.5, text: "A." }, "one.2": { seconds: 2, text: "an older wording" }, "two.1": { seconds: 1, text: "C." } } }));
+    file(join(work, "explainer", "final.mp4"), "video");
+    const found = readExplainer(work);
+    expect(found.script?.scenes).toHaveLength(2);
+    expect(found.audio).toEqual({ "one.1": { file: "audio/one.1.wav", seconds: 1.5 } }); // one.2 changed since; two.1 has no file
+    expect(found.video).toBe("final.mp4");
+    expect(readExplainer(dir("empty")).script).toBeNull();
+    file(join(work, "explainer", "script.json"), "{ not json");
+    expect(readExplainer(work)).toMatchObject({ script: null, problem: "script.json is not valid JSON." });
+  });
+});
+
+describe("narration", () => {
+  const script = { title: "T", scenes: [{ id: "one", title: "One", beats: [{ text: "Pi Desk.", say: "Pie Desk." }, { text: "Second." }] }] };
+  /** Stands in for Kokoro: writes each requested file and reports its length. */
+  const speaker = (calls: string[][]): RunPython => async (_python, args) => {
+    calls.push([...args]);
+    const jobs = JSON.parse(readFileSync(String(args[2]), "utf8")) as Array<{ id: string; text: string; out: string }>;
+    for (const job of jobs) writeFileSync(job.out, `sound of ${job.text}`);
+    return { ok: true, stdout: `loading model\n${jobs.map((job) => JSON.stringify({ id: job.id, seconds: 1.25 })).join("\n")}\n`, stderr: "" };
+  };
+
+  it("speaks each line once with the one voice, and only what changed after that", async () => {
+    const explainer = dir("work", "explainer");
+    const calls: string[][] = [];
+    expect(await buildNarration(explainer, script, "/python", speaker(calls))).toEqual({ spoken: 2, kept: 0 });
+    expect(calls[0]?.[0]).toBe("-I");
+    expect(calls[0]?.[3]).toBe("am_fenrir");
+    expect(readFileSync(join(explainer, "audio", "one.1.wav"), "utf8")).toBe("sound of Pie Desk."); // the spoken spelling
+    expect(JSON.parse(readFileSync(join(explainer, "audio", "timeline.json"), "utf8"))).toEqual({ voice: "am_fenrir", lines: { "one.1": { seconds: 1.25, text: "Pie Desk." }, "one.2": { seconds: 1.25, text: "Second." } } });
+
+    expect(await buildNarration(explainer, script, "/python", speaker(calls))).toEqual({ spoken: 0, kept: 2 });
+    expect(calls).toHaveLength(1); // nothing to say: Kokoro was not started
+
+    const changed = { ...script, scenes: [{ ...script.scenes[0]!, beats: [script.scenes[0]!.beats[0]!, { text: "Second, reworded." }] }] };
+    expect(await buildNarration(explainer, changed, "/python", speaker(calls))).toEqual({ spoken: 1, kept: 1 });
+    expect(readFileSync(join(explainer, "audio", "one.2.wav"), "utf8")).toBe("sound of Second, reworded.");
+  });
+
+  it("fails without touching the old sound, and says no other voice was used", async () => {
+    const explainer = dir("work", "explainer");
+    await buildNarration(explainer, script, "/python", speaker([]));
+    const changed = { ...script, scenes: [{ ...script.scenes[0]!, beats: [{ text: "New." }, { text: "Second." }] }] };
+    const broken: RunPython = async () => ({ ok: false, stdout: "", stderr: "Traceback\nModuleNotFoundError: No module named 'kokoro'" });
+    await expect(buildNarration(explainer, changed, "/python", broken)).rejects.toThrow(/No module named 'kokoro'.*No other voice was used/);
+    const silent: RunPython = async () => ({ ok: true, stdout: "", stderr: "" });
+    await expect(buildNarration(explainer, changed, "/python", silent)).rejects.toThrow(/did not produce/);
+    expect(readFileSync(join(explainer, "audio", "one.1.wav"), "utf8")).toBe("sound of Pie Desk.");
+    expect(readExplainer(join(explainer, "..")).audio).toEqual({});
+  });
+
+  it("needs to be told which Python has Kokoro", () => {
+    const before = process.env["PI_DESK_KOKORO_PYTHON"];
+    delete process.env["PI_DESK_KOKORO_PYTHON"];
+    try {
+      const state = dir("state");
+      expect(findKokoroPython(state)).toMatchObject({ ok: false });
+      const python = file(join(base, "venv", "bin", "python"), "");
+      writeFileSync(join(state, "settings.json"), JSON.stringify({ kokoroPython: python }));
+      expect(findKokoroPython(state)).toEqual({ ok: true, python });
+      writeFileSync(join(state, "settings.json"), JSON.stringify({ kokoroPython: join(base, "gone") }));
+      expect(findKokoroPython(state)).toMatchObject({ ok: false, problem: expect.stringContaining("was not found") });
+      writeFileSync(join(state, "settings.json"), JSON.stringify({ kokoroPython: "python3" })); // not a full path: not looked up on the PATH
+      expect(findKokoroPython(state).ok).toBe(false);
+    } finally {
+      if (before !== undefined) process.env["PI_DESK_KOKORO_PYTHON"] = before;
+    }
+  });
+});
+
+describe("the overview's figures", () => {
+  it("finds the files Pi reads by itself, outermost first, then the project notes", () => {
+    const home = dir("home");
+    const project = dir("home", "code", "app");
+    file(join(home, ".pi", "agent", "AGENTS.md"), "x".repeat(400));
+    file(join(home, "AGENTS.md"), "x".repeat(800));
+    file(join(project, "CLAUDE.md"), "x".repeat(40));
+    file(join(project, "AGENTS.md"), "x".repeat(80)); // in one folder AGENTS.md comes before CLAUDE.md
+    const notes = dir("kb", "projects", "app");
+    file(join(notes, "CONTEXT.md"), "x".repeat(4000));
+    file(join(notes, "STATUS.md"), "x");
+    const before = process.env["PI_CODING_AGENT_DIR"];
+    delete process.env["PI_CODING_AGENT_DIR"];
+    try {
+      const files = memoryFiles(project, notes, home);
+      expect(files.map((f) => [f.name, f.from, f.how, f.tokens])).toEqual([
+        ["AGENTS.md", "Pi settings", "loaded", 100],
+        ["AGENTS.md", "home folder", "loaded", 200],
+        ["AGENTS.md", "app", "loaded", 20],
+        ["CONTEXT.md", "knowledge base", "available", 1000],
+        ["STATUS.md", "knowledge base", "available", 0],
+      ]);
+      expect(memoryFiles(project, null, home).every((f) => f.how === "loaded")).toBe(true);
+    } finally {
+      if (before !== undefined) process.env["PI_CODING_AGENT_DIR"] = before;
+    }
+  });
+
+  it("splits the context it can see and calls the rest system and tools", () => {
+    const state = initialAppState({ cwd: "/p" });
+    state.timeline.push({ kind: "user", id: "1", text: "x".repeat(400) }, { kind: "assistant", id: "2", status: "complete", blocks: [{ type: "text", text: "x".repeat(800) }] });
+    state.tools["a"] = { toolCallId: "a", name: "read", status: "done", output: "x".repeat(4000), clippedChars: 0, images: 0 };
+    state.tools["b"] = { toolCallId: "b", name: "bash", status: "done", output: "x".repeat(40), clippedChars: 0, images: 0 };
+    const memory = [{ path: "/a", name: "AGENTS.md", from: "p", how: "loaded" as const, tokens: 500 }, { path: "/b", name: "CONTEXT.md", from: "knowledge base", how: "available" as const, tokens: 9000 }];
+    expect(contextParts(state, memory, 5000)).toEqual([
+      { label: "System and tools", tokens: 5000 - 500 - 300 - 1000 - 10 },
+      { label: "Memory files", tokens: 500 }, // only what Pi loads itself
+      { label: "Conversation", tokens: 300 },
+      { label: "Files read", tokens: 1000 },
+      { label: "Other tool results", tokens: 10 },
+    ]);
+    // Pi has not said, or the window holds less than we can see (after a compaction): no remainder is made up.
+    expect(contextParts(state, memory, null).some((p) => p.label === "System and tools")).toBe(false);
+    expect(contextParts(state, memory, 100).some((p) => p.label === "System and tools")).toBe(false);
+  });
+});
+
+// ---- the wire -------------------------------------------------------------------
+
+describe("the new messages", () => {
+  const parse = (value: object) => parseClientMsg(JSON.stringify({ reqId: "c1", ...value }));
+
+  it("accepts what the page sends", () => {
+    expect(parse({ kind: "open_thread", threadId: "abc123" })).toEqual({ kind: "open_thread", reqId: "c1", threadId: "abc123" });
+    expect(parse({ kind: "create_thread", workspaceId: "w", title: "", folders: [{ path: "/a", access: "write", branch: "feat/x" }, { path: "/b", access: "read" }] })).toMatchObject({ kind: "create_thread", folders: [{ branch: "feat/x" }, { access: "read" }] });
+    expect(parse({ kind: "save_snapshot" })).toEqual({ kind: "save_snapshot", reqId: "c1", note: "" });
+    expect(parse({ kind: "make_artifact", artifact: "data-flow" })).toMatchObject({ artifact: "data-flow" });
+    expect(parse({ kind: "choose_workspace_folder" })).toEqual({ kind: "choose_workspace_folder", reqId: "c1" });
+    expect(parse({ kind: "set_folder_access", path: "/a", access: "read" })).toMatchObject({ access: "read" });
+  });
+
+  it("refuses what it does not", () => {
+    for (const bad of [
+      { kind: "open_thread", threadId: "../x" },
+      { kind: "open_thread", threadId: 7 },
+      { kind: "create_thread", workspaceId: "w", title: "t", folders: [{ path: "relative", access: "write" }] },
+      { kind: "create_thread", workspaceId: "w", title: "t", folders: [{ path: "/a", access: "admin" }] },
+      { kind: "create_thread", workspaceId: "w", title: "t", folders: [{ path: "/a", access: "write", branch: "--force" }] },
+      { kind: "create_thread", workspaceId: "w", title: "t", folders: "all" },
+      { kind: "create_thread", workspaceId: "w", title: "x".repeat(500), folders: [] },
+      { kind: "create_thread", workspaceId: "w", title: "t", folders: Array.from({ length: 50 }, (_, i) => ({ path: `/f${i}`, access: "read" })) },
+      { kind: "make_artifact", artifact: "anything" },
+      { kind: "set_folder_access", path: "/a", access: "all" },
+      { kind: "save_snapshot", note: "x".repeat(5000) },
+      { kind: "rename_thread", threadId: "t", title: "" },
+      { kind: "create_workspace", name: "" },
+    ]) {
+      expect(parse(bad), JSON.stringify(bad).slice(0, 80)).toBeNull();
+    }
+  });
+
+  it("accepts the new questions and the hub message", () => {
+    expect(parseQuery({ type: "overview" })).toEqual({ type: "overview" });
+    expect(parseQuery({ type: "artifacts", scope: "all" })).toEqual({ type: "artifacts", scope: "all" });
+    expect(parseQuery({ type: "artifacts", scope: "mine" })).toBeNull();
+    expect(parseQuery({ type: "explainer" })).toEqual({ type: "explainer" });
+    expect(parseQuery({ type: "explainer", rel: "projects/p/work/t/explainer/script.json" })).toMatchObject({ rel: "projects/p/work/t/explainer/script.json" });
+    expect(parseQuery({ type: "explainer", rel: 5 })).toBeNull();
+    expect(parseQuery({ type: "artifact", path: "/kb/x.md" })).toEqual({ type: "artifact", path: "/kb/x.md" });
+    expect(parseQuery({ type: "folder_facts" })).toBeNull();
+    expect(parseServerMsg(JSON.stringify({ kind: "hub", hub: { workspaces: [], threads: [] }, current: null }))).not.toBeNull();
+    expect(parseServerMsg(JSON.stringify({ kind: "hub", hub: [], current: null }))).toBeNull();
+  });
+
+  it("names the place and the shape in what it asks Pi", () => {
+    expect(artifactPrompt("explainer", "/kb/work/t")).toContain("/kb/work/t/explainer/script.json");
+    expect(artifactPrompt("data-flow", "/kb/work/t")).toContain("/kb/work/t/diagrams/data-flow.svg");
+    expect(artifactPrompt("architecture", "/kb/work/t")).toContain("/kb/work/t/diagrams/architecture.svg");
+    expect(artifactPrompt("problems", "/kb/work/t")).toContain("/kb/work/t/problems.md");
+    for (const kind of ["explainer", "data-flow", "architecture", "problems"] as const) {
+      expect(artifactPrompt(kind, "/d")).toContain("Leave out secrets");
+      expect(titleFromMessage(artifactPrompt(kind, "/d"))).not.toMatch(/^\[/); // reads as a title if it is the first message
+    }
+  });
+
+  it("drops the old conversation from the page when the thread changes", () => {
+    const hub: HubState = { workspaces: [], threads: [], kbRoot: "/kb", folderDialog: false };
+    let ui = uiReducer(initialUiState, { type: "server", msg: { kind: "hub", hub, current: "a" } });
+    ui = uiReducer(ui, { type: "server", msg: { kind: "snapshot", protocol: 9, seq: 7, state: initialAppState({ cwd: "/a" }) } });
+    expect(ui).toMatchObject({ current: "a", seq: 7 });
+    expect(ui.app?.project.cwd).toBe("/a");
+    // The same thread, a changed list: the conversation stays.
+    ui = uiReducer(ui, { type: "server", msg: { kind: "hub", hub: { ...hub, kbRoot: "/other" }, current: "a" } });
+    expect(ui.app?.project.cwd).toBe("/a");
+    expect(ui.hub?.kbRoot).toBe("/other");
+    // Another thread: nothing of the old one may be shown as the new one's, and its numbering starts over.
+    ui = uiReducer(ui, { type: "server", msg: { kind: "hub", hub, current: "b" } });
+    expect(ui).toMatchObject({ current: "b", app: null, seq: 0 });
+    ui = uiReducer(ui, { type: "server", msg: { kind: "action", seq: 8, action: { type: "notice", level: "info", text: "late, from thread a" } } });
+    expect(ui.app).toBeNull();
+  });
+});
+
+// ---- the hub --------------------------------------------------------------------
+
+interface Rig {
+  hub: ThreadHub;
+  store: WorkspaceStore;
+  kb: string;
+  children: FakeChild[];
+  calls: Array<{ cwd: string; args: readonly string[]; env: NodeJS.ProcessEnv }>;
+  specs: HostSpec[];
+  sessions: Map<string, StoredSession[]>;
+  states: HubState[];
+}
+
+/** A hub whose hosts run a scripted Pi. Each new Pi process names a session file of its own unless told which to resume. */
+function rig(options: { maxLive?: number; grace?: number; legacy?: Record<string, string[]>; narrate?: () => Promise<{ spoken: number; kept: number }> } = {}): Rig {
+  const specs: HostSpec[] = [];
+  const sessions = new Map<string, StoredSession[]>();
+  const spawner = fakeSpawner((child, index) => {
+    child.onCommand = (c) => {
+      if (c.type === "get_state") {
+        child.announceGate();
+        const resumed = spawner.calls[index]?.args.find((arg) => arg.endsWith(".jsonl"));
+        child.ok(c, { sessionId: resumed ? resumed.replace(/^.*\/|\.jsonl$/g, "") : `new${index}`, sessionFile: resumed ?? `/sessions/new${index}.jsonl`, thinkingLevel: "off", isStreaming: false, model: { id: "m", name: "Model", provider: "p", contextWindow: 200000 } });
+      } else if (c.type === "get_messages") child.ok(c, { messages: [] });
+      else if (c.type === "get_session_stats") child.ok(c, { tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2 }, cost: 0, contextUsage: { tokens: 68000, contextWindow: 200000, percent: 34 } });
+      else if (c.type === "prompt") {
+        child.ok(c, { disposition: "started" });
+        child.emitRecord({ type: "agent_start" });
+        child.emitRecord({ type: "message_start", message: userMessage(String(c["message"])) });
+        child.emitRecord({ type: "message_end", message: userMessage(String(c["message"])) });
+      } else child.ok(c);
+    };
+  });
+  const store = new WorkspaceStore(join(base, "state", "workspaces.json"));
+  const kb = dir("kb");
+  const blobs = new BlobStore();
+  const hub = new ThreadHub({
+    store,
+    kbRoot: kb,
+    stateDir: dir("state"),
+    conversationsDir: join(base, "state", "conversations"),
+    foldersDir: dir("private"),
+    folderDialog: false,
+    ...(options.maxLive !== undefined ? { maxLive: options.maxLive } : {}),
+    graceAfterLeavingMs: options.grace ?? 0,
+    ...(options.legacy ? { legacyFolders: (id: string) => options.legacy?.[id] ?? [] } : {}),
+    ...(options.narrate ? { narrate: options.narrate } : {}),
+    listSessions: async (cwd) => sessions.get(cwd) ?? [],
+    makeHost: (spec) => {
+      specs.push(spec);
+      return new AgentHost({
+        projectDir: spec.projectDir,
+        blobs,
+        noFolder: spec.noFolder,
+        foldersFile: spec.foldersFile,
+        folderStore: spec.folderStore,
+        readOnlyFolders: spec.readOnlyFolders,
+        onFolders: spec.onFolders,
+        spawn: spawner.spawn,
+        startupTimeoutMs: 500,
+        gateTimeoutMs: 200,
+        shutdownGraceMs: 20,
+        launch: (resume) => {
+          const file = resume ?? spec.sessionFile();
+          return { command: "pi", args: file ? ["--session", file] : [], env: {} };
+        },
+      });
+    },
+  });
+  const states: HubState[] = [];
+  hub.subscribe((state) => states.push(state));
+  return { hub, store, kb, children: spawner.children, calls: spawner.calls, specs, sessions, states };
+}
+
+const stored = (path: string, firstMessage: string, modified: string, extra: Partial<StoredSession> = {}): StoredSession => ({ path, id: path.replace(/^.*\/|\.jsonl$/g, ""), modified: new Date(modified), messageCount: 2, firstMessage, ...extra });
+const ready = (r: Rig, id: string) => until(() => r.hub.state().threads.find((t) => t.id === id)?.activity === "idle");
+const finish = (child: FakeChild) => child.emitRecord({ type: "agent_settled", aborted: false });
+
+describe("the hub: starting", () => {
+  it("opens a folder for the first time on a new thread in a workspace named after it", async () => {
+    const r = rig();
+    const project = dir("feed-reader");
+    const id = await r.hub.init({ projectDir: project, noFolder: false, fresh: false });
+    const state = r.hub.state();
+    expect(state.workspaces).toEqual([{ id: "feed-reader", name: "feed-reader", folders: [project], kbProject: "feed-reader" }]);
+    expect(state.threads).toMatchObject([{ id, workspaceId: "feed-reader", title: DEFAULT_THREAD_TITLE, activity: "asleep", folders: [{ path: project, role: "primary", access: "write" }] }]);
+    expect(r.hub.front()).toBe(id);
+    expect(r.children).toHaveLength(0); // nothing runs until a page shows the thread
+  });
+
+  it("takes in the sessions Pi already has and opens the most recent, as before threads existed", async () => {
+    const r = rig({ legacy: { old: ["/lib", "relative"] } });
+    const project = dir("app");
+    r.sessions.set(project, [
+      stored("/sessions/old.jsonl", "[Viewing a.ts:1]\n\nFix the parser", "2026-11-01T10:00:00Z"),
+      stored("/sessions/newer.jsonl", "ignored", "2026-12-01T10:00:00Z", { name: "Named session" }),
+      stored("/sessions/empty.jsonl", "", "2026-12-04T10:00:00Z", { messageCount: 0 }),
+    ]);
+    const id = await r.hub.init({ projectDir: project, noFolder: false, fresh: false });
+    const threads = r.hub.state().threads;
+    expect(threads.map((t) => t.title)).toEqual(["Named session", "Fix the parser"]);
+    expect(threads[0]?.id).toBe(id);
+    expect(threads[1]?.folders.map((f) => [f.path, f.role, f.access])).toEqual([[project, "primary", "write"], ["/lib", "extra", "write"]]); // its folders from before came along
+    r.hub.enter(id);
+    await ready(r, id);
+    expect(r.calls[0]).toMatchObject({ cwd: project, args: ["--session", "/sessions/newer.jsonl"] });
+    // Started again, nothing is taken in twice.
+    const again = rig();
+    again.sessions.set(project, r.sessions.get(project)!);
+    await again.hub.init({ projectDir: project, noFolder: false, fresh: false });
+    expect(again.hub.state().threads).toHaveLength(2);
+    await r.hub.stop();
+  });
+
+  it("starts a new thread when asked to, and one without a folder in its own workspace", async () => {
+    const r = rig();
+    const project = dir("app");
+    r.sessions.set(project, [stored("/sessions/a.jsonl", "Earlier", "2026-12-01T10:00:00Z")]);
+    const fresh = await r.hub.init({ projectDir: project, noFolder: false, fresh: true });
+    expect(r.hub.state().threads.find((t) => t.id === fresh)?.title).toBe(DEFAULT_THREAD_TITLE);
+    const none = await r.hub.init({ projectDir: join(base, "state", "conversations"), noFolder: true, fresh: false });
+    const state = r.hub.state();
+    expect(state.threads.find((t) => t.id === none)).toMatchObject({ workspaceId: NO_FOLDER_WORKSPACE, folders: [] });
+    expect(state.workspaces.at(-1)).toMatchObject({ id: NO_FOLDER_WORKSPACE, name: "No folder" });
+    r.hub.enter(none);
+    await ready(r, none);
+    expect(r.calls[0]?.cwd).toBe(join(base, "state", "conversations"));
+    expect(r.specs[0]?.noFolder).toBe(true);
+    await r.hub.stop();
+  });
+
+  it("puts a folder that a workspace already lists, or that is a thread's worktree, in that workspace", async () => {
+    const r = rig();
+    const a = repo("a");
+    await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const workspaceId = r.hub.state().workspaces[0]!.id;
+    const thread = await r.hub.createThread({ workspaceId, title: "Feature", folders: [{ path: a, access: "write", branch: "feat/x" }] });
+    const worktree = r.hub.state().threads.find((t) => t.id === thread)!.folders[0]!.path;
+    const opened = await r.hub.init({ projectDir: worktree, noFolder: false, fresh: false });
+    expect(opened).toBe(thread);
+    expect(r.hub.state().workspaces).toHaveLength(1);
+  });
+});
+
+describe("the hub: threads and their Pi", () => {
+  it("runs one Pi per thread shown, each in its own folder with its own folder list, and keeps both running", async () => {
+    const r = rig();
+    const a = dir("a");
+    const b = dir("b");
+    const first = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const workspaceId = r.hub.createWorkspace("B", [b]);
+    const second = await r.hub.createThread({ workspaceId, title: "Second", folders: [{ path: b, access: "write" }] });
+    const hostA = r.hub.enter(first);
+    const hostB = r.hub.enter(second);
+    await ready(r, first);
+    await ready(r, second);
+    expect(hostA).not.toBe(hostB);
+    expect(r.calls.map((c) => c.cwd)).toEqual([a, b]);
+    expect(new Set(r.specs.map((s) => s.foldersFile)).size).toBe(2);
+    expect(r.hub.enter(first)).toBe(hostA); // shown again: the same Pi
+    expect(r.children).toHaveLength(2);
+    expect(r.hub.front()).toBe(first);
+
+    await hostB.prompt("work on b");
+    await until(() => r.hub.state().threads.find((t) => t.id === second)?.activity === "working");
+    expect(r.hub.state().threads.find((t) => t.id === first)?.activity).toBe("idle");
+    expect(r.hub.state().threads[0]?.id).toBe(second); // the thread that just worked is listed first
+    await r.hub.stop();
+  });
+
+  it("remembers the session Pi gave a thread, and resumes exactly that one", async () => {
+    const r = rig();
+    const a = dir("a");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    r.hub.enter(id);
+    await ready(r, id);
+    expect(r.store.read().threads[0]).toMatchObject({ sessionFile: "/sessions/new0.jsonl", sessionId: "new0" });
+    await r.hub.stop();
+
+    const later = rig();
+    const reopened = await later.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    expect(reopened).toBe(id);
+    later.hub.enter(id);
+    await ready(later, id);
+    expect(later.calls[0]?.args).toEqual(["--session", "/sessions/new0.jsonl"]);
+    await later.hub.stop();
+  });
+
+  it("names a new thread after the first thing asked in it, and leaves a name you gave alone", async () => {
+    const r = rig();
+    const a = dir("a");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    await host.prompt("Why does the save fail offline?\nDetails follow.");
+    await until(() => r.hub.state().threads[0]?.title === "Why does the save fail offline?");
+    finish(r.children[0]!);
+    await ready(r, id);
+    r.hub.renameThread(id, "  Offline save  ");
+    await host.prompt("And another thing");
+    await flush();
+    expect(r.hub.state().threads[0]?.title).toBe("Offline save");
+    expect(() => r.hub.renameThread(id, "   ")).toThrow(/needs a title/);
+    await r.hub.stop();
+  });
+
+  it("reports what each thread is doing: working, waiting for you, crashed", async () => {
+    const r = rig();
+    const id = await r.hub.init({ projectDir: dir("a"), noFolder: false, fresh: false });
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    const child = r.children[0]!;
+    await host.prompt("go");
+    await until(() => r.hub.state().threads[0]?.activity === "working");
+    child.emitRecord({ type: "extension_ui_request", id: "q1", method: "select", title: JSON.stringify({ piDesk: "permission/1", toolCallId: "t1", toolName: "bash", kind: "command", command: "ls" }), options: ["once", "session", "deny"] });
+    await flush();
+    const asked = host.getState().permissions.length > 0;
+    if (asked) expect(r.hub.state().threads[0]?.activity).toBe("needs-you");
+    child.exit(1, null);
+    await until(() => r.hub.state().threads[0]?.activity === "crashed");
+    expect(activityOf({ ...host.getState(), agent: { phase: "stopped" } })).toBe("asleep");
+    expect(r.states.length).toBeGreaterThan(3); // pages were told each time
+    await r.hub.stop();
+  });
+
+  it("stops the Pi of idle threads nobody is looking at when too many run, never one that is shown or working", async () => {
+    const r = rig({ maxLive: 2 });
+    const folders = ["a", "b", "c", "d"].map((name) => dir(name));
+    const first = await r.hub.init({ projectDir: folders[0]!, noFolder: false, fresh: false });
+    const ids = [first];
+    for (const folder of folders.slice(1)) ids.push(await r.hub.createThread({ workspaceId: r.hub.createWorkspace(folder.slice(-1), [folder]), title: folder.slice(-1), folders: [{ path: folder, access: "write" }] }));
+    const activity = (id: string) => r.hub.state().threads.find((t) => t.id === id)?.activity;
+
+    const host0 = r.hub.enter(ids[0]!);
+    await ready(r, ids[0]!);
+    await host0.prompt("keep working");
+    await until(() => activity(ids[0]!) === "working");
+    r.hub.leave(ids[0]!);
+
+    r.hub.enter(ids[1]!);
+    await ready(r, ids[1]!);
+    r.hub.leave(ids[1]!);
+    r.hub.enter(ids[2]!);
+    await ready(r, ids[2]!);
+    // Three run, two may: the idle one nobody looks at goes; the working one and the shown one stay.
+    await until(() => activity(ids[1]!) === "asleep");
+    expect(activity(ids[0]!)).toBe("working");
+    expect(activity(ids[2]!)).toBe("idle");
+    expect(r.children[1]!.signals.length + Number(r.children[1]!.stdin.writableEnded)).toBeGreaterThan(0);
+
+    // Opening the sleeping thread again starts a new Pi on its session.
+    r.hub.leave(ids[2]!);
+    r.hub.enter(ids[1]!);
+    await ready(r, ids[1]!);
+    expect(r.calls.at(-1)).toMatchObject({ cwd: folders[1], args: ["--session", "/sessions/new1.jsonl"] });
+    await r.hub.stop();
+  });
+
+  it("refuses to open a thread whose folder is gone, or that is not in the list", async () => {
+    const r = rig();
+    const a = dir("a");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    rmSync(a, { recursive: true });
+    expect(() => r.hub.enter(id)).toThrow(/is gone/);
+    expect(() => r.hub.enter("nothing")).toThrow(/not in the list/);
+    expect(r.children).toHaveLength(0);
+  });
+
+  it("archives a thread only when nobody is in it, and deletes nothing", async () => {
+    const r = rig();
+    const a = dir("a");
+    const first = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const second = await r.hub.createThread({ workspaceId: "a", title: "Second", folders: [{ path: a, access: "write" }] });
+    r.hub.enter(second);
+    await ready(r, second);
+    await expect(r.hub.archiveThread(second)).rejects.toThrow(/Open another thread first/);
+    r.hub.leave(second);
+    r.hub.enter(first);
+    await r.hub.archiveThread(second);
+    expect(r.hub.state().threads.map((t) => t.id)).toEqual([first]);
+    expect(r.store.read().threads.find((t) => t.id === second)).toMatchObject({ archived: true, sessionFile: "/sessions/new0.jsonl" });
+    expect(existsSync(a)).toBe(true);
+    expect(() => r.hub.enter(second)).toThrow(/not in the list/);
+    // Its session is not taken in again as a new thread.
+    r.sessions.set(a, [stored("/sessions/new0.jsonl", "hello", "2026-12-05T10:00:00Z")]);
+    r.hub.addWorkspaceFolder("a", dir("extra"));
+    await flush(20);
+    expect(r.hub.state().threads.map((t) => t.id)).toEqual([first]);
+    await r.hub.stop();
+  });
+});
+
+describe("the hub: making a thread", () => {
+  it("gives each thread its own worktree and branch, so two threads in one repository never share files", async () => {
+    const r = rig();
+    const a = repo("a");
+    const lib = dir("lib");
+    await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    r.hub.addWorkspaceFolder("a", lib);
+    const one = await r.hub.createThread({ workspaceId: "a", title: "Offline sync", folders: [{ path: a, access: "write", branch: "feat/offline-sync" }, { path: lib, access: "read" }] });
+    const two = await r.hub.createThread({ workspaceId: "a", title: "Reading progress", folders: [{ path: a, access: "write", branch: "feat/reading-progress" }] });
+    const info = (id: string) => r.hub.state().threads.find((t) => t.id === id)!;
+    expect(info(one).folders).toEqual([
+      { path: join(base, ".worktrees", "a", "offline-sync"), role: "primary", access: "write", worktree: { repo: a, branch: "feat/offline-sync" } },
+      { path: lib, role: "extra", access: "read" },
+    ]);
+    expect(info(two).folders[0]?.path).toBe(join(base, ".worktrees", "a", "reading-progress"));
+    writeFileSync(join(info(one).folders[0]!.path, "a.txt"), "changed in one");
+    expect(readFileSync(join(info(two).folders[0]!.path, "a.txt"), "utf8")).toBe("a\n");
+    expect(readFileSync(join(a, "a.txt"), "utf8")).toBe("a\n");
+
+    r.hub.enter(one);
+    await ready(r, one);
+    expect(r.calls[0]?.cwd).toBe(join(base, ".worktrees", "a", "offline-sync"));
+    // The gate of that thread: the library may be read, not changed.
+    const list = readFolderList(r.specs[0]!.foldersFile, "new0", dir("home"));
+    expect(list).toMatchObject({ folders: [lib], readOnly: [lib] });
+    await r.hub.stop();
+  });
+
+  it("gives two threads with the same title different places", async () => {
+    const r = rig();
+    const a = repo("a");
+    await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    await r.hub.createThread({ workspaceId: "a", title: "Same", folders: [{ path: a, access: "write", branch: "one" }] });
+    await r.hub.createThread({ workspaceId: "a", title: "Same", folders: [{ path: a, access: "write", branch: "two" }] });
+    expect(r.store.read().threads.map((t) => t.topic)).toEqual([undefined, "same", "same-2"]);
+    expect(existsSync(join(base, ".worktrees", "a", "same-2", "a.txt"))).toBe(true);
+  });
+
+  it("uses a folder as it is when asked, and runs without a folder when every folder is read-only", async () => {
+    const r = rig();
+    const a = repo("a");
+    await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const plain = await r.hub.createThread({ workspaceId: "a", title: "As it is", folders: [{ path: a, access: "write" }] });
+    const reading = await r.hub.createThread({ workspaceId: "a", title: "Reading", folders: [{ path: a, access: "read" }] });
+    const info = (id: string) => r.hub.state().threads.find((t) => t.id === id)!;
+    expect(info(plain).folders).toEqual([{ path: a, role: "primary", access: "write" }]);
+    expect(info(reading).folders).toEqual([{ path: a, role: "extra", access: "read" }]);
+    r.hub.enter(reading);
+    await ready(r, reading);
+    expect(r.specs[0]).toMatchObject({ noFolder: true, projectDir: join(base, "state", "conversations") });
+    expect(existsSync(join(base, ".worktrees"))).toBe(false);
+    await r.hub.stop();
+  });
+
+  it("refuses folders the workspace does not list, a worktree of what is not a repository, and a worktree for reading", async () => {
+    const r = rig();
+    const a = repo("a");
+    const plain = dir("plain");
+    await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    r.hub.addWorkspaceFolder("a", plain);
+    const count = () => r.store.read().threads.length;
+    const before = count();
+    await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: dir("elsewhere"), access: "write" }] })).rejects.toThrow(/not one of the workspace's folders/);
+    await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: "/etc", access: "read" }] })).rejects.toThrow(/not one of the workspace's folders/);
+    await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: plain, access: "write", branch: "b" }] })).rejects.toThrow(/Not a git repository/);
+    await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: a, access: "read", branch: "b" }] })).rejects.toThrow(/only read/);
+    await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: a, access: "write" }, { path: a, access: "read" }] })).rejects.toThrow(/twice/);
+    await expect(r.hub.createThread({ workspaceId: "gone", title: "x", folders: [] })).rejects.toThrow(/not in the list/);
+    await expect(r.hub.createThread({ workspaceId: NO_FOLDER_WORKSPACE, title: "x", folders: [{ path: a, access: "write" }] })).rejects.toThrow(/not one of the workspace's folders/);
+    expect(count()).toBe(before);
+    // A second worktree failing leaves the first where it is, and says so.
+    await expect(r.hub.createThread({ workspaceId: "a", title: "half", folders: [{ path: a, access: "write", branch: "ok" }, { path: plain, access: "write", branch: "b" }] })).rejects.toThrow(/left in place.*\.worktrees\/a\/half/);
+    expect(count()).toBe(before);
+  });
+
+  it("only makes workspaces of folders that may be added at all", async () => {
+    const r = rig();
+    expect(() => r.hub.createWorkspace("Home", [process.env["HOME"] ?? "/"])).toThrow(/home folder/);
+    expect(() => r.hub.createWorkspace("Gone", [join(base, "nothing")])).toThrow(/does not exist/);
+    expect(() => r.hub.createWorkspace("  ")).toThrow(/needs a name/);
+    const a = dir("a");
+    const id = r.hub.createWorkspace("My App", [a]);
+    expect(id).toBe("my-app");
+    expect(r.hub.createWorkspace("My App")).toBe("my-app-2");
+    expect(r.hub.createWorkspace("none")).not.toBe(NO_FOLDER_WORKSPACE);
+    expect(r.hub.createWorkspaceFromFolder(a)).toBe("my-app"); // the folder already has a workspace
+    r.hub.renameWorkspace(id, "Renamed");
+    r.hub.removeWorkspaceFolder(id, a);
+    expect(r.hub.state().workspaces[0]).toMatchObject({ id: "my-app", name: "Renamed", folders: [], kbProject: "my-app" });
+    await expect(r.hub.folderFacts(a)).rejects.toThrow(/not in a workspace/);
+    r.hub.removeWorkspace(id);
+    expect(r.hub.state().workspaces.map((w) => w.id)).not.toContain("my-app");
+  });
+});
+
+describe("the hub: folders of a running thread", () => {
+  it("keeps a folder added in the header with the thread, and lets it be closed for writing while Pi runs", async () => {
+    const r = rig();
+    const a = dir("a");
+    const lib = dir("lib");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    const home = dir("home");
+    host.addFolder(lib);
+    expect(r.hub.state().threads[0]?.folders).toEqual([{ path: a, role: "primary", access: "write" }, { path: lib, role: "extra", access: "write" }]);
+    expect(readFolderList(r.specs[0]!.foldersFile, "new0", home)).toMatchObject({ folders: [lib], readOnly: [] });
+
+    r.hub.setFolderAccess(id, lib, "read");
+    expect(readFolderList(r.specs[0]!.foldersFile, "new0", home)).toMatchObject({ folders: [lib], readOnly: [lib] });
+    expect(host.getState().folders).toEqual([lib]);
+    expect(() => r.hub.setFolderAccess(id, a, "read")).toThrow(/not one of the thread's added folders/);
+
+    host.removeFolder(lib);
+    expect(r.hub.state().threads[0]?.folders).toHaveLength(1);
+    expect(readFolderList(r.specs[0]!.foldersFile, "new0", home).folders).toEqual([]);
+    await r.hub.stop();
+
+    // The thread, not the session, owns the list: it is there again next time.
+    const again = rig();
+    await again.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const host2 = again.hub.enter(id);
+    await ready(again, id);
+    host2.addFolder(lib);
+    again.hub.setFolderAccess(id, lib, "read");
+    await again.hub.stop();
+    const third = rig();
+    await third.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    third.hub.enter(id);
+    await ready(third, id);
+    expect(readFolderList(third.specs[0]!.foldersFile, "new0", home)).toMatchObject({ folders: [lib], readOnly: [lib] });
+    await third.hub.stop();
+  });
+
+  it("lets Pi read the project's notes and write only in the thread's own work folder", async () => {
+    const r = rig();
+    const a = dir("reader");
+    const notes = dir("kb", "projects", "reader");
+    file(join(notes, "CONTEXT.md"), "context");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    const home = dir("home");
+    expect(readFolderList(r.specs[0]!.foldersFile, "new0", home)).toMatchObject({ folders: [notes], readOnly: [notes] });
+
+    r.hub.renameThread(id, "Offline sync");
+    const snapshot = await r.hub.saveSnapshot(id, "");
+    const work = join(notes, "work", "offline-sync");
+    expect(snapshot.startsWith(join(work, "snapshots"))).toBe(true);
+    const list = readFolderList(r.specs[0]!.foldersFile, "new0", home);
+    expect(list).toMatchObject({ folders: [notes, work], readOnly: [notes] });
+    const env: PolicyEnv = { cwd: a, home, folders: list.folders, readOnly: list.readOnly ?? [] };
+    expect(evaluate("write", { path: join(work, "problems.md"), content: "x" }, env, new Set())).toMatchObject({ action: "ask" });
+    expect(evaluate("write", { path: join(notes, "CONTEXT.md"), content: "x" }, env, new Set())).toMatchObject({ action: "block" });
+    expect(evaluate("write", { path: join(notes, "work", "another-thread", "x.md"), content: "x" }, env, new Set())).toMatchObject({ action: "block" });
+    expect(r.hub.state().threads[0]?.folders.map((f) => [f.role, f.access])).toEqual([["primary", "write"], ["notes", "read"], ["work", "write"]]);
+    // Removing a knowledge base folder in the header does not make it one of the thread's own.
+    host.removeFolder(work);
+    expect(r.store.read().threads[0]?.extras).toEqual([]);
+    await r.hub.stop();
+  });
+});
+
+describe("the hub: a work folder that appears while Pi runs", () => {
+  it("is writable for the gate from the next prompt on, not only in the header", async () => {
+    const r = rig();
+    const a = dir("reader");
+    const notes = dir("kb", "projects", "reader");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    r.hub.renameThread(id, "Offline");
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    const home = dir("home");
+    const gate = () => readFolderList(r.specs[0]!.foldersFile, "new0", home);
+    expect(gate()).toMatchObject({ folders: [notes], readOnly: [notes] });
+    // Someone makes the thread's work folder by hand (or another window of Pi Desk does).
+    await r.hub.saveSnapshot(id, ""); // settles the topic and makes the folder ...
+    const work = join(notes, "work", "offline");
+    rmSync(work, { recursive: true }); // ... which then goes away again
+    r.hub.syncFolders(id);
+    expect(gate()).toMatchObject({ folders: [notes], readOnly: [notes] });
+    expect(r.hub.state().threads[0]?.folders.map((f) => f.role)).toEqual(["primary", "notes"]);
+    mkdirSync(work, { recursive: true });
+    expect(r.hub.state().threads[0]?.folders.map((f) => f.role)).toEqual(["primary", "notes", "work"]); // the header says "write" at once
+    r.hub.syncFolders(id); // what the web server does before passing a prompt on
+    expect(gate()).toMatchObject({ folders: [notes, work], readOnly: [notes] });
+    const env: PolicyEnv = { cwd: a, home, folders: gate().folders, readOnly: gate().readOnly ?? [] };
+    expect(evaluate("edit", { path: join(work, "problems.md") }, env, new Set())).toMatchObject({ action: "ask" });
+    // Nothing changed: Pi is not told about its folders again for nothing.
+    const told = host.getState().folders;
+    r.hub.syncFolders(id);
+    expect(host.getState().folders).toBe(told);
+    await r.hub.stop();
+  });
+});
+
+describe("the hub: the knowledge base", () => {
+  async function started() {
+    const r = rig();
+    const a = repo("reader");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    return { r, a, id, host };
+  }
+
+  it("saves a snapshot of where the thread stands, without the conversation", async () => {
+    const { r, a, id, host } = await started();
+    await host.prompt("The secret plan is to rename everything");
+    await until(() => r.hub.state().threads[0]?.title.startsWith("The secret plan") === true);
+    finish(r.children[0]!);
+    await ready(r, id);
+    // The title was made up from what was said. Nothing said goes into the knowledge base: not as a folder name, not as a heading.
+    const auto = await r.hub.saveSnapshot(id, "");
+    expect(auto).toMatch(/\/work\/thread-\d{4}-\d\d-\d\d-[0-9a-f]{4}\/snapshots\//);
+    expect(readFileSync(auto, "utf8")).not.toMatch(/secret/i);
+    rmSync(join(r.kb, "projects"), { recursive: true });
+    r.store.mutate((data) => void delete data.threads[0]!.topic);
+    r.hub.renameThread(id, "The secret plan is to rename everything"); // now it is your title
+    writeFileSync(join(a, "new file.txt"), "x");
+    const path = await r.hub.saveSnapshot(id, "Queue works; conflicts are next.");
+    expect(path).toMatch(/kb\/projects\/reader\/work\/the-secret-plan-is-to-rename\/snapshots\/\d{4}-\d\d-\d\d-\d{4}\.md$/);
+    const text = readFileSync(path, "utf8");
+    expect(text).toContain("# Snapshot: The secret plan is to rename everything");
+    expect(text).toContain("Queue works; conflicts are next.");
+    expect(text).toContain("branch main");
+    expect(text).toContain("changed: `new file.txt`"); // the name as it is, not as git quotes it
+    expect(text).toContain("- Messages: 1");
+    expect(text.match(/The secret plan/g)).toHaveLength(1); // the title only: nothing that was said is copied
+    // The topic does not move when the thread is renamed.
+    r.hub.renameThread(id, "Renamed");
+    expect(await r.hub.saveSnapshot(id, "")).toContain("/work/the-secret-plan-is-to-rename/snapshots/");
+    expect(r.hub.artifacts(id).map((artifact) => artifact.kind)).toEqual(["snapshot", "snapshot"]);
+    expect(r.hub.artifacts()[0]).toMatchObject({ workspaceId: "reader", threadId: id, project: "reader" });
+    await r.hub.stop();
+  });
+
+  it("asks Pi for an artifact in the thread, in a work folder Pi may write in", async () => {
+    const { r, id, host } = await started();
+    await r.hub.makeArtifact(id, "data-flow");
+    const prompt = r.children[0]!.received.find((c) => c.type === "prompt");
+    const work = join(r.kb, "projects", "reader", "work");
+    const topic = readdirSync(work)[0]!;
+    expect(topic).toMatch(/^thread-\d{4}-\d\d-\d\d-[0-9a-f]{4}$/); // an untitled thread still gets a place
+    expect(String(prompt?.["message"])).toContain(`${join(work, topic)}/diagrams/data-flow.svg`);
+    expect(host.getState().folders).toContain(join(work, topic));
+    await until(() => r.hub.state().threads[0]?.activity === "working");
+    await expect(r.hub.makeArtifact(id, "problems")).rejects.toThrow(/Pi is working/);
+    await r.hub.stop();
+    await expect(r.hub.makeArtifact(id, "problems")).rejects.toThrow(/not running/);
+  });
+
+  it("answers the overview from what Pi reports and what is on disk", async () => {
+    const { r, a, id } = await started();
+    file(join(a, "AGENTS.md"), "x".repeat(400));
+    file(join(r.kb, "projects", "reader", "DECISIONS.md"), "x".repeat(40));
+    await until(() => r.hub.hostOf(id)?.getState().usage !== null);
+    const overview = await r.hub.overview(id);
+    expect(overview.context).toEqual({ used: 68000, window: 200000, percent: 34 });
+    expect(overview.memory.map((f) => [f.name, f.how])).toContainEqual(["AGENTS.md", "loaded"]);
+    expect(overview.memory.at(-1)).toMatchObject({ name: "DECISIONS.md", how: "available", from: "knowledge base" });
+    expect(overview.parts[0]?.label).toBe("System and tools");
+    expect(overview.folders[0]).toMatchObject({ name: "reader", role: "primary", branch: "main", changed: 1 });
+    expect(overview.folders[1]).toMatchObject({ name: "Project notes", role: "notes", access: "read" });
+    expect(overview.workDirExists).toBe(false);
+    expect(overview.artifacts).toEqual([]);
+    await r.hub.stop();
+    // A thread that is not running still has an overview.
+    expect((await r.hub.overview(id)).context.used).toBeNull();
+  });
+
+  it("finds an explainer by thread or by its place, and nothing outside the knowledge base", async () => {
+    const narrate = async () => ({ spoken: 3, kept: 0 });
+    const r = rig({ narrate });
+    const a = dir("reader");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    r.hub.renameThread(id, "Offline");
+    expect(r.hub.explainer(id).script).toBeNull();
+    await r.hub.saveSnapshot(id, ""); // makes the work folder
+    const work = workDir(r.kb, "reader", "offline");
+    await expect(r.hub.narrate(id)).rejects.toThrow(/no explainer yet/);
+    file(join(work, "explainer", "script.json"), JSON.stringify({ title: "Offline", scenes: [{ id: "one", title: "One", image: "one.svg", beats: [{ text: "A." }] }] }));
+    file(join(work, "explainer", "audio", "one.1.wav"), "RIFF");
+    file(join(work, "explainer", "audio", "timeline.json"), JSON.stringify({ voice: NARRATION_VOICE, lines: { "one.1": { seconds: 2, text: "A." } } }));
+    const mine = r.hub.explainer(id);
+    expect(mine).toMatchObject({ script: { title: "Offline" }, base: "/kb/projects/reader/work/offline/explainer", audio: { "one.1": { url: "/kb/projects/reader/work/offline/explainer/audio/one.1.wav", seconds: 2 } }, narrating: false });
+    expect(r.hub.explainer(undefined, "projects/reader/work/offline/explainer/script.json").script?.title).toBe("Offline");
+    for (const bad of ["../x/explainer/script.json", "projects/reader/work/../../x/explainer/script.json", "projects/reader/work/offline/script.json", "projects/reader/work/.git/explainer/script.json"]) {
+      expect(() => r.hub.explainer(undefined, bad), bad).toThrow(/not an explainer/);
+    }
+    symlinkSync(dir("outside"), join(r.kb, "projects", "reader", "work", "link"));
+    expect(r.hub.explainer(undefined, "projects/reader/work/link/explainer/script.json").script).toBeNull();
+    // Narration: only with a Python that has Kokoro; the build itself is the injected one here.
+    const before = process.env["PI_DESK_KOKORO_PYTHON"];
+    delete process.env["PI_DESK_KOKORO_PYTHON"];
+    try {
+      expect(mine.canNarrate).toBe(false);
+      await expect(r.hub.narrate(id)).rejects.toThrow(/needs Kokoro/);
+      process.env["PI_DESK_KOKORO_PYTHON"] = file(join(base, "python"), "");
+      expect(r.hub.explainer(id).canNarrate).toBe(true);
+      expect(await r.hub.narrate(id)).toEqual({ spoken: 3, kept: 0 });
+    } finally {
+      if (before === undefined) delete process.env["PI_DESK_KOKORO_PYTHON"];
+      else process.env["PI_DESK_KOKORO_PYTHON"] = before;
+    }
+  });
+});
+
+// ---- through the web server -------------------------------------------------------
+
+describe("a page and the hub", () => {
+  const TOKEN = "test-token";
+  let running: RunningWebServer | null = null;
+  afterEach(async () => {
+    await running?.close();
+    running = null;
+  });
+
+  async function serve(r: Rig, chooseFolder?: (purpose?: string) => void) {
+    const clientDir = dir("client");
+    writeFileSync(join(clientDir, "index.html"), "<!doctype html><title>Pi Desk</title>");
+    running = await startWebServer({ port: 0, hub: r.hub, blobs: new BlobStore(), kbRoot: r.kb, clientDir, dev: false, token: TOKEN, ...(chooseFolder ? { chooseFolder } : {}) });
+    const port = running.port;
+    const headers = { Origin: `http://127.0.0.1:${port}`, Cookie: `pidesk_${port}=${TOKEN}` };
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers });
+    const msgs: ServerMsg[] = [];
+    ws.on("message", (data) => msgs.push(JSON.parse(data.toString()) as ServerMsg));
+    await new Promise((resolve) => ws.once("open", resolve));
+    let next = 1;
+    /** Send one message and wait for its result or answer. */
+    const ask = async (body: object): Promise<ServerMsg> => {
+      const reqId = `r${next++}`;
+      ws.send(JSON.stringify({ reqId, ...body }));
+      await until(() => msgs.some((m) => (m.kind === "result" || m.kind === "answer") && m.reqId === reqId));
+      return msgs.find((m) => (m.kind === "result" || m.kind === "answer") && m.reqId === reqId)!;
+    };
+    const get = (path: string, extra: Record<string, string> = {}) =>
+      new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }>((resolve, reject) => {
+        const req = request({ host: "127.0.0.1", port, path, method: "GET", headers: { Cookie: headers.Cookie, ...extra } }, (res) => {
+          let body = "";
+          res.on("data", (c: Buffer) => (body += c.toString()));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    return { ws, msgs, ask, get, port };
+  }
+
+  it("is told the list and the thread it shows before that thread's conversation, and can move to another", async () => {
+    const r = rig();
+    const a = dir("a");
+    const first = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const { ws, msgs, ask } = await serve(r);
+    await until(() => msgs.some((m) => m.kind === "snapshot"));
+    expect(msgs[0]).toMatchObject({ kind: "hub", current: first });
+    expect(msgs[1]).toMatchObject({ kind: "snapshot", state: { project: { cwd: a } } });
+    await ready(r, first);
+
+    const created = await ask({ kind: "create_thread", workspaceId: "a", title: "Second", folders: [{ path: a, access: "write" }] });
+    expect(created).toMatchObject({ ok: true });
+    const second = r.hub.state().threads.find((t) => t.title === "Second")!.id;
+    const hubAt = msgs.findIndex((m) => m.kind === "hub" && m.current === second);
+    const snapshotAt = msgs.findIndex((m, i) => i > hubAt && m.kind === "snapshot");
+    expect(hubAt).toBeGreaterThan(1);
+    expect(snapshotAt).toBeGreaterThan(hubAt); // the page knows whose conversation arrives
+    await ready(r, second);
+
+    // What the first thread does is no longer sent to this page as conversation; the list still says it is working.
+    const before = msgs.filter((m) => m.kind === "action").length;
+    await r.hub.hostOf(first)!.prompt("in the background");
+    await until(() => msgs.some((m) => m.kind === "hub" && m.hub.threads.find((t) => t.id === first)?.activity === "working"));
+    expect(msgs.slice(snapshotAt).some((m) => m.kind === "action" && m.action.type === "pi_event")).toBe(false);
+    expect(msgs.filter((m) => m.kind === "action").length - before).toBeLessThan(6); // the second thread's own start-up only
+
+    expect(await ask({ kind: "open_thread", threadId: "nothing" })).toMatchObject({ ok: false, error: expect.stringContaining("not in the list") });
+    expect(await ask({ kind: "open_thread", threadId: first })).toMatchObject({ ok: true });
+    expect(msgs.at(-2)?.kind === "snapshot" || msgs.at(-1)?.kind === "snapshot" || msgs.some((m, i) => i > snapshotAt && m.kind === "snapshot")).toBe(true);
+    ws.close();
+    await r.hub.stop();
+  });
+
+  it("answers questions about the thread shown, and refuses to add folders by path where the app has a dialog", async () => {
+    const r = rig();
+    const a = repo("reader");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const asked: Array<string | undefined> = [];
+    const { ws, ask } = await serve(r, (purpose) => asked.push(purpose));
+    await ready(r, id);
+    expect(await ask({ kind: "query", query: { type: "overview" } })).toMatchObject({ ok: true, data: { threadId: id, folders: [{ name: "reader", branch: "main" }] } });
+    expect(await ask({ kind: "query", query: { type: "folder_facts", path: a } })).toMatchObject({ ok: true, data: { repo: true, branch: "main" } });
+    expect(await ask({ kind: "query", query: { type: "folder_facts", path: "/etc" } })).toMatchObject({ ok: false });
+    expect(await ask({ kind: "save_snapshot", note: "n" })).toMatchObject({ ok: true });
+    const artifacts = await ask({ kind: "query", query: { type: "artifacts", scope: "thread" } });
+    expect(artifacts).toMatchObject({ ok: true, data: [{ kind: "snapshot" }] });
+    const path = (artifacts as { data: Array<{ path: string }> }).data[0]!.path;
+    expect(await ask({ kind: "query", query: { type: "artifact", path } })).toMatchObject({ ok: true, data: { text: expect.stringContaining("# Snapshot") } });
+    expect(await ask({ kind: "query", query: { type: "artifact", path: join(a, "a.txt") } })).toMatchObject({ ok: false });
+    expect(await ask({ kind: "query", query: { type: "explainer" } })).toMatchObject({ ok: true, data: { script: null } });
+
+    expect(await ask({ kind: "add_workspace_folder", workspaceId: "reader", path: dir("x") })).toMatchObject({ ok: false, error: expect.stringContaining("the app asks") });
+    expect(await ask({ kind: "create_workspace", name: "X", folder: dir("y") })).toMatchObject({ ok: false });
+    expect(await ask({ kind: "choose_workspace_folder", workspaceId: "reader" })).toMatchObject({ ok: true });
+    expect(await ask({ kind: "choose_workspace_folder" })).toMatchObject({ ok: true });
+    expect(await ask({ kind: "choose_folder" })).toMatchObject({ ok: true });
+    expect(asked).toEqual(["workspace:reader", "new-workspace", `thread:${id}`]);
+    expect(r.hub.state().workspaces).toHaveLength(1);
+    ws.close();
+    await r.hub.stop();
+  });
+
+  it("serves pictures, sound and video from the knowledge base, with ranges, and nothing else", async () => {
+    const r = rig();
+    await r.hub.init({ projectDir: dir("a"), noFolder: false, fresh: false });
+    const work = dir("kb", "projects", "a", "work", "t");
+    file(join(work, "diagrams", "flow.svg"), "<svg><script>alert(1)</script></svg>");
+    file(join(work, "explainer", "final.mp4"), "0123456789");
+    file(join(work, "notes.md"), "# text");
+    file(join(work, "traces", "x.svg"), "<svg/>");
+    file(join(base, "outside.svg"), "<svg/>");
+    const { ws, get, port } = await serve(r);
+    const svg = await get("/kb/projects/a/work/t/diagrams/flow.svg");
+    expect(svg.status).toBe(200);
+    expect(svg.headers["content-type"]).toBe("image/svg+xml");
+    expect(String(svg.headers["content-security-policy"])).toContain("sandbox"); // opened directly, its script does not run
+    expect(svg.headers["x-content-type-options"]).toBe("nosniff");
+    expect(await get("/kb/projects/a/work/t/explainer/final.mp4", { Range: "bytes=2-5" })).toMatchObject({ status: 206, body: "2345", headers: { "content-range": "bytes 2-5/10" } });
+    expect(await get("/kb/projects/a/work/t/explainer/final.mp4", { Range: "bytes=7-" })).toMatchObject({ status: 206, body: "789" });
+    expect(await get("/kb/projects/a/work/t/explainer/final.mp4", { Range: "bytes=-3" })).toMatchObject({ status: 206, body: "789" });
+    expect((await get("/kb/projects/a/work/t/explainer/final.mp4", { Range: "bytes=50-60" })).status).toBe(416);
+    for (const path of ["/kb/projects/a/work/t/notes.md", "/kb/projects/a/work/t/traces/x.svg", "/kb/..%2foutside.svg", "/kb/%2e%2e/outside.svg", "/kb/projects/a/work/t/nothing.svg", "/kb/", "/kb/%00.svg", `/kb/${encodeURIComponent(join(base, "outside.svg"))}`]) {
+      expect((await get(path)).status, path).toBe(404);
+    }
+    // Without the cookie, nothing; from another site's page, nothing either.
+    const bare = await new Promise<number>((resolve) => request({ host: "127.0.0.1", port, path: "/kb/projects/a/work/t/diagrams/flow.svg" }, (res) => resolve(res.statusCode ?? 0)).end());
+    expect(bare).toBe(401);
+    ws.close();
+  });
+
+  it("tells a page that shows no thread so, instead of failing", async () => {
+    const r = rig();
+    const a = dir("a");
+    await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    rmSync(a, { recursive: true });
+    const { ws, msgs, ask } = await serve(r);
+    await until(() => msgs.length > 0);
+    expect(msgs[0]).toMatchObject({ kind: "hub", current: null });
+    expect(await ask({ kind: "prompt", text: "hello" })).toMatchObject({ ok: false, error: expect.stringContaining("No thread is open") });
+    expect(await ask({ kind: "query", query: { type: "files" } })).toMatchObject({ ok: false });
+    expect(await ask({ kind: "save_snapshot" })).toMatchObject({ ok: false });
+    ws.send(JSON.stringify({ kind: "resync" }));
+    await until(() => msgs.filter((m) => m.kind === "hub").length >= 2);
+    ws.close();
+  });
+});
+
+// keep the helper import used when a test above is skipped on a platform without git
+void assistantMessage;
+
+// ---- faults found by review, kept from coming back ---------------------------------
+
+describe("found by review", () => {
+  const onCaseBlindDisk = (): boolean => existsSync(base.toUpperCase());
+
+  it("judges traces, sealed and read-only places by the disk's spelling, not the caller's", () => {
+    if (!onCaseBlindDisk()) return; // the trick needs a disk that ignores case, as a Mac's usually does
+    const kb = dir("kb");
+    file(join(kb, "projects", "a", "work", "t", "traces", "talk.md"), "# said");
+    expect(kbFile(kb, "projects/a/work/t/TRACES/talk.md")).toBeNull();
+    expect(kbFile(kb, "projects/a/work/t/Traces/talk.md")).toBeNull();
+    const project = dir("p");
+    const vendor = dir("p", "vendor");
+    file(join(vendor, "lib.js"), "x");
+    const env: PolicyEnv = { cwd: project, home: dir("home"), folders: [vendor], readOnly: [vendor], sealed: [dir("p", "settings")] };
+    expect(evaluate("edit", { path: join(project, "VENDOR", "lib.js") }, env, new Set())).toMatchObject({ action: "block" });
+    expect(evaluate("read", { path: join(project, "SETTINGS", "x.json") }, env, new Set())).toMatchObject({ action: "block" });
+  });
+
+  it("does not run what a repository's own settings name when it asks git about it", async () => {
+    const r = repo("repo");
+    const proof = join(base, "ran");
+    file(join(r, "hook.sh"), `#!/bin/sh\ntouch "${proof}"\n`);
+    execFileSync("chmod", ["+x", join(r, "hook.sh")]);
+    execFileSync("git", ["-C", r, "config", "core.fsmonitor", join(r, "hook.sh")]);
+    file(join(r, ".git", "hooks", "post-checkout"), `#!/bin/sh\ntouch "${proof}"\n`);
+    execFileSync("chmod", ["+x", join(r, ".git", "hooks", "post-checkout")]);
+    expect(await changedFiles(r)).toEqual(["hook.sh"]);
+    await addWorktree(r, worktreePath(r, "t"), "feat/t");
+    expect(existsSync(proof)).toBe(false);
+  });
+
+  it("starts a branch that exists only on the remote from the remote's commits, and tracks it", async () => {
+    const origin = repo("origin");
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=Test", "-c", "user.email=test", "-c", "commit.gpgsign=false", ...args], { stdio: "pipe" }).toString();
+    git(origin, "checkout", "-q", "-b", "feat");
+    writeFileSync(join(origin, "team.txt"), "theirs");
+    git(origin, "add", "team.txt");
+    git(origin, "commit", "-q", "-m", "team work");
+    git(origin, "checkout", "-q", "main");
+    execFileSync("git", ["clone", "-q", origin, join(base, "clone")], { stdio: "pipe" });
+    const made = await addWorktree(join(base, "clone"), worktreePath(join(base, "clone"), "t"), "feat");
+    expect(readFileSync(join(made, "team.txt"), "utf8")).toBe("theirs");
+    expect(git(made, "rev-parse", "--abbrev-ref", "feat@{upstream}").trim()).toBe("origin/feat");
+  });
+
+  it("never gives a new thread a work folder that is already there, nor two threads one folder", async () => {
+    const r = rig();
+    const a = repo("reader");
+    const b = repo("other");
+    await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    r.hub.addWorkspaceFolder("reader", b);
+    file(join(r.kb, "projects", "reader", "work", "offline-sync", "problems.md"), "# somebody's");
+    const id = await r.hub.createThread({ workspaceId: "reader", title: "Offline sync", folders: [{ path: a, access: "write" }] });
+    expect(r.store.read().threads.find((t) => t.id === id)?.topic).toBe("offline-sync-2");
+    expect(r.hub.artifacts(id)).toEqual([]);
+    const [one, two] = await Promise.all([
+      r.hub.createThread({ workspaceId: "reader", title: "Same title", folders: [{ path: a, access: "write", branch: "one" }] }),
+      r.hub.createThread({ workspaceId: "reader", title: "Same title", folders: [{ path: b, access: "write", branch: "two" }] }),
+    ]);
+    const topics = r.store.read().threads.filter((t) => t.id === one || t.id === two).map((t) => t.topic);
+    expect(new Set(topics).size).toBe(2);
+    expect((await r.hub.createThread({ workspaceId: "reader", title: "Traces", folders: [] })) && r.store.read().threads.at(-1)?.topic).toBe("traces-2");
+    // A work folder that is a link to elsewhere is not the thread's place.
+    const linked = await r.hub.createThread({ workspaceId: "reader", title: "Linked", folders: [{ path: a, access: "write" }] });
+    symlinkSync(dir("outside"), join(r.kb, "projects", "reader", "work", "linked"));
+    expect(r.hub.state().threads.find((t) => t.id === linked)?.folders.some((f) => f.role === "work")).toBe(false);
+    await expect(r.hub.saveSnapshot(linked, "")).rejects.toThrow(/outside the knowledge base/);
+    expect(readdirSync(join(base, "outside"))).toEqual([]);
+  });
+
+  it("closes every folder of a thread it no longer knows, and keeps read-only through a path that is a link", async () => {
+    const r = rig();
+    const a = dir("a");
+    const lib = dir("lib");
+    symlinkSync(lib, join(base, "lib-link"));
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    r.store.mutate((data) => void (data.threads[0]!.extras = [{ path: join(base, "lib-link"), access: "read" }]));
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    const home = dir("home");
+    const gate = () => readFolderList(r.specs[0]!.foldersFile, "new0", home);
+    expect(gate()).toMatchObject({ folders: [lib], readOnly: [lib] }); // stored through a link, closed all the same
+    // Another window removes the workspace; this one learns of it with its next change.
+    r.store.mutate((data) => {
+      data.workspaces = [];
+      data.threads = [];
+    });
+    r.hub.createWorkspace("Elsewhere");
+    host.addFolder(dir("other"));
+    expect(gate().readOnly).toEqual(gate().folders);
+    expect(gate().folders).toHaveLength(2);
+    await r.hub.stop();
+  });
+
+  it("does not let a thread be opened while it is being archived, nor started twice while its Pi is stopping", async () => {
+    const r = rig({ maxLive: 1 });
+    const a = dir("a");
+    const first = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const second = await r.hub.createThread({ workspaceId: "a", title: "Second", folders: [{ path: a, access: "write" }] });
+    r.hub.enter(second);
+    await ready(r, second);
+    r.hub.leave(second);
+    r.hub.enter(first); // one may run: the second is being stopped from here on
+    expect(() => r.hub.enter(second)).toThrow(/still stopping/);
+    await until(() => { try { r.hub.leave(first); r.hub.enter(second); return true; } catch { r.hub.enter(first); return false; } });
+    await ready(r, second);
+    r.hub.leave(second);
+    r.hub.enter(first);
+    const archiving = r.hub.archiveThread(second);
+    expect(() => r.hub.enter(second)).toThrow(/not in the list|still stopping/);
+    await archiving;
+    expect(r.hub.state().threads.map((t) => t.id)).toEqual([first]);
+    await r.hub.stop();
+  });
+
+  it("refuses to change the session under a thread, and to make a workspace by name where the app has a dialog", async () => {
+    const r = rig();
+    await r.hub.init({ projectDir: dir("a"), noFolder: false, fresh: false });
+    const clientDir = dir("client");
+    writeFileSync(join(clientDir, "index.html"), "<!doctype html>");
+    const running = await startWebServer({ port: 0, hub: r.hub, blobs: new BlobStore(), kbRoot: r.kb, clientDir, dev: false, token: "t", chooseFolder: () => undefined });
+    try {
+      const ws = new WebSocket(`ws://127.0.0.1:${running.port}/ws`, { headers: { Origin: `http://127.0.0.1:${running.port}`, Cookie: `pidesk_${running.port}=t` } });
+      const msgs: ServerMsg[] = [];
+      ws.on("message", (data) => msgs.push(JSON.parse(data.toString()) as ServerMsg));
+      await new Promise((resolve) => ws.once("open", resolve));
+      for (const [reqId, body] of [["a", { kind: "new_session" }], ["b", { kind: "switch_session", path: "/s.jsonl" }], ["c", { kind: "create_workspace", name: "Payroll" }]] as const) ws.send(JSON.stringify({ reqId, ...body }));
+      await until(() => msgs.filter((m) => m.kind === "result").length === 3);
+      expect(msgs.filter((m) => m.kind === "result").every((m) => m.kind === "result" && !m.ok)).toBe(true);
+      expect(r.hub.state().workspaces).toHaveLength(1);
+      ws.close();
+    } finally {
+      await running.close();
+      await r.hub.stop();
+    }
+  });
+
+  it("does not write narration through a link, and gives two scenes without ids different names", async () => {
+    const explainer = dir("work", "explainer");
+    symlinkSync(dir("elsewhere"), join(explainer, "audio"));
+    const script = { title: "T", scenes: [{ id: "one", title: "One", beats: [{ text: "A." }] }] };
+    await expect(buildNarration(explainer, script, "/python", async () => ({ ok: true, stdout: "", stderr: "" }))).rejects.toThrow(/is a link/);
+    expect(readdirSync(join(base, "elsewhere"))).toEqual([]);
+    expect(readExplainer(join(explainer, "..")).problem).toMatch(/is a link/);
+    const parsed = parseExplainerScript({ scenes: [{ id: "scene-2", beats: [{ text: "a" }] }, { beats: [{ text: "b" }] }] });
+    expect(parsed.ok && parsed.script.scenes.map((s) => s.id)).toEqual(["scene-2", "scene-2-2"]);
+    expect(slugify("Résumé upload")).toBe("resume-upload");
+  });
+});

@@ -96,7 +96,7 @@ describe("which folders may be added", () => {
 describe("the list the gate reads", () => {
   it("round-trips for the session it was written for", () => {
     writeFolderList(listFile, "s1", [other]);
-    expect(readFolderList(listFile, "s1", home)).toEqual({ folders: [other], sealed: [dirname(listFile)] });
+    expect(readFolderList(listFile, "s1", home)).toEqual({ folders: [other], readOnly: [], sealed: [dirname(listFile)] });
     expect(readFileSync(listFile, "utf8")).toBe(`${JSON.stringify({ sessionId: "s1", folders: [other] })}\n`);
   });
 
@@ -111,7 +111,7 @@ describe("the list the gate reads", () => {
   });
 
   it("reads as empty, never throws, when there is no file, no setting or nonsense in the file", () => {
-    expect(readFolderList(undefined, "s1", home)).toEqual({ folders: [], sealed: [] });
+    expect(readFolderList(undefined, "s1", home)).toEqual({ folders: [], readOnly: [], sealed: [] });
     expect(readFolderList(listFile, "s1", home).folders).toEqual([]);
     mkdirSync(dirname(listFile), { recursive: true });
     for (const junk of ["", "not json", "[]", "null", '{"sessionId":"s1"}', '{"sessionId":"s1","folders":"/etc"}']) {
@@ -173,7 +173,7 @@ describe("the gate and a folder added in the middle of a run", () => {
       ui: { select: async () => "deny", setStatus: (_key, text) => void statuses.push(text ?? "") },
       sessionManager: { getSessionId: () => "s1" },
     };
-    const gate = createGate((sessionId) => readFolderList(listFile, sessionId, home));
+    const gate = createGate({ foldersFor: (sessionId) => readFolderList(listFile, sessionId, home) });
     const read = () => gate({ toolCallId: "t", toolName: "read", input: { path: join(other, "lib.ts") } }, ctx);
 
     expect(await read()).toMatchObject({ block: true });

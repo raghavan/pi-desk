@@ -1618,3 +1618,1375 @@ button.icon:focus-visible,
 .folder-note {
   cursor: default;
 }
+
+/* ---- permissions: the mode in the header, and the note on a question --------------- */
+
+.mode-auto-local {
+  color: var(--accent);
+}
+
+.panel-wrap .panel-sub {
+  white-space: normal;
+}
+
+.panel-default {
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.rule-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.2rem 0.75rem;
+}
+
+.rule-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rule-row .panel-sub {
+  flex: none;
+}
+
+.ask-note {
+  margin: -0.25rem 0 0.6rem;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+/* ---- workspaces and threads ------------------------------------------------------ */
+
+/* The sidebar on the left; one thread (or the knowledge base) beside it. */
+.app-hub {
+  flex-direction: row;
+}
+
+.main {
+  position: relative; /* anchors the open-by-name box */
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+}
+
+.split[hidden] {
+  display: none;
+}
+
+.header-hub {
+  flex-wrap: wrap;
+  row-gap: 0.3rem;
+}
+
+.header-hub .project {
+  flex: none;
+}
+
+.header-hub .folders {
+  flex-wrap: wrap;
+}
+
+.sidebar-toggle {
+  flex: none;
+  min-width: 1.9rem;
+  justify-content: center;
+}
+
+.thread-title {
+  flex: 0 1 auto;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.sidebar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 0.15rem;
+  width: 17.5rem;
+  padding: 0.55rem 0.5rem 0.6rem;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 12.5px;
+  overflow: hidden;
+}
+
+.sidebar-top {
+  padding: 0 0.5rem 0.45rem;
+  font-size: 12px;
+}
+
+.sidebar-list {
+  flex: 1;
+  min-height: 0;
+  margin: 0.35rem 0;
+  overflow-y: auto;
+}
+
+.side-action {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 2rem;
+  padding: 0 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-action:hover,
+.side-action.current {
+  border-color: var(--accent);
+}
+
+.side-action.current {
+  color: var(--accent);
+}
+
+.side-action kbd,
+.dialog-head kbd {
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+}
+
+.side-quiet {
+  border-style: dashed;
+  background: none;
+  color: var(--muted);
+}
+
+.side-workspace {
+  margin-bottom: 0.7rem;
+}
+
+.side-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.25rem 0.2rem 0.1rem 0.5rem;
+}
+
+.side-heading h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-icon,
+.side-archive {
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.side-icon:hover,
+.side-archive:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.side-menu {
+  display: flex;
+  flex-direction: column;
+  margin: 0.1rem 0.3rem 0.3rem;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.side-menu button {
+  padding: 0.3rem 0.6rem;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-menu button:hover {
+  background: var(--surface-2);
+}
+
+.side-form {
+  flex: 1;
+  min-width: 0;
+}
+
+.side-form input,
+.dialog input[type="text"],
+.dialog input:not([type]),
+.dialog select,
+.dialog textarea,
+.library-search {
+  width: 100%;
+  min-height: 1.9rem;
+  padding: 0.15rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  outline: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.side-form input:focus,
+.dialog input:focus,
+.dialog select:focus,
+.dialog textarea:focus,
+.library-search:focus {
+  border-color: var(--accent);
+}
+
+.side-form-block {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.2rem 0;
+}
+
+.side-form-buttons {
+  display: flex;
+  gap: 0.3rem;
+}
+
+.side-note {
+  margin: 0;
+  padding: 0.2rem 0.5rem;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+.side-threads {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.side-thread {
+  display: flex;
+  align-items: center;
+  border-radius: 5px;
+}
+
+.side-thread:hover,
+.side-thread.current {
+  background: var(--surface-2);
+}
+
+.side-thread-open {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.3rem 0.3rem 0.3rem 0.5rem;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-thread-open .dot {
+  flex: none;
+  margin-top: 0.45rem;
+}
+
+.side-thread-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.side-thread-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.side-thread-name,
+.side-thread-sub {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-thread-name {
+  flex: 1;
+}
+
+.side-thread.current .side-thread-name {
+  color: var(--accent);
+}
+
+.side-thread-sub {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.side-badge {
+  flex: none;
+  padding: 0 0.35rem;
+  border-radius: 3px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 10.5px;
+}
+
+.side-badge-bad {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+
+.side-archive {
+  visibility: hidden;
+  margin-right: 0.15rem;
+}
+
+.side-thread:hover .side-archive,
+.side-archive:focus-visible {
+  visibility: visible;
+}
+
+.side-more {
+  margin-left: 1.45rem;
+  padding: 0.1rem 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.side-more:hover {
+  color: var(--accent);
+}
+
+.side-action:focus-visible,
+.side-icon:focus-visible,
+.side-archive:focus-visible,
+.side-thread-open:focus-visible,
+.side-more:focus-visible,
+.side-menu button:focus-visible,
+.link-button:focus-visible,
+.segmented button:focus-visible,
+.filter:focus-visible,
+.artifact-card:focus-visible,
+.switcher-row:focus-visible,
+.explainer-play:focus-visible,
+.explainer-scenes button:focus-visible,
+.dialog-add:focus-visible,
+.folder-access-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.dot-ok {
+  background: var(--accent);
+}
+
+.dot-busy {
+  background: var(--warn);
+}
+
+.dot-bad {
+  background: var(--bad);
+}
+
+.dot-muted {
+  background: var(--muted);
+}
+
+.dot-off {
+  background: none;
+  border: 1px solid var(--faint);
+}
+
+.dot-pulse {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot-pulse {
+    animation: none;
+  }
+}
+
+.no-thread {
+  display: grid;
+  flex: 1;
+  place-content: center;
+  text-align: center;
+  color: var(--muted);
+}
+
+.no-thread p {
+  margin: 0.1rem 0;
+}
+
+/* Folder chips of a thread: the branch, and what Pi may do there. */
+.folder-chip-primary {
+  border-color: var(--accent);
+}
+
+.folder-chip-kb {
+  padding-right: 0.5rem;
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.folder-chip {
+  flex: none;
+  max-width: none;
+  overflow: visible;
+}
+
+.folder-branch {
+  margin-left: 0.25rem;
+  color: var(--accent);
+}
+
+.folder-access {
+  margin-left: 0.3rem;
+  padding: 0 0.3rem;
+  border: 0;
+  border-radius: 3px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10.5px;
+}
+
+.folder-chip-primary .folder-access {
+  margin-right: 0.35rem;
+}
+
+.folder-access-button {
+  cursor: pointer;
+}
+
+.folder-access-button:hover {
+  color: var(--text);
+}
+
+/* A row of buttons of which one is on. */
+.segmented {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.segmented button {
+  padding: 0.1rem 0.6rem;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.segmented button + button {
+  border-left: 1px solid var(--border);
+}
+
+.segmented button.current {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.segmented button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.link-button:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.link-button:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
+.thread-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 0.2rem 1rem;
+  padding-top: 0.35rem;
+  padding-bottom: 0.1rem;
+  font-size: 12px;
+}
+
+.accent {
+  color: var(--accent);
+}
+
+/* ---- dialogs: new thread, save snapshot, one artifact ------------------------------- */
+
+.quick-open {
+  overflow-y: auto;
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  width: min(46rem, 94%);
+  margin-bottom: 2rem;
+  padding: 1.1rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12.5px;
+}
+
+.dialog-small {
+  width: min(32rem, 94%);
+}
+
+.dialog-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.dialog-head h1 {
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.dialog-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+}
+
+.field {
+  display: flex;
+  flex: 1 1 11rem;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.field > span,
+.dialog-folders legend {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.field-wide {
+  flex: 3 1 18rem;
+}
+
+.field-inline {
+  flex: 1 1 12rem;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.field-inline input {
+  color: var(--accent);
+}
+
+.dialog-folders {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.dialog-folders legend {
+  padding: 0 0 0.3rem;
+}
+
+.dialog-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.dialog-folder.used {
+  border-color: var(--accent);
+}
+
+.dialog-folder-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.dialog-folder-head input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--accent);
+}
+
+.dialog-folder-name {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dialog-folder-head select {
+  width: auto;
+}
+
+.dialog-folder-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding-left: 1.6rem;
+}
+
+.dialog-help {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.dialog-add {
+  align-self: flex-start;
+  padding: 0.2rem 0.6rem;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.dialog-info {
+  display: flex;
+  flex-direction: column;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.dialog-path,
+.artifact-path,
+.card-path {
+  overflow-wrap: anywhere;
+}
+
+.dialog-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.dialog-foot-note {
+  flex: 1 1 12rem;
+}
+
+.dialog .panel-note {
+  padding: 0;
+}
+
+/* ---- jump anywhere --------------------------------------------------------------- */
+
+.switcher {
+  width: min(42rem, 92%);
+}
+
+.switcher-list {
+  max-height: 56vh;
+  padding: 0.3rem;
+  overflow-y: auto;
+}
+
+.switcher-heading {
+  margin: 0;
+  padding: 0.45rem 0.6rem 0.1rem;
+  color: var(--muted);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+}
+
+.switcher-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  min-height: 2.6rem;
+  padding: 0.2rem 0.6rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.switcher-row.chosen {
+  background: var(--surface-2);
+}
+
+.switcher-glyph {
+  flex: none;
+  width: 7px;
+  color: var(--accent);
+  text-align: center;
+}
+
+.switcher-row .dot {
+  flex: none;
+}
+
+.switcher-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.switcher-title,
+.switcher-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.switcher-sub {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.switcher-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1rem;
+  margin: 0;
+  padding: 0.4rem 0.9rem;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+/* ---- overview --------------------------------------------------------------------- */
+
+.overview,
+.library {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.overview {
+  padding: 1.1rem 1.5rem 1.5rem;
+}
+
+.overview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.7rem;
+  margin-bottom: 0.9rem;
+}
+
+.overview-title {
+  flex: 1 1 22rem;
+  min-width: 0;
+}
+
+.overview-title h1 {
+  margin: 0;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.overview-title p {
+  margin: 0;
+}
+
+.overview-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.2rem;
+}
+
+.overview-main {
+  display: flex;
+  flex: 999 1 30rem;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-width: 0;
+}
+
+.overview-side {
+  display: flex;
+  flex: 1 1 22rem;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-width: 0;
+}
+
+.overview-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 1rem;
+  margin-top: 0.3rem;
+  font-size: 12px;
+}
+
+.overview-section-head h2,
+.library-group-head h2 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.08em;
+}
+
+.card {
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12.5px;
+}
+
+.card-flush {
+  padding: 0;
+  overflow: hidden;
+}
+
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.2rem 0.6rem;
+}
+
+.card-head h2 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.card-note {
+  margin: 0.15rem 0 0.35rem;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.card-note-gap {
+  margin-top: 0.7rem;
+}
+
+.card-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.2rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.card-row-plain {
+  padding: 0;
+  border-top: 0;
+}
+
+.card-folder {
+  margin-top: 0.4rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--border);
+}
+
+.context-bar {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  margin: 0.6rem 0;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.context-legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.2rem 1rem;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.context-legend > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.figure {
+  color: var(--text);
+}
+
+.swatch {
+  display: inline-block;
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 2px;
+}
+
+.tone-muted {
+  background: var(--muted);
+}
+
+.tone-warn {
+  background: var(--warn);
+}
+
+.tone-accent {
+  background: var(--accent);
+}
+
+.tone-text {
+  background: var(--text);
+}
+
+.tone-user {
+  background: var(--user);
+}
+
+/* ---- the explainer ------------------------------------------------------------------ */
+
+.explainer-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.8rem;
+  min-height: 21rem;
+  padding: 1rem;
+  background: var(--surface-2);
+}
+
+.explainer-image {
+  max-width: 100%;
+  max-height: 20rem;
+  border-radius: 4px;
+}
+
+.explainer-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.explainer-caption {
+  max-width: 40rem;
+  min-height: 2.6em;
+  margin: 0;
+  text-align: center;
+}
+
+.explainer-video {
+  display: block;
+  width: 100%;
+  max-height: 70vh;
+  background: #000;
+}
+
+.explainer-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.explainer-play {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2.2rem;
+  height: 2.2rem;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+
+.explainer-bar {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.explainer-bar > div {
+  height: 100%;
+  background: var(--accent);
+}
+
+.explainer-time {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.explainer-scenes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 0.4rem;
+  padding: 0 0.75rem 0.5rem;
+}
+
+.explainer-scenes button {
+  display: flex;
+  flex-direction: column;
+  min-height: 2.9rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.explainer-scenes button.current {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.explainer-scene-time {
+  color: var(--muted);
+}
+
+.explainer-note {
+  margin: 0;
+  padding: 0 0.75rem 0.6rem;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.explainer-empty {
+  display: grid;
+  place-content: center;
+  gap: 0.4rem;
+  min-height: 14rem;
+  padding: 1.5rem;
+  text-align: center;
+}
+
+.explainer-empty p {
+  max-width: 34rem;
+  margin: 0 auto;
+}
+
+/* ---- artifacts ---------------------------------------------------------------------- */
+
+.artifact-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0.6rem;
+}
+
+.artifact-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.artifact-card:hover {
+  border-color: var(--accent);
+}
+
+.artifact-thumb {
+  display: grid;
+  place-items: center;
+  height: 6.5rem;
+  margin-bottom: 0.25rem;
+  border-radius: 4px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.artifact-thumb img {
+  max-width: 100%;
+  max-height: 6.5rem;
+}
+
+.artifact-glyph {
+  color: var(--accent);
+  font-size: 24px;
+}
+
+.artifact-explainer .artifact-thumb {
+  border: 1px solid var(--accent);
+}
+
+.artifact-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artifact-sub {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.artifact-view {
+  width: min(64rem, 96%);
+}
+
+.artifact-path {
+  margin: -0.5rem 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.artifact-body {
+  min-height: 8rem;
+}
+
+.artifact-image {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto;
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+
+.artifact-text {
+  max-height: 65vh;
+  overflow: auto;
+}
+
+.artifact-body .card-flush,
+.artifact-body .explainer {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+/* ---- knowledge base ----------------------------------------------------------------- */
+
+.library {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 1.2rem;
+  padding: 1.1rem 1.5rem 1.5rem;
+}
+
+.library-filters {
+  display: flex;
+  flex: 1 1 13rem;
+  flex-direction: column;
+  gap: 0.1rem;
+  max-width: 16rem;
+  font-size: 12.5px;
+}
+
+.library-filters .panel-heading {
+  padding: 0.7rem 0.5rem 0.2rem;
+  color: var(--muted);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.library-projects {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.filter {
+  display: flex;
+  flex: none;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 1.9rem;
+  padding: 0.15rem 0.5rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.filter:hover,
+.filter.current {
+  background: var(--surface-2);
+}
+
+.filter.current {
+  color: var(--accent);
+}
+
+.filter-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-main {
+  display: flex;
+  flex: 999 1 30rem;
+  flex-direction: column;
+  gap: 1.1rem;
+  min-width: 0;
+}
+
+.library-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.7rem;
+  margin-bottom: 0.45rem;
+  font-size: 12px;
+}
+
+.library-group-head h2 {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+@media (max-width: 760px) {
+  .sidebar {
+    position: absolute;
+    z-index: 18;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.35);
+  }
+}
+
+/* Small text that carries information (paths, counts, what a folder is) in the colour that passes 4.5:1 on every surface. */
+.panel-sub,
+.panel-note,
+.side-note,
+.reader-note,
+.panel-heading {
+  color: var(--muted);
+}
+
+.panel-error {
+  color: var(--bad);
+}
+
+.dot-off {
+  border-color: var(--muted);
+}
+
+.sidebar-top {
+  display: flex;
+  align-items: center;
+}
+
+/* Reachable by keyboard too: a hidden button is not in the tab order, so it shows whenever its row has the focus. */
+.side-thread:focus-within .side-archive {
+  visibility: visible;
+}
+
+/* A very long branch or workspace name gives way instead of pushing the header out of the window. */
+.header-hub .folder-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.header-hub .folder-branch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.header-hub .project {
+  flex: 0 1 auto;
+  min-width: 0;
+}

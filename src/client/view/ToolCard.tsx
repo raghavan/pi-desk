@@ -23,7 +23,7 @@ const GLYPH: Record<ToolPhase, string> = {
 };
 
 /** The keys that answer a permission question (handled in `App.tsx`). */
-const KEY_HINT: Record<PermissionChoice, string> = { once: "⌘↵", session: "⇧⌘↵", deny: "⌘D" };
+const KEY_HINT: Record<PermissionChoice, string> = { once: "⌘↵", session: "⇧⌘↵", project: "⇧⌘↵", all: "", deny: "⌘D" };
 
 /** Rows of a diff shown before the reader asks for all of them. */
 const DIFF_PREVIEW_ROWS = 40;
@@ -153,6 +153,7 @@ function PermissionBox({ request, onPermission }: { request: PermissionRequest; 
     <div className="ask" role="group" aria-label="Permission needed">
       <p className="ask-question">{prompt.question}</p>
       <pre className="ask-subject">{prompt.subject}</pre>
+      {prompt.note !== "" && <p className="ask-note">{prompt.note}</p>}
       <div className="ask-buttons">
         {prompt.choices.map(({ choice, label }) => (
           <button
@@ -166,7 +167,7 @@ function PermissionBox({ request, onPermission }: { request: PermissionRequest; 
             }}
           >
             {label}
-            <kbd className="ask-key">{KEY_HINT[choice]}</kbd>
+            {KEY_HINT[choice] !== "" && <kbd className="ask-key">{KEY_HINT[choice]}</kbd>}
           </button>
         ))}
       </div>

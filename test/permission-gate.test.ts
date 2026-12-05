@@ -170,8 +170,14 @@ describe("permission gate", () => {
 
   it("registers with Pi for tool calls and announces itself when a session starts", () => {
     const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
-    permissionGate({ on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(name, handler) } as never);
-    expect([...handlers.keys()].sort()).toEqual(["session_start", "tool_call"]);
+    const tools: string[] = [];
+    permissionGate({
+      on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(name, handler),
+      registerTool: (tool: { name: string }) => tools.push(tool.name),
+    } as never);
+    // `bash` is replaced by Pi Desk's own, which runs a call only as the gate said to.
+    expect(tools).toEqual(["bash"]);
+    expect([...handlers.keys()].sort()).toEqual(["session_start", "tool_call", "tool_result"]);
     const statuses: unknown[] = [];
     handlers.get("session_start")!({}, { ui: { setStatus: (...args: unknown[]) => statuses.push(args) } });
     expect(statuses).toEqual([["pi-desk/gate", "ready/1"]]);

@@ -7,6 +7,7 @@
 import { PROTOCOL_VERSION } from "../../shared/protocol.ts";
 import type { ClientMsg, ServerMsg } from "../../shared/protocol.ts";
 import { appReducer } from "../../shared/state/app-reducer.ts";
+import type { HubState } from "../../shared/hub.ts";
 import type { AppState } from "../../shared/state/app-state.ts";
 
 /** Requests that change something and get a `result`. Reader questions (`query`) are answered separately. */
@@ -16,6 +17,10 @@ export interface UiState {
   conn: "connecting" | "open" | "closed";
   /** Replica of the server state. `null` until the first snapshot arrives. */
   app: AppState | null;
+  /** The workspaces and threads. `null` when the server has none (it runs one conversation only), or has not said yet. */
+  hub: HubState | null;
+  /** The thread `app` is the conversation of. `null` when no thread is shown. */
+  current: string | null;
   /** Sequence number of the last action applied to `app`. */
   seq: number;
   /** We missed or could not apply an action: `app` is stale until a new snapshot. */
@@ -36,6 +41,8 @@ export type UiAction =
 export const initialUiState: UiState = {
   conn: "connecting",
   app: null,
+  hub: null,
+  current: null,
   seq: 0,
   needsResync: false,
   inFlight: {},
@@ -77,6 +84,11 @@ function onServerMsg(state: UiState, msg: ServerMsg): UiState {
         return { ...state, needsResync: true };
       }
     }
+
+    case "hub":
+      // Another thread is about to be shown: what is on screen belongs to the old one until its snapshot arrives.
+      if (msg.current !== state.current) return { ...state, hub: msg.hub, current: msg.current, app: null, seq: 0, needsResync: false };
+      return { ...state, hub: msg.hub };
 
     case "answer":
       return state; // a reply to the reader; `connection.ts` hands it to whoever asked

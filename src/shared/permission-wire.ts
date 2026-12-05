@@ -20,16 +20,37 @@
 export const GATE_STATUS_KEY = "pi-desk/gate";
 export const GATE_READY = "ready/1";
 
-/** What the user can answer. These exact strings are the `select` options. */
-export const PERMISSION_CHOICES = ["once", "session", "deny"] as const;
+/**
+ * What the user can answer. These exact strings are the `select` options.
+ *  - `once`: this one call.
+ *  - `session`: this and similar calls until the session ends (asked in "ask every time" mode).
+ *  - `project`, `all`: this internet command from now on, in this project or in every project. Saved to disk.
+ */
+export const PERMISSION_CHOICES = ["once", "session", "project", "all", "deny"] as const;
 export type PermissionChoice = (typeof PERMISSION_CHOICES)[number];
+
+/** The answers offered when a question does not say which it offers. */
+export const DEFAULT_CHOICES: readonly PermissionChoice[] = ["once", "session", "deny"];
 
 export function isPermissionChoice(value: unknown): value is PermissionChoice {
   return typeof value === "string" && (PERMISSION_CHOICES as readonly string[]).includes(value);
 }
 
-/** `change`: write or edit a file in the project. `command`: run a shell command. */
-export type PermissionKind = "change" | "command";
+/** `ask`: every file change and command is put to the user. `auto-local`: only what reaches the internet is. */
+export type PermissionMode = "ask" | "auto-local";
+
+export function isPermissionMode(value: unknown): value is PermissionMode {
+  return value === "ask" || value === "auto-local";
+}
+
+/** Whether a saved "always allow" holds in one project or in all of them. */
+export type RuleScope = "project" | "all";
+
+/**
+ * `change`: write or edit a file in the project. `command`: run a shell command.
+ * `internet`: run a shell command that reaches the internet, in "auto-approve local" mode.
+ */
+export type PermissionKind = "change" | "command" | "internet";
 
 /**
  * A question from the gate. `path` and `command` are exactly what will run if
@@ -42,8 +63,16 @@ export interface PermissionAsk {
   kind: PermissionKind;
   /** Absolute path of the file to change (kind "change"). */
   path?: string;
-  /** The whole shell command (kind "command"). */
+  /** The whole shell command (kinds "command" and "internet"). */
   command?: string;
+  /** The answers offered, in order. Absent: `DEFAULT_CHOICES`. */
+  choices?: PermissionChoice[];
+  /** Kind "internet": the command can send things out, so the answer cannot be saved. */
+  publish?: boolean;
+  /** Kind "internet": what in the command reaches the internet ("npm install"). Empty when the model asked for the internet itself. */
+  names?: string[];
+  /** Kind "internet": what a `project` or `all` answer saves (see `internet.ts`). */
+  rules?: string[];
 }
 
 const ASK_PREFIX = "pi-desk/ask/1 ";
@@ -58,9 +87,26 @@ export function decodeAsk(title: unknown): PermissionAsk | null {
   if (!value) return null;
   const { toolCallId, toolName, kind, path, command } = value;
   if (typeof toolCallId !== "string" || toolCallId === "" || typeof toolName !== "string") return null;
-  if (kind === "change" && typeof path === "string" && path !== "") return { toolCallId, toolName, kind, path };
-  if (kind === "command" && typeof command === "string" && command !== "") return { toolCallId, toolName, kind, command };
+  let choices: { choices?: PermissionChoice[] } = {};
+  if (value["choices"] !== undefined) {
+    const given = value["choices"];
+    // A question must at least offer a way to say no.
+    if (!Array.isArray(given) || !given.every(isPermissionChoice) || !given.includes("deny")) return null;
+    choices = { choices: [...new Set(given)] };
+  }
+  if (kind === "change" && typeof path === "string" && path !== "") return { toolCallId, toolName, kind, path, ...choices };
+  if (kind === "command" && typeof command === "string" && command !== "") return { toolCallId, toolName, kind, command, ...choices };
+  if (kind === "internet" && typeof command === "string" && command !== "") {
+    const names = stringList(value["names"]);
+    const rules = stringList(value["rules"]);
+    if (names === null || rules === null || typeof value["publish"] !== "boolean") return null;
+    return { toolCallId, toolName, kind, command, publish: value["publish"], names, rules, ...choices };
+  }
   return null;
+}
+
+function stringList(value: unknown): string[] | null {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? (value as string[]) : null;
 }
 
 /**
@@ -74,11 +120,20 @@ export type GateDecision =
   | "session"
   /** Allowed without asking, under an earlier "session" answer. */
   | "standing"
+  /** The user allowed this internet command and saved that for the project, or for all projects. */
+  | "project"
+  | "all"
+  /** A file change allowed without asking, because "auto-approve local" is on. */
+  | "auto"
+  /** A command run without asking, with the internet switched off. */
+  | "local"
+  /** An internet command allowed without asking, under a saved answer. */
+  | "saved"
   | "denied"
   /** Refused by a fixed rule (outside the project, tool not enabled); the user was not asked. */
   | "blocked";
 
-const DECISIONS: readonly GateDecision[] = ["once", "session", "standing", "denied", "blocked"];
+const DECISIONS: readonly GateDecision[] = ["once", "session", "standing", "project", "all", "auto", "local", "saved", "denied", "blocked"];
 
 /** The `setStatus` key the gate reports decisions under. */
 export const DECISION_STATUS_KEY = "pi-desk/decision";

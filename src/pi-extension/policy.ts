@@ -15,11 +15,32 @@
  * What rule 2 cannot do: confine `bash`. A shell command can name any file in
  * ways no parser of ours would catch, so `bash` is never auto-approved by
  * shape — the user sees the whole command and answers.
+ *
+ * "Auto-approve local" mode (`env.auto`) replaces rule 4 with a different
+ * line: what stays on this Mac runs without asking, what reaches the internet
+ * is asked about.
+ *  4a. A file change inside the project runs without asking.
+ *  4b. A command that does not look like it needs the internet runs without
+ *      asking, with the internet switched off (`sandbox.ts`). The sandbox, not
+ *      the reading of the command, is what keeps it local.
+ *  4c. A command that does look like it needs the internet (`internet.ts`), or
+ *      that asks for it, is put to the user, unless an answer they saved
+ *      covers it. It then runs as it would have before, with the internet.
  */
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync as realpathAsWritten } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { classifyCommand, coveredBySaved } from "./internet.ts";
+
+/**
+ * The real location of a path, in the spelling the disk has. On a Mac's usual
+ * disk "VENDOR" and "vendor" are one folder; the plain `realpathSync` returns
+ * whichever was asked for, and a comparison of the two spellings would then
+ * miss a folder that is sealed or read-only. The native call returns the one
+ * true spelling.
+ */
+const realpathSync = (path: string): string => realpathAsWritten.native(path);
 
 type ToolClass = "read" | "change" | "command";
 
@@ -58,9 +79,17 @@ export type Verdict =
       path?: string;
       /** True when a standing grant, not the nature of the call, is why it may run. */
       standing: boolean;
+      /**
+       * Set in "auto-approve local" mode, where the mode is why the call may run:
+       * `change` a file change, `local` a command to run with the internet off,
+       * `saved` an internet command the user said to always allow.
+       */
+      auto?: "change" | "local" | "saved";
     }
   | { action: "ask"; kind: "change"; grant: Grant; path: string }
   | { action: "ask"; kind: "command"; grant: Grant; command: string }
+  /** `publish`, `names`, `rules`: see `Reach` in `internet.ts`. No answer to this becomes a session grant. */
+  | { action: "ask"; kind: "internet"; command: string; publish: boolean; names: string[]; rules: string[] }
   | { action: "block"; reason: string };
 
 export interface PolicyEnv {
@@ -70,8 +99,12 @@ export interface PolicyEnv {
   home?: string;
   /** Folders the user added to the conversation. File tools may work in them as in the project folder. */
   folders?: readonly string[];
-  /** Places no file tool may touch, even inside an added folder: where Pi Desk keeps the list of added folders. */
+  /** Added folders Pi may read but not change with `write` or `edit`. Each is also in `folders`. The deepest folder a path is in decides. */
+  readOnly?: readonly string[];
+  /** Places no file tool may touch, even inside an added folder: where Pi Desk keeps the list of added folders and its settings. */
   sealed?: readonly string[];
+  /** Present when "auto-approve local" is on. `saved`: the internet commands the user said to always allow. */
+  auto?: { saved: ReadonlySet<string> };
 }
 
 export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grants: ReadonlySet<string>): Verdict {
@@ -104,11 +137,22 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
       return { action: "allow", standing: false, ...(path === undefined ? {} : { path }) };
     case "change": {
       if (path === undefined) return block(`The "${toolName}" tool needs a path.`);
+      const closed = readOnlyRoot(path, env);
+      if (closed !== null) {
+        return block(`"${path}" is in ${closed}, which the user added to this conversation for reading only. The user was not asked; do not retry with another spelling of the path, and do not make the change with a shell command instead. If the work needs a change there, tell the user: they can allow changes to that folder in Pi Desk.`);
+      }
+      if (env.auto) return { action: "allow", standing: false, auto: "change", path };
       return grants.has("change") ? { action: "allow", standing: true, path } : { action: "ask", kind: "change", grant: "change", path };
     }
     case "command": {
       const command = args["command"];
       if (typeof command !== "string" || command.trim() === "") return block("The command is empty.");
+      if (env.auto) {
+        const reach = classifyCommand(command);
+        if (!reach.internet) return { action: "allow", standing: false, auto: "local" };
+        if (coveredBySaved(command, env.auto.saved)) return { action: "allow", standing: false, auto: "saved" };
+        return { action: "ask", kind: "internet", command, publish: reach.publish, names: reach.names, rules: reach.rules };
+      }
       const grant: Grant = `command:${command}`;
       return grants.has(grant) ? { action: "allow", standing: true } : { action: "ask", kind: "command", grant, command };
     }
@@ -159,6 +203,28 @@ export function resolveInProject(raw: string, env: PolicyEnv): PathCheck {
     // Could not examine the filesystem (permissions, a loop of links): not provably inside.
     return { inside: false, shown: absolute };
   }
+}
+
+/**
+ * The read-only folder that `absolute` (a path already found to be inside) belongs to, or null when it may be changed.
+ * Of all the folders the path is in, the deepest decides: a folder for writing inside one for reading stays writable.
+ */
+function readOnlyRoot(absolute: string, env: PolicyEnv): string | null {
+  const closed = (env.readOnly ?? []).map(realOrSelf);
+  if (closed.length === 0) return null;
+  let real: string | null;
+  try {
+    real = realLocation(absolute);
+  } catch {
+    real = null;
+  }
+  // Cannot say where it is: not provably writable. Name the first read-only folder as the reason.
+  if (real === null) return closed[0] ?? null;
+  let deepest: string | null = null;
+  for (const root of [realOrSelf(env.cwd), ...(env.folders ?? []).map(realOrSelf)]) {
+    if (within(real, root) && (deepest === null || root.length > deepest.length)) deepest = root;
+  }
+  return deepest !== null && closed.includes(deepest) ? deepest : null;
 }
 
 const UNICODE_SPACES = /[  -   　]/g;

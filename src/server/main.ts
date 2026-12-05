@@ -7,14 +7,20 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { permissionsFileIn } from "../pi-extension/permission-settings.ts";
 import { AgentHost } from "./agent-host.ts";
-import { FolderStore } from "./folder-store.ts";
+import { BlobStore } from "./blob-store.ts";
+import { FolderStore, stateDir } from "./folder-store.ts";
+import { resolveKbRoot } from "./knowledge.ts";
 import { hasParent, onParentGone, onParentMessage, tellParent } from "./parent-link.ts";
 import { buildDemoLaunch, buildPiLaunch } from "./pi-launch.ts";
 import { ReaderService } from "./reader/reader-service.ts";
 import { openInBrowser, projectFolderProblem } from "./startup.ts";
+import { ThreadHub } from "./thread-hub.ts";
+import type { HostSpec } from "./thread-hub.ts";
 import { startWebServer } from "./web-server.ts";
 import type { RunningWebServer } from "./web-server.ts";
+import { WorkspaceStore } from "./workspace-store.ts";
 
 const DEFAULT_PORT = 4317;
 
@@ -66,24 +72,75 @@ if (problem) fail(problem);
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-const reader = new ReaderService(projectDir);
-
-// The list of added folders, for the permission gate inside Pi. In a private folder of its own, removed on exit.
+// The lists of added folders, for the permission gates inside Pi. In a private folder of its own, removed on exit.
 const foldersDir = mkdtempSync(join(tmpdir(), "pi-desk-folders-"));
 
-const agent = new AgentHost({
-  projectDir,
-  noFolder: values["without-folder"],
-  folderDialog: hasParent(),
-  foldersFile: join(foldersDir, "folders.json"),
-  ...(values.ephemeral || values.demo ? {} : { folderStore: new FolderStore() }),
-  onFolders: (folders) => reader.setFolders(folders),
-  launch: (resumeSessionFile) =>
-    values.demo
-      ? buildDemoLaunch()
-      : // First start: reopen the project's last session unless asked not to. A restart of the agent resumes the session it had.
-        buildPiLaunch({ ephemeral: values.ephemeral, continueLast: !values.new, ...(resumeSessionFile !== undefined ? { resumeSessionFile } : {}) }),
-});
+/**
+ * Two shapes of server.
+ *
+ *  - The usual one has a hub: workspaces, threads, and one Pi per open thread.
+ *  - The recording (`--demo`) and a throwaway run (`--ephemeral`) are one
+ *    conversation that is not to be remembered, so they have no hub and
+ *    nothing of them is written to the list of threads.
+ */
+const single = values.demo || values.ephemeral;
+const permissionsFile = permissionsFileIn(stateDir());
+
+let reader: ReaderService | null = null;
+let agent: AgentHost | null = null;
+let hub: ThreadHub | null = null;
+const blobs = new BlobStore();
+const kbRoot = resolveKbRoot(stateDir());
+
+if (single) {
+  const only = new ReaderService(projectDir);
+  reader = only;
+  agent = new AgentHost({
+    projectDir,
+    blobs,
+    noFolder: values["without-folder"],
+    folderDialog: hasParent(),
+    foldersFile: join(foldersDir, "folders.json"),
+    onFolders: (folders) => only.setFolders(folders),
+    // The permission mode and the saved "always allow" answers. The recording has no gate to read them.
+    ...(values.demo ? {} : { permissionsFile }),
+    launch: (resumeSessionFile) =>
+      values.demo ? buildDemoLaunch() : buildPiLaunch({ ephemeral: values.ephemeral, continueLast: !values.new, ...(resumeSessionFile !== undefined ? { resumeSessionFile } : {}) }),
+  });
+} else {
+  const makeHost = (spec: HostSpec): AgentHost =>
+    new AgentHost({
+      projectDir: spec.projectDir,
+      blobs,
+      noFolder: spec.noFolder,
+      folderDialog: hasParent(),
+      foldersFile: spec.foldersFile,
+      folderStore: spec.folderStore,
+      readOnlyFolders: spec.readOnlyFolders,
+      onFolders: spec.onFolders,
+      permissionsFile,
+      // A thread resumes its own session and nothing else: never "the folder's last one", which may be another thread's.
+      launch: (resumeSessionFile) => {
+        const resume = resumeSessionFile ?? spec.sessionFile();
+        return buildPiLaunch({ ephemeral: false, continueLast: false, ...(resume !== undefined ? { resumeSessionFile: resume } : {}) });
+      },
+    });
+  hub = new ThreadHub({
+    // Both beside the permission settings, in the one folder that is sealed against Pi's file tools and its
+    // sandboxed commands: a thread must not be able to give itself folders, or name the program narration runs.
+    store: new WorkspaceStore(join(dirname(permissionsFile), "workspaces.json")),
+    kbRoot,
+    stateDir: dirname(permissionsFile),
+    // Where the app starts conversations that have no folder; the same place whichever folder this server was started in.
+    conversationsDir: values["without-folder"] ? projectDir : join(stateDir(), "conversations"),
+    foldersDir,
+    folderDialog: hasParent(),
+    makeHost,
+    makeReader: (dir) => new ReaderService(dir),
+    // Folders added to a session before threads existed come along when the session is taken in as a thread.
+    legacyFolders: (sessionId) => new FolderStore().load(sessionId),
+  });
+}
 
 // Registered before anything is started or announced: a stop request that
 // arrives a moment after "ready" must find its handler in place, or the
@@ -94,7 +151,7 @@ let stopReader: (() => Promise<void>) | null = null;
 async function shutdown(): Promise<void> {
   if (shuttingDown) process.exit(1); // second Ctrl+C: leave immediately
   shuttingDown = true;
-  await Promise.allSettled([agent.stop(), stopWeb?.(), stopReader?.()]);
+  await Promise.allSettled([agent?.stop(), hub?.stop(), stopWeb?.(), stopReader?.()]);
   rmSync(foldersDir, { recursive: true, force: true });
   process.exit(0);
 }
@@ -102,17 +159,44 @@ process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
 onParentGone(() => void shutdown());
 
-// Started by the app, "Add folder" is the app's dialog; the chosen folder comes back over the same link.
-const chooseFolder = hasParent() ? () => tellParent({ type: "choose-folder" }) : undefined;
-onParentMessage((message) => {
+// Decide which thread the window opens on before any page can connect. After the handlers above: listing old
+// sessions takes a moment, and a stop request in that moment must still be honoured.
+if (hub) {
   try {
-    agent.addFolder(message.path);
+    await hub.init({ projectDir, noFolder: values["without-folder"], fresh: values.new });
   } catch (err) {
-    agent.notice("error", err instanceof Error ? err.message : String(err));
+    fail(`Pi Desk could not open its list of threads: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+// Started by the app, "Add folder" is the app's dialog; the chosen folder comes back over the same link,
+// with the words the server sent along saying what it was for.
+const chooseFolder = hasParent() ? (purpose?: string) => tellParent({ type: "choose-folder", ...(purpose !== undefined ? { purpose } : {}) }) : undefined;
+onParentMessage((message) => {
+  const purpose = message.purpose ?? "";
+  const threadId = purpose.startsWith("thread:") ? purpose.slice("thread:".length) : null;
+  // The conversation the folder was asked for; from the File menu, the one in front.
+  const target = hub ? hub.hostOf(threadId ?? hub.front() ?? "") : agent;
+  try {
+    if (hub && purpose === "new-workspace") hub.createWorkspaceFromFolder(message.path);
+    else if (hub && purpose.startsWith("workspace:")) hub.addWorkspaceFolder(purpose.slice("workspace:".length), message.path);
+    else target?.addFolder(message.path);
+  } catch (err) {
+    target?.notice("error", err instanceof Error ? err.message : String(err));
   }
 });
 const serve = (onPort: number) =>
-  startWebServer({ port: onPort, agent, reader, dev: values.dev, clientDir: join(repoRoot, "dist", "client"), ...(chooseFolder ? { chooseFolder } : {}) });
+  startWebServer({
+    port: onPort,
+    blobs,
+    kbRoot,
+    ...(hub ? { hub } : {}),
+    ...(agent ? { agent } : {}),
+    ...(reader ? { reader } : {}),
+    dev: values.dev,
+    clientDir: join(repoRoot, "dist", "client"),
+    ...(chooseFolder ? { chooseFolder } : {}),
+  });
 const portWasChosen = values.port !== undefined || process.env["PORT"] !== undefined;
 
 let web: RunningWebServer;
@@ -130,7 +214,7 @@ try {
 }
 
 stopWeb = () => web.close();
-stopReader = () => reader.stop();
+stopReader = () => reader?.stop() ?? Promise.resolve();
 
 if (hasParent()) {
   // Started by the Mac app: hand it the link directly. The link carries the
@@ -143,13 +227,21 @@ if (hasParent()) {
 if (values.demo) console.log("  Demo mode: replaying a recording. No model is called and no tool runs.\n");
 if (values.open && !openInBrowser(web.url)) console.log("  Could not open a browser here. Open the link above yourself.\n");
 
-void agent.start().then(() => {
-  const status = agent.getState().agent;
-  if (status.phase === "crashed") console.error(`  Agent failed to start: ${status.detail}\n${status.stderrTail}`);
-});
+if (agent) {
+  const only = agent;
+  void only.start().then(() => {
+    const status = only.getState().agent;
+    if (status.phase === "crashed") console.error(`  Agent failed to start: ${status.detail}\n${status.stderrTail}`);
+  });
+}
 
 function fail(message: string): never {
   console.error(message);
+  try {
+    rmSync(foldersDir, { recursive: true, force: true });
+  } catch {
+    // Called before that folder was made (a bad port, a folder that is not a project): there is nothing to remove.
+  }
   tellParent({ type: "failed", message });
   process.exit(1);
 }

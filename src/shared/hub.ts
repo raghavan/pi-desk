@@ -1,0 +1,312 @@
+/**
+ * Workspaces and threads: what the sidebar, the switcher and the overview show.
+ *
+ *   workspace  a named project with a set of folders (repositories)
+ *   thread     one conversation: a Pi session, the folders it may use, and the
+ *              place in the knowledge base where its artifacts are kept
+ *
+ * This is not part of `AppState`. `AppState` is one conversation, replicated
+ * action by action. The hub is the list of all of them; it is small, changes
+ * rarely, and is sent whole each time it changes.
+ *
+ * Java analogy: `AppState` is one aggregate; this is the read model that lists
+ * the aggregates.
+ */
+import { parseFolderNote } from "./folders.ts";
+import { parseViewing } from "./viewing.ts";
+
+export type FolderAccess = "write" | "read";
+
+/** What a folder is to a thread. */
+export type FolderRole =
+  /** Pi's working folder. Always read and write. */
+  | "primary"
+  /** Another folder the thread may use. */
+  | "extra"
+  /** The project's notes in the knowledge base (read), and the thread's own work folder there (write). */
+  | "notes"
+  | "work";
+
+export interface ThreadFolder {
+  path: string;
+  role: FolderRole;
+  access: FolderAccess;
+  /** Set when `path` is a git worktree made for this thread: the repository it belongs to, and its branch. */
+  worktree?: { repo: string; branch: string };
+}
+
+export interface WorkspaceInfo {
+  id: string;
+  name: string;
+  /** Real, absolute paths. */
+  folders: string[];
+  /** The folder name under `projects/` in the knowledge base. */
+  kbProject: string;
+}
+
+export type ThreadActivity =
+  /** No Pi process is running for it. Opening it starts one. */
+  | "asleep"
+  | "starting"
+  | "idle"
+  | "working"
+  /** Pi is waiting for an answer to a permission question. */
+  | "needs-you"
+  | "crashed";
+
+export interface ThreadInfo {
+  id: string;
+  workspaceId: string;
+  title: string;
+  /** ISO times. */
+  created: string;
+  lastActive: string;
+  /** The primary folder first, when there is one. */
+  folders: ThreadFolder[];
+  activity: ThreadActivity;
+}
+
+export interface HubState {
+  workspaces: WorkspaceInfo[];
+  /** Most recently active first. */
+  threads: ThreadInfo[];
+  /** Where artifacts are kept. */
+  kbRoot: string;
+  /** "Add folder" opens the Mac's folder dialog (the app). Otherwise the page asks for a path. */
+  folderDialog: boolean;
+}
+
+/** The workspace for conversations that have no folder. It always exists and cannot be renamed. */
+export const NO_FOLDER_WORKSPACE = "none";
+
+export const DEFAULT_THREAD_TITLE = "New thread";
+export const MAX_TITLE_CHARS = 120;
+export const MAX_WORKSPACES = 100;
+/** As many as a conversation can have added folders (`MAX_FOLDERS` in `folder-list.ts`). */
+export const MAX_THREAD_FOLDERS = 16;
+
+// ---- artifacts --------------------------------------------------------------
+
+export type ArtifactKind = "explainer" | "diagram" | "problems" | "snapshot" | "note";
+
+export const ARTIFACT_KIND_LABEL: Record<ArtifactKind, string> = {
+  explainer: "Explainer videos",
+  diagram: "Diagrams",
+  problems: "Problems and solutions",
+  snapshot: "Snapshots",
+  note: "Notes and specs",
+};
+
+export interface ArtifactInfo {
+  /** Absolute path of the file (for an explainer: its `script.json`). */
+  path: string;
+  /** The same, relative to the knowledge base. Used in `/kb/<rel>` addresses. */
+  rel: string;
+  kind: ArtifactKind;
+  title: string;
+  /** ISO time of the last change. */
+  modified: string;
+  /** The knowledge base project and work folder it is in. */
+  project: string;
+  topic: string;
+  /** The workspace and thread that own that work folder, when one does. */
+  workspaceId?: string;
+  threadId?: string;
+  /** One short fact: "5 scenes", "2 solved · 1 open". */
+  detail?: string;
+  /** How it can be shown: as text (markdown), as an image, or by the explainer player. */
+  view: "markdown" | "image" | "explainer" | "text";
+}
+
+/** What can be asked of Pi with one button. */
+export type ArtifactRequest = "explainer" | "data-flow" | "architecture" | "problems";
+export const ARTIFACT_REQUESTS: readonly ArtifactRequest[] = ["explainer", "data-flow", "architecture", "problems"];
+export const ARTIFACT_REQUEST_LABEL: Record<ArtifactRequest, string> = {
+  explainer: "Explainer",
+  "data-flow": "Data flow diagram",
+  architecture: "Architecture diagram",
+  problems: "Problems and solutions",
+};
+
+// ---- the explainer ----------------------------------------------------------
+
+export interface ExplainerBeat {
+  /** Shown as the caption. */
+  text: string;
+  /** Spoken instead of `text`, where a spelling has to be changed for the voice. */
+  say?: string;
+}
+
+export interface ExplainerScene {
+  id: string;
+  title: string;
+  beats: ExplainerBeat[];
+  /** A picture for the scene: the name of an SVG or PNG file beside `script.json`. */
+  image?: string;
+}
+
+export interface ExplainerScript {
+  title: string;
+  scenes: ExplainerScene[];
+}
+
+export interface ExplainerAnswer {
+  /** Null when the thread has no explainer yet, or its script cannot be read (`problem` says why). */
+  script: ExplainerScript | null;
+  problem?: string;
+  /** `/kb/…` address of the folder the script is in, for the scenes' pictures. */
+  base: string;
+  /** Spoken lines that exist, by `<scene id>.<beat number>`: the address of the sound and its length in seconds. */
+  audio: Record<string, { url: string; seconds: number }>;
+  /** A finished video file beside the script, if someone made one. It is played instead of the scenes. */
+  video?: string;
+  /** Can narration be built on this machine, and is a build running? */
+  canNarrate: boolean;
+  narrating: boolean;
+  /** Why narration cannot be built, in words. */
+  narrateProblem?: string;
+}
+
+/** Validate an explainer script. Returns the script, or the reason it is not one. */
+export function parseExplainerScript(value: unknown): { ok: true; script: ExplainerScript } | { ok: false; problem: string } {
+  if (!isRecord(value) || !Array.isArray(value["scenes"])) return { ok: false, problem: 'script.json needs a "scenes" list.' };
+  const scenes: ExplainerScene[] = [];
+  const seen = new Set<string>();
+  for (const [index, raw] of value["scenes"].slice(0, 40).entries()) {
+    if (!isRecord(raw) || !Array.isArray(raw["beats"])) return { ok: false, problem: `Scene ${index + 1} needs a "beats" list.` };
+    const id = typeof raw["id"] === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(raw["id"]) && !seen.has(raw["id"]) ? raw["id"] : freeSceneId(index + 1, seen);
+    seen.add(id);
+    const beats: ExplainerBeat[] = [];
+    for (const beat of raw["beats"].slice(0, 30)) {
+      if (!isRecord(beat) || typeof beat["text"] !== "string" || beat["text"].trim() === "") continue;
+      const say = typeof beat["say"] === "string" && beat["say"].trim() !== "" ? beat["say"].slice(0, 1000) : undefined;
+      beats.push({ text: beat["text"].slice(0, 1000), ...(say !== undefined ? { say } : {}) });
+    }
+    if (beats.length === 0) continue;
+    const image = typeof raw["image"] === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.(svg|png)$/.test(raw["image"]) ? raw["image"] : undefined;
+    scenes.push({ id, title: typeof raw["title"] === "string" && raw["title"].trim() !== "" ? raw["title"].slice(0, 120) : `Scene ${index + 1}`, beats, ...(image !== undefined ? { image } : {}) });
+  }
+  if (scenes.length === 0) return { ok: false, problem: "script.json has no scene with a line to say." };
+  return { ok: true, script: { title: typeof value["title"] === "string" && value["title"].trim() !== "" ? value["title"].slice(0, 120) : "Explainer", scenes } };
+}
+
+/** "scene-3", or "scene-3-2" when a scene already took that name: two scenes with one id would share their sound files. */
+function freeSceneId(number: number, taken: ReadonlySet<string>): string {
+  let id = `scene-${number}`;
+  for (let n = 2; taken.has(id); n++) id = `scene-${number}-${n}`;
+  return id;
+}
+
+/** How long a line is shown when there is no sound for it: reading speed, with a floor. */
+export function readingSeconds(text: string): number {
+  return Math.max(2.5, Math.min(14, text.split(/\s+/).filter(Boolean).length / 2.6));
+}
+
+// ---- the overview -----------------------------------------------------------
+
+export interface OverviewFolder extends ThreadFolder {
+  name: string;
+  /** The branch checked out there, when it is a git repository. */
+  branch?: string;
+  /** How many files differ from the last commit. */
+  changed?: number;
+}
+
+export interface MemoryFile {
+  path: string;
+  /** What to call it: "AGENTS.md", "CONTEXT.md". */
+  name: string;
+  /** Where it is from, in a word or two: the folder's name, "Pi settings", "knowledge base". */
+  from: string;
+  /** `loaded`: Pi reads it itself when it starts. `available`: in a folder Pi may read; it is not given up front. */
+  how: "loaded" | "available";
+  /** Estimated from the file's length. */
+  tokens: number;
+}
+
+export interface ContextPart {
+  label: string;
+  tokens: number;
+}
+
+export interface OverviewAnswer {
+  threadId: string;
+  messages: number;
+  /** What Pi reports. Null when it has not said (no model call yet, or just after a compaction). */
+  context: { used: number | null; window: number | null; percent: number | null };
+  /** Where the context went. Estimates from text length (about four characters to a token), except "System and tools", which is the remainder. */
+  parts: ContextPart[];
+  memory: MemoryFile[];
+  folders: OverviewFolder[];
+  artifacts: ArtifactInfo[];
+  /** Where this thread's artifacts are kept, and whether that folder exists yet. */
+  workDir: string;
+  workDirExists: boolean;
+}
+
+/** About four characters to a token: good enough to show proportions, and said to be an estimate wherever it is shown. */
+export function estimateTokens(chars: number): number {
+  return Math.round(chars / 4);
+}
+
+// ---- what a new thread's folder can be ----------------------------------------
+
+export interface FolderFacts {
+  path: string;
+  name: string;
+  /** Is it the top folder of a git repository (so a worktree can be made of it)? */
+  repo: boolean;
+  branch?: string;
+  /** Why a worktree cannot be made, when it is not a repository's top folder. */
+  worktreeProblem?: string;
+}
+
+/** A folder as chosen in the "new thread" dialog. */
+export interface NewThreadFolder {
+  path: string;
+  access: FolderAccess;
+  /** Make a worktree on this branch instead of using the folder as it is. Write access only. */
+  branch?: string;
+}
+
+// ---- small pure helpers -------------------------------------------------------
+
+/** "Offline save & sync!" → "offline-save-sync". At most six words, never empty. */
+export function slugify(text: string, fallback = "thread"): string {
+  const words = text
+    .normalize("NFKD")
+    .replace(/\p{M}+/gu, "") // "é" is "e" plus an accent after NFKD: drop the accent, keep the letter
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 6);
+  const slug = words.join("-").slice(0, 60).replace(/-+$/, "");
+  return slug === "" ? fallback : slug;
+}
+
+/** A thread's title from the first thing asked in it: the first line, without what the app put in front of it. */
+export function titleFromMessage(text: string): string {
+  const message = parseViewing(parseFolderNote(text).message).message;
+  const line = message.trim().split("\n")[0]?.trim() ?? "";
+  return line.length > 70 ? `${line.slice(0, 69).trimEnd()}…` : line;
+}
+
+/** A git branch name we are willing to create: plain characters, no "..", no leading "-" or "/". */
+export function isBranchName(name: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(name) && !name.includes("..") && !name.includes("//") && !name.endsWith("/") && !name.endsWith(".lock") && !name.endsWith(".");
+}
+
+export function threadsOf(hub: HubState, workspaceId: string): ThreadInfo[] {
+  return hub.threads.filter((thread) => thread.workspaceId === workspaceId);
+}
+
+/** The words a thread is found by in the switcher. */
+export function primaryFolder(thread: ThreadInfo): ThreadFolder | undefined {
+  return thread.folders.find((folder) => folder.role === "primary");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
