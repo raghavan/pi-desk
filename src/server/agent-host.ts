@@ -12,6 +12,8 @@
  * `dispatch`, and Node's single thread gives us what `synchronized` would.
  */
 import { BlobStore } from "./blob-store.ts";
+import { decodeThreadToolRequest } from "../shared/thread-tool-wire.ts";
+import type { ThreadToolRequest } from "../shared/thread-tool-wire.ts";
 import { DECISION_STATUS_KEY, DEFAULT_CHOICES, GATE_READY, GATE_STATUS_KEY, decodeAsk, decodeDecision } from "../shared/permission-wire.ts";
 import type { PermissionChoice, PermissionMode, RuleScope } from "../shared/permission-wire.ts";
 import type { PiRecord, RpcExtensionUIRequest, RpcSessionState } from "../shared/pi-records.ts";
@@ -36,6 +38,8 @@ import type { PiExitInfo, SpawnFn } from "./transport/pi-process.ts";
 
 export interface AgentHostOptions {
   projectDir: string;
+  /** Bounded project/thread operations, bound by the hub to this source thread. */
+  threadTool?: (request: ThreadToolRequest) => Promise<unknown>;
   /** Builds the launch command; receives the session file to resume, if any. */
   launch: (resumeSessionFile: string | undefined) => PiLaunch;
   spawn?: SpawnFn;
@@ -703,8 +707,20 @@ export class AgentHost {
         pi.sendUiResponse({ type: "extension_ui_response", id: request.id, cancelled: true });
         return;
       }
+      case "input": {
+        const operation = decodeThreadToolRequest(request.title);
+        if (operation && this.options.threadTool) {
+          const generation = this.generation;
+          void Promise.resolve().then(() => this.options.threadTool!(operation)).then(
+            (data) => ({ ok: true, data }),
+            (error: unknown) => ({ ok: false, error: error instanceof Error ? error.message : "Thread operation failed." }),
+          ).then((result) => {
+            if (generation === this.generation && pi.isRunning) pi.sendUiResponse({ type: "extension_ui_response", id: request.id, value: JSON.stringify(result) });
+          }).catch(() => undefined); // The source process may have exited while the destination started.
+        } else pi.sendUiResponse({ type: "extension_ui_response", id: request.id, cancelled: true });
+        return;
+      }
       case "confirm":
-      case "input":
       case "editor":
         pi.sendUiResponse({ type: "extension_ui_response", id: request.id, cancelled: true });
         return;

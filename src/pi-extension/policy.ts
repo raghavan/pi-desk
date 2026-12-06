@@ -40,6 +40,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classifyCommand, coveredBySaved } from "./internet.ts";
 import { containsSecrets, secretReason } from "./secrets.ts";
+import { THREAD_TOOLS } from "../shared/thread-tool-wire.ts";
 
 /**
  * The real location of a path, in the spelling the disk has. On a Mac's usual
@@ -122,7 +123,8 @@ export interface PolicyEnv {
 }
 
 export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grants: ReadonlySet<string>): Verdict {
-  if (KB_TOOLS.includes(toolName)) return { action: "allow", standing: false };
+  // Thread tools use the owning host's bounded RPC bridge; start_thread asks once in execute().
+  if (KB_TOOLS.includes(toolName) || (THREAD_TOOLS as readonly string[]).includes(toolName)) return { action: "allow", standing: false };
   const rule = Object.hasOwn(TOOL_RULES, toolName) ? TOOL_RULES[toolName] : undefined;
   if (!rule) return block(`The "${toolName}" tool is not enabled. Tools that may run: ${ALLOWED_TOOLS.join(", ")}.`);
   const args = isRecord(input) ? input : {};

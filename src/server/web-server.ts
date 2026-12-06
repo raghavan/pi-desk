@@ -225,6 +225,7 @@ function attachClient(ws: WebSocket, options: WebServerOptions): void {
   };
 
   let stopHub: () => void = () => undefined;
+  let stopNavigation: () => void = () => undefined;
   if (hub) {
     const front = hub.front();
     try {
@@ -235,12 +236,16 @@ function attachClient(ws: WebSocket, options: WebServerOptions): void {
     if (threadId === null) sendHub();
     // Only now: opening the thread changes the list, and the page's first word about it must name the thread it shows.
     stopHub = hub.subscribe((state) => send({ kind: "hub", hub: state, current: threadId }));
+    stopNavigation = hub.onNavigate((source, target) => {
+      if (!closed && threadId === source) show(target);
+    });
   } else if (agent) listen(agent);
 
   const close = () => {
     closed = true;
     unsubscribe();
     stopHub();
+    stopNavigation();
     if (hub && threadId !== null) hub.leave(threadId);
     threadId = null;
     unsubscribe = () => undefined;

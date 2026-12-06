@@ -678,6 +678,7 @@ function rig(options: { maxLive?: number; grace?: number; legacy?: Record<string
       specs.push(spec);
       return new AgentHost({
         projectDir: spec.projectDir,
+        threadTool: spec.threadTool,
         blobs,
         noFolder: spec.noFolder,
         foldersFile: spec.foldersFile,
@@ -1112,6 +1113,69 @@ describe("the hub: branching, restoring and deleting", () => {
   });
 });
 
+describe("agent-requested project handoffs", () => {
+  it("lists only project metadata and creates a fresh destination without source folders", async () => {
+    const r = rig();
+    const source = await r.hub.init({ projectDir: dir("source"), noFolder: false, fresh: false });
+    const destination = dir("destination");
+    const project = r.hub.createWorkspace("Destination", [destination]);
+    expect(await r.hub.runThreadTool(source, { action: "list" })).toMatchObject({ projects: [{ name: "source" }, { id: project, name: "Destination", folders: [destination] }], truncated: false });
+    const result = await r.hub.runThreadTool(source, { action: "start", project, title: "Handoff", open: false }) as { threadId: string; messageSent: boolean; opened: boolean };
+    expect(result).toMatchObject({ messageSent: false, opened: false });
+    const saved = r.store.read().threads.find(t => t.id === result.threadId)!;
+    expect(saved).toMatchObject({ cwd: destination, extras: [] });
+    expect(saved.sessionFile).toBeUndefined();
+    expect(r.children).toHaveLength(0); // no message and no view: no inference or process
+    await r.hub.stop();
+  });
+
+  it("requires exact unambiguous projects and registered folder selection", async () => {
+    const r = rig();
+    const source = await r.hub.init({ projectDir: dir("source"), noFolder: false, fresh: false });
+    const a = dir("a"), b = dir("b");
+    const first = r.hub.createWorkspace("Duplicate", [a, b]);
+    r.hub.createWorkspace("Duplicate", [b]);
+    const count = r.store.read().threads.length;
+    for (const selection of [{ project: "Duplicate" }, { project: "missing" }, { project: first }, { project: first, folder: dir("outside") }]) {
+      await expect(r.hub.runThreadTool(source, { action: "start", title: "Test", open: false, ...selection })).rejects.toThrow();
+    }
+    expect(r.store.read().threads).toHaveLength(count);
+    expect(await r.hub.runThreadTool(source, { action: "start", title: "Test", project: first, folder: b, open: false })).toMatchObject({ folder: b });
+    await r.hub.stop();
+  });
+
+  it("waits for startup, labels the handoff, and requests a source-scoped UI switch", async () => {
+    const r = rig();
+    const source = await r.hub.init({ projectDir: dir("source"), noFolder: false, fresh: false });
+    const destination = dir("destination");
+    const project = r.hub.createWorkspace("Destination", [destination]);
+    const navigation: string[][] = [];
+    r.hub.onNavigate((from, to) => { navigation.push([from, to]); r.hub.enter(to); });
+    const result = await r.hub.runThreadTool(source, { action: "start", project, title: "Task", message: "/not-a-command\nBuild the report", open: true }) as { threadId: string };
+    expect(result).toMatchObject({ messageSent: true, opened: true });
+    expect(navigation).toEqual([[source, result.threadId]]);
+    expect(r.calls[0]?.cwd).toBe(destination);
+    const user = r.hub.hostOf(result.threadId)!.getState().timeline.find(item => item.kind === "user");
+    expect(user).toMatchObject({ kind: "user", text: expect.stringContaining("Agent-authored handoff") });
+    expect(user).toMatchObject({ text: expect.stringContaining("/not-a-command\nBuild the report") });
+    await r.hub.stop();
+  });
+
+  it("services the private RPC bridge through the source host", async () => {
+    const r = rig();
+    const source = await r.hub.init({ projectDir: dir("source"), noFolder: false, fresh: false });
+    r.hub.enter(source);
+    await ready(r, source);
+    r.children[0]!.emitRecord({ type: "extension_ui_request", id: "projects", method: "input", title: 'pi-desk/threads/1 {"action":"list"}' });
+    await flush();
+    expect(r.children[0]!.received).toContainEqual(expect.objectContaining({ type: "extension_ui_response", id: "projects", value: expect.stringContaining('"projects"') }));
+    r.children[0]!.emitRecord({ type: "extension_ui_request", id: "bad", method: "input", title: 'pi-desk/threads/1 {"action":"delete"}' });
+    await flush();
+    expect(r.children[0]!.received).toContainEqual(expect.objectContaining({ id: "bad", cancelled: true }));
+    await r.hub.stop();
+  });
+});
+
 describe("the hub: making a thread", () => {
   it("gives each thread its own worktree and branch, so two threads in one repository never share files", async () => {
     const r = rig();
@@ -1460,6 +1524,23 @@ describe("a page and the hub", () => {
       });
     return { ws, msgs, ask, get, port };
   }
+
+  it("switches the source page for an agent handoff, but leaves a page that moved elsewhere alone", async () => {
+    const r = rig();
+    const source = await r.hub.init({ projectDir: dir("source"), noFolder: false, fresh: false });
+    const project = r.hub.createWorkspace("Target", [dir("target")]);
+    const { ws, msgs, ask } = await serve(r);
+    await ready(r, source);
+    const first = await r.hub.runThreadTool(source, { action: "start", project, title: "First", open: true }) as { threadId: string };
+    await until(() => msgs.some(m => m.kind === "hub" && m.current === first.threadId));
+    expect(await ask({ kind: "open_thread", threadId: first.threadId })).toMatchObject({ ok: true });
+    const second = await r.hub.runThreadTool(source, { action: "start", project, title: "Second", open: true }) as { threadId: string; opened: boolean };
+    await flush();
+    expect(second.opened).toBe(false);
+    expect(msgs.filter(m => m.kind === "hub").at(-1)).toMatchObject({ current: first.threadId });
+    ws.close();
+    await r.hub.stop();
+  });
 
   it("is told the list and the thread it shows before that thread's conversation, and can move to another", async () => {
     const r = rig();
