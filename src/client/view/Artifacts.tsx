@@ -4,6 +4,7 @@ import type { ArtifactContent, ArtifactInfo, ExplainerAnswer } from "../../share
 import type { Connection } from "../net/connection.ts";
 import { relativeTime } from "../view-model/header.ts";
 import { tildePath } from "../view-model/hub.ts";
+import { FileLink, LinkedText } from "./FileLink.tsx";
 import { Explainer } from "./Explainer.tsx";
 import { Markdown } from "./Markdown.tsx";
 
@@ -16,7 +17,6 @@ const CONTENT_GLYPH: Record<ArtifactContent, string> = { video: "▶", audio: "�
 export const glyphOf = (artifact: ArtifactInfo): string => (artifact.kind === "problems" ? "☑" : artifact.kind === "snapshot" ? "◷" : CONTENT_GLYPH[artifact.content]);
 /** One word for what it is: its kind, or for a plain file that is no document, the kind of file ("mp4", "py"). */
 const oneWord = (artifact: ArtifactInfo): string => (artifact.kind === "note" && artifact.content !== "document" ? (/\.([a-z0-9]+)$/i.exec(artifact.rel)?.[1]?.toLowerCase() ?? KIND_ONE.note) : KIND_ONE[artifact.kind]);
-const noop = () => undefined;
 
 /**
  * One frame of a video, as its thumbnail: the frame a third of the way in,
@@ -127,14 +127,18 @@ export function ArtifactBody({ artifact, connection, onNarrate, narrating }: { a
       {view === "video" && <video className="explainer-video" src={`${kbUrl(rel)}?v=${encodeURIComponent(modified)}`} controls preload="metadata" />}
       {/* biome-ignore lint/a11y/useMediaCaption: the file is the user's own sound; there is no text of it to show */}
       {view === "audio" && <audio className="artifact-audio" src={`${kbUrl(rel)}?v=${encodeURIComponent(modified)}`} controls preload="metadata" />}
-      {view === "markdown" && text !== null && <Markdown text={text} fileIndex={null} onOpenFile={noop} />}
+      {view === "markdown" && text !== null && <Markdown text={text} />}
       {view === "html" && (
         <button type="button" className="btn btn-quiet artifact-source" aria-pressed={source} onClick={() => setSource(!source)}>
           {source ? "Show the page" : "Show the source"}
         </button>
       )}
       {view === "html" && !source && <ArtifactPage src={`${kbUrl(rel)}?v=${encodeURIComponent(modified)}`} title={artifact.title} />}
-      {(view === "text" || (view === "html" && source)) && text !== null && <pre className="output artifact-text">{text}</pre>}
+      {(view === "text" || (view === "html" && source)) && text !== null && (
+        <pre className="output artifact-text">
+          <LinkedText text={text} />
+        </pre>
+      )}
       {view === "explainer" && explainer !== null && <Explainer answer={explainer} onNarrate={onNarrate} narrating={narrating === true} />}
       {error === "" && view !== "image" && view !== "video" && view !== "audio" && !(view === "html" && !source) && text === null && explainer === null && <p className="reader-note">Opening…</p>}
     </div>
@@ -203,7 +207,15 @@ export function ArtifactView({ artifact, connection, onClose, onOpenThread }: { 
             Close
           </button>
         </div>
-        <p className="artifact-path">{tildePath(artifact.path)}</p>
+        <p className="artifact-path">
+          {artifact.view === "image" || artifact.view === "video" || artifact.view === "audio" ? (
+            tildePath(artifact.path)
+          ) : (
+            <FileLink target={{ path: artifact.path }} title="Open this file in the reader">
+              {tildePath(artifact.path)}
+            </FileLink>
+          )}
+        </p>
         <ArtifactBody key={artifact.rel} artifact={artifact} connection={connection} />
       </div>
     </div>

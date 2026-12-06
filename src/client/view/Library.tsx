@@ -3,6 +3,7 @@ import { ARTIFACT_CONTENT_LABEL, ARTIFACT_REQUESTS, ARTIFACT_REQUEST_LABEL } fro
 import type { ArtifactContent, ArtifactInfo, ArtifactRequest, ExplainerAnswer, HubState, MemoryPlaces, OverviewAnswer, ThreadInfo } from "../../shared/hub.ts";
 import type { Connection } from "../net/connection.ts";
 import { formatTokens, relativeTime } from "../view-model/header.ts";
+import { FileLink } from "./FileLink.tsx";
 import { ACTIVITY_LABEL, libraryCounts, libraryGroups, tildePath } from "../view-model/hub.ts";
 import { ArtifactsByContent } from "./Artifacts.tsx";
 import { Explainer } from "./Explainer.tsx";
@@ -235,7 +236,7 @@ export function Library({ hub, thread, everything, connection, refreshKey, canAs
           {loaded.map((file) => (
             <div key={file.path} className="card-row" title={tildePath(file.path)}>
               <span>
-                {file.name} <span className="panel-sub">· {file.from}</span>
+                <FileLink target={{ path: file.path }}>{file.name}</FileLink> <span className="panel-sub">· {file.from}</span>
               </span>
               <span className="panel-sub">{formatTokens(file.tokens)}</span>
             </div>
@@ -244,7 +245,7 @@ export function Library({ hub, thread, everything, connection, refreshKey, canAs
           {available.map((file) => (
             <div key={file.path} className="card-row" title={tildePath(file.path)}>
               <span>
-                {file.name} <span className="panel-sub">· {file.from}</span>
+                <FileLink target={{ path: file.path }}>{file.name}</FileLink> <span className="panel-sub">· {file.from}</span>
               </span>
               <span className="panel-sub">{formatTokens(file.tokens)}</span>
             </div>

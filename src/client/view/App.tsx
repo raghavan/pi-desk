@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
-import { DEFAULT_THREAD_TITLE, MAX_THREAD_FOLDERS, NO_FOLDER_WORKSPACE } from "../../shared/hub.ts";
+import { DEFAULT_THREAD_TITLE, MAX_THREAD_FOLDERS, NO_FOLDER_WORKSPACE, reviewQueue } from "../../shared/hub.ts";
 import type { ArtifactInfo, ArtifactRequest, HubState, NewThreadFolder, ThreadInfo } from "../../shared/hub.ts";
 import type { ToolRun } from "../../shared/state/app-state.ts";
 import type { ImageRef } from "../../shared/images.ts";
@@ -25,6 +25,8 @@ import { Library } from "./Library.tsx";
 import type { ProposalInfo } from "./ProposalDiff.tsx";
 import { QuickOpen } from "./QuickOpen.tsx";
 import { Reader } from "./Reader.tsx";
+import { registerFileLinks } from "../view-model/file-links.ts";
+import { ReviewBar } from "./ReviewBar.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { Timeline } from "./Timeline.tsx";
 
@@ -56,6 +58,8 @@ interface Chrome {
   onOpenThread: (threadId: string) => void;
   onMake: (kind: ArtifactRequest) => void;
   onSnapshot: () => void;
+  /** Closes what is shown over the page (an artifact), so the reader underneath can be seen. */
+  onCloseOverlays: () => void;
 }
 
 export function App({ store, connection }: { store: Store<UiState, UiAction>; connection: Connection }) {
@@ -119,7 +123,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     [connection],
   );
 
-  // Keys that work anywhere: ⌘N new thread, ⌘B the context, ⇧⌘B the library, ⇧⌘S sidebar, ⌘1 to ⌘9 a thread.
+  // Keys that work anywhere: ⌘N new thread, ⌘B the context, ⇧⌘B the library, ⇧⌘S sidebar, ⌘1 to ⌘9 a thread, ⌘E the next to review.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       // Esc closes whatever dialog is open, wherever the focus went (a click on a dialog's text takes it out of the
@@ -139,7 +143,12 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
       else if (!event.shiftKey && key === "b") setView((now) => (now === "library" ? "conversation" : "library"));
       else if (event.shiftKey && key === "b") setView((now) => (now === "everything" ? "conversation" : "everything"));
       else if (event.shiftKey && key === "s") toggleSidebar();
-      else if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
+      else if (!event.shiftKey && key === "e") {
+        const first = reviewQueue(hub.threads)[0];
+        if (!first) return;
+        setView("conversation");
+        openThread(first.id);
+      } else if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
         const target = numberedThreads(hub, expanded, current)[Number(event.key) - 1];
         if (!target) return;
         openThread(target.id);
@@ -162,6 +171,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     onOpenThread: openThread,
     onMake: make,
     onSnapshot: () => setSnapshot(true),
+    onCloseOverlays: () => setArtifact(null),
   };
 
   const sidebar = (
@@ -326,6 +336,20 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
   }, [ready, folderList, refreshFiles]);
   const fileIndex = useMemo(() => (files ? buildFileIndex(files, cwd) : null), [files, cwd]);
 
+  // A file name clicked anywhere in the window (the context view, an artifact, a reply) opens here: the
+  // conversation comes forward, whatever lies over it closes, and the reader shows the file.
+  const chromeRef = useRef(chrome);
+  chromeRef.current = chrome;
+  useEffect(
+    () =>
+      registerFileLinks((target) => {
+        chromeRef.current?.onCloseOverlays();
+        chromeRef.current?.onView("conversation");
+        openFile(target);
+      }, fileIndex),
+    [openFile, fileIndex],
+  );
+
   // What the reader is showing goes with the next prompt, unless switched off.
   const [dockToggle, setDockToggle] = useState(0);
   const [attached, setAttached] = useState(true);
@@ -461,6 +485,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
     <div className={chrome ? "main" : "app"}>
       <Header ui={ui} connection={connection} busy={busy} chrome={chrome} />
       <Banners ui={ui} onRestart={connection.restartAgent} onDismissError={() => store.dispatch({ type: "dismiss_error" })} />
+      {chrome?.thread?.review && view === "conversation" && <ReviewBar hub={chrome.hub} thread={chrome.thread} connection={connection} onOpenThread={chrome.onOpenThread} />}
       {chrome?.thread && view === "library" && <Context hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} />}
       {chrome && (view === "everything" || (view === "library" && chrome.thread === null)) && <Library hub={chrome.hub} thread={chrome.thread} everything connection={connection} refreshKey={refreshKey} canAsk={canAsk} onOpenArtifact={chrome.onOpenArtifact} onOpenThread={chrome.onOpenThread} onMake={chrome.onMake} onSnapshot={chrome.onSnapshot} />}
       {chrome && chrome.thread === null && view === "conversation" && (

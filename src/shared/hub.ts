@@ -68,6 +68,21 @@ export interface ThreadInfo {
   activity: ThreadActivity;
   /** The thread this one was branched from, while that thread is still known. */
   parentId?: string;
+  /** Present while it waits for your review: Pi finished a turn you have not seen. See `reviewQueue`. */
+  review?: ThreadReview;
+}
+
+/** A thread waiting for review. ISO times. */
+export interface ThreadReview {
+  /** When Pi finished the turn. */
+  finishedAt: string;
+  /** Its place in the queue: the oldest goes first. Later than `finishedAt` after "Later". */
+  queuedAt: string;
+}
+
+/** The threads waiting for review, the one that has waited longest first. */
+export function reviewQueue(threads: readonly ThreadInfo[]): ThreadInfo[] {
+  return threads.filter((thread) => thread.review !== undefined).sort((a, b) => Date.parse(a.review!.queuedAt) - Date.parse(b.review!.queuedAt));
 }
 
 /**

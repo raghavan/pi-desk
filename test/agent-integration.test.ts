@@ -169,6 +169,19 @@ describe("file references in replies", () => {
     expect(linkifyText("src/shared/protocol.ts", buildFileIndex([], ""))).toEqual(["src/shared/protocol.ts"]);
   });
 
+  it("links a full path outside the project, absolute or in the home folder, even with no file list", () => {
+    const outside = "/Users/me/projects/finance-lab/docs/composer-api.md";
+    expect(links(`read ${outside}:12 first`)).toEqual([{ text: `${outside}:12`, target: { path: outside, line: 12 } }]);
+    expect(linkifyText(`Files: ${outside}`, null)).toEqual(["Files: ", { text: outside, target: { path: outside } }]);
+    expect(links("see ~/.agents/skills/tech-tutor/SKILL.md")).toEqual([{ text: "~/.agents/skills/tech-tutor/SKILL.md", target: { path: "~/.agents/skills/tech-tutor/SKILL.md" } }]);
+  });
+
+  it("does not link web addresses, routes or one-level paths as files", () => {
+    for (const text of ["https://example.com/docs/page.html", "GET /api/auth now", "the /a.b file", "http://localhost:5173/src/main.ts"]) {
+      expect(links(text), text).toEqual([]);
+    }
+  });
+
   it("puts the text back together exactly", () => {
     const text = "First src/shared/protocol.ts:1, then (README.md); finally package.json.";
     expect(linkifyText(text, index).map((s) => (typeof s === "string" ? s : s.text)).join("")).toBe(text);

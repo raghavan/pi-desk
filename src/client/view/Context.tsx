@@ -8,6 +8,8 @@ import { formatTokens } from "../view-model/header.ts";
 import { tildePath } from "../view-model/hub.ts";
 import { ArtifactsByContent } from "./Artifacts.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { FileLink, LinkedText } from "./FileLink.tsx";
+import { openInReader } from "../view-model/file-links.ts";
 import { MemoryPicker, memoryChoice } from "./MemoryPicker.tsx";
 import type { MemoryValue } from "./MemoryPicker.tsx";
 
@@ -21,7 +23,6 @@ const PART_ABOUT: Record<string, string> = {
 };
 /** How many lines of a long list are shown before "Show all". */
 const SHORT_LIST = 12;
-const noop = () => undefined;
 
 /** What is shown beside the list: nothing until something is chosen, then the context as a whole, one part of it, a memory file, or a folder. */
 type Selection = { kind: "context" } | { kind: "part"; label: string } | { kind: "memory"; path: string } | { kind: "folder"; path: string };
@@ -223,7 +224,7 @@ function WholeDetail({ overview, usedText, scale, onOpenPart }: { overview: Over
 }
 
 /** Lines with a figure each, the largest first, and a bar that compares them. A long list starts short. */
-function Entries({ entries, mono, onOpen }: { entries: readonly ContextEntry[]; mono?: boolean; onOpen?: (key: string) => void }) {
+function Entries({ entries, mono, onOpen, openTitle }: { entries: readonly ContextEntry[]; mono?: boolean; onOpen?: (key: string) => void; openTitle?: string }) {
   const [all, setAll] = useState(false);
   const most = Math.max(1, ...entries.map((entry) => entry.tokens));
   const listed = all ? entries : entries.slice(0, SHORT_LIST);
@@ -234,7 +235,7 @@ function Entries({ entries, mono, onOpen }: { entries: readonly ContextEntry[]; 
           <>
             <span className="ctx-item-text">
               <span className={`ctx-item-title${mono === true ? " ctx-mono" : ""}`}>{entry.title}</span>
-              {entry.note !== "" && <span className="panel-sub ctx-item-note">{entry.note}</span>}
+              {entry.note !== "" && <span className="panel-sub ctx-item-note">{onOpen ? entry.note : <LinkedText text={entry.note} />}</span>}
               <span className="ctx-meter" aria-hidden="true">
                 <span style={{ width: `${(entry.tokens / most) * 100}%` }} />
               </span>
@@ -243,7 +244,7 @@ function Entries({ entries, mono, onOpen }: { entries: readonly ContextEntry[]; 
           </>
         );
         return onOpen ? (
-          <button key={entry.key} type="button" className="ctx-item ctx-item-button" onClick={() => onOpen(entry.key)}>
+          <button key={entry.key} type="button" className="ctx-item ctx-item-button" title={openTitle ? `${openTitle}: ${entry.title}` : undefined} onClick={() => onOpen(entry.key)}>
             {inner}
           </button>
         ) : (
@@ -339,7 +340,7 @@ function PartDetail({ part, overview, app, onOpenMemory }: { part: ContextPart; 
           <h2 className="ctx-heading">
             Files <span className="panel-sub">{files.length}</span>
           </h2>
-          <Entries entries={files} mono />
+          <Entries entries={files} mono onOpen={(path) => !path.startsWith("(") && openInReader({ path })} openTitle="Open in the reader" />
         </>
       )}
 
@@ -389,11 +390,15 @@ function MemoryDetail({ file, connection, refreshKey }: { file: MemoryFile; conn
           </button>
         )}
       </DetailHead>
-      <p className="ctx-path">{tildePath(file.path)}</p>
+      <p className="ctx-path">
+        <FileLink target={{ path: file.path }} title="Open this file in the reader">
+          {tildePath(file.path)}
+        </FileLink>
+      </p>
       {error !== "" && <p className="panel-note panel-error">{error}</p>}
       {text === null && error === "" && <p className="reader-note">Opening…</p>}
       {text !== null && text.trim() === "" && <p className="reader-note">The file is empty.</p>}
-      {text !== null && (markdown && !source ? <div className="ctx-document"><Markdown text={text} fileIndex={null} onOpenFile={noop} /></div> : <pre className="output ctx-document ctx-source">{text}</pre>)}
+      {text !== null && (markdown && !source ? <div className="ctx-document"><Markdown text={text} /></div> : <pre className="output ctx-document ctx-source"><LinkedText text={text} /></pre>)}
     </>
   );
 }

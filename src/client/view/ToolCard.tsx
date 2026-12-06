@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { PermissionChoice } from "../../shared/permission-wire.ts";
 import type { AssistantStatus, Block, PermissionRequest, ToolRun } from "../../shared/state/app-state.ts";
 import type { ReaderTarget } from "../state/reader-reducer.ts";
+import { LinkedText } from "./FileLink.tsx";
 import { diffStats, newFileRows, parseUnifiedPatch, previewEdits, splitLines } from "../view-model/diff.ts";
 import type { DiffRow } from "../view-model/diff.ts";
 import { cardFile, outputLineLink } from "../view-model/links.ts";
@@ -252,7 +253,7 @@ interface OutputProps {
 
 /** One output line, with the file it names (if any) made clickable. */
 function OutputLine({ line, link, onOpenFile }: { line: string; link: LineLink | null; onOpenFile: (target: ReaderTarget) => void }) {
-  if (!link) return <>{line}</>;
+  if (!link) return <LinkedText text={line} />;
   return (
     <>
       {line.slice(0, link.start)}
@@ -285,7 +286,12 @@ function Output({ text, limit, keep, tone, linkFor, onOpenFile }: OutputProps) {
                   {index < view.lines.length - 1 ? "\n" : ""}
                 </span>
               ))
-            : view.lines.join("\n")}
+            : view.lines.map((line, index) => (
+                <span key={index}>
+                  <LinkedText text={line} />
+                  {index < view.lines.length - 1 ? "\n" : ""}
+                </span>
+              ))}
         </pre>
       )}
       {collapsible && (

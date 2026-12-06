@@ -143,6 +143,12 @@ const isDir = (path: string): boolean => {
 };
 const newId = (): string => randomBytes(6).toString("hex");
 
+/** Pi finished a turn in it that you have not seen yet. */
+export function waitsForReview(thread: Pick<StoredThread, "queuedAt" | "reviewedAt">): boolean {
+  if (thread.queuedAt === undefined) return false;
+  return thread.reviewedAt === undefined || Date.parse(thread.reviewedAt) < Date.parse(thread.queuedAt);
+}
+
 export function activityOf(state: AppState): ThreadActivity {
   switch (state.agent.phase) {
     case "starting":
@@ -286,6 +292,7 @@ export class ThreadHub {
       memory: { project: this.kbProjectOf(thread), ...(thread.topic !== undefined ? { topic: thread.topic } : {}) },
       activity: this.live.get(thread.id)?.activity ?? "asleep",
       ...(thread.parentId !== undefined && this.data.threads.some((t) => t.id === thread.parentId) ? { parentId: thread.parentId } : {}),
+      ...(waitsForReview(thread) ? { review: { finishedAt: thread.turnEndedAt ?? thread.queuedAt!, queuedAt: thread.queuedAt! } } : {}),
     };
   }
 
@@ -482,14 +489,43 @@ export class ThreadHub {
     }
     const activity = activityOf(state);
     if (activity === entry.activity) return;
+    const was = entry.activity;
     entry.activity = activity;
     if (activity === "working") {
       this.update(threadId, (thread) => {
-        thread.lastActive = this.now().toISOString();
+        const now = this.now().toISOString();
+        thread.lastActive = now;
         thread.used = true;
+        // A new turn began, most often because you answered: what Pi said before has been seen.
+        if (waitsForReview(thread)) thread.reviewedAt = now;
       });
-    }
-    else this.emit();
+    } else if ((activity === "idle" || activity === "crashed") && (was === "working" || was === "needs-you")) {
+      // A turn ended. It joins the end of the review queue, unless a page is showing the thread: then you saw it end.
+      this.update(threadId, (thread) => {
+        const now = this.now().toISOString();
+        thread.turnEndedAt = now;
+        thread.queuedAt = now;
+        if (entry.viewers > 0) thread.reviewedAt = now;
+      });
+    } else this.emit();
+  }
+
+  /** You have seen what Pi did in a thread: it leaves the review queue. */
+  markReviewed(id: string): void {
+    this.thread(id);
+    this.update(id, (thread) => {
+      // Never before the time it joined the queue, even if the clock has since gone back.
+      const now = this.now();
+      const queued = thread.queuedAt === undefined ? 0 : Date.parse(thread.queuedAt);
+      thread.reviewedAt = new Date(Math.max(now.getTime(), queued)).toISOString();
+    });
+  }
+
+  /** A thread waiting for review goes to the back of the queue. */
+  reviewLater(id: string): void {
+    const thread = this.thread(id);
+    if (!waitsForReview(thread)) throw new HostError("That thread is not waiting for review.");
+    this.update(id, (t) => void (t.queuedAt = this.now().toISOString()));
   }
 
   /** Stop Pi for threads nobody is looking at and that are doing nothing, oldest first, until few enough are running. */

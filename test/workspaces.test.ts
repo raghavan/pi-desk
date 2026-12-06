@@ -29,7 +29,7 @@ import { MAX_THREADS, WorkspaceStore } from "../src/server/workspace-store.ts";
 import { addWorktree, changedFiles, currentBranch, folderFacts, worktreePath } from "../src/server/worktrees.ts";
 import { artifactPrompt } from "../src/shared/artifact-prompts.ts";
 import { formatFolderNote, formatMemoryNote, parseMemoryNote, parsePromptNotes } from "../src/shared/folders.ts";
-import { DEFAULT_THREAD_TITLE, NO_FOLDER_WORKSPACE, defaultMemoryProject, isBranchName, parseExplainerScript, readingSeconds, slugify, titleFromMessage } from "../src/shared/hub.ts";
+import { DEFAULT_THREAD_TITLE, NO_FOLDER_WORKSPACE, defaultMemoryProject, reviewQueue, isBranchName, parseExplainerScript, readingSeconds, slugify, titleFromMessage } from "../src/shared/hub.ts";
 import type { HubState } from "../src/shared/hub.ts";
 import { PROTOCOL_VERSION, parseClientMsg, parseServerMsg } from "../src/shared/protocol.ts";
 import type { ServerMsg } from "../src/shared/protocol.ts";
@@ -776,6 +776,73 @@ describe("the hub: starting", () => {
     const opened = await r.hub.init({ projectDir: worktree, noFolder: false, fresh: false });
     expect(opened).toBe(thread);
     expect(r.hub.state().workspaces).toHaveLength(1);
+  });
+});
+
+describe("the hub: the review queue", () => {
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  it("queues threads whose turn ended out of sight, oldest first; Later sends one back, Reviewed takes it out", async () => {
+    const r = rig();
+    const a = dir("a");
+    const b = dir("b");
+    const first = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const workspaceId = r.hub.createWorkspace("B", [b]);
+    const second = await r.hub.createThread({ workspaceId, title: "Second", folders: [{ path: b, access: "write" }] });
+    const hostA = r.hub.enter(first);
+    const hostB = r.hub.enter(second);
+    await ready(r, first);
+    await ready(r, second);
+    await hostA.prompt("work on a");
+    await hostB.prompt("work on b");
+    await until(() => r.hub.state().threads.every((t) => t.activity === "working"));
+    r.hub.leave(first);
+    r.hub.leave(second);
+    const queue = () => reviewQueue(r.hub.state().threads).map((t) => t.id);
+
+    finish(r.children[1]!); // b ends first
+    await until(() => queue().length === 1);
+    await pause();
+    finish(r.children[0]!);
+    await until(() => queue().length === 2);
+    expect(queue()).toEqual([second, first]);
+    const waiting = r.hub.state().threads.find((t) => t.id === second)!;
+    expect(waiting.review?.finishedAt).toBe(waiting.review?.queuedAt);
+
+    await pause();
+    r.hub.reviewLater(second);
+    expect(queue()).toEqual([first, second]);
+    r.hub.markReviewed(first);
+    r.hub.markReviewed(second);
+    expect(queue()).toEqual([]);
+    expect(() => r.hub.reviewLater(second)).toThrow(/not waiting/);
+    // Kept across restarts: the store has the times.
+    expect(r.store.read().threads.find((t) => t.id === second)?.reviewedAt).toBeDefined();
+    await r.hub.stop();
+  });
+
+  it("does not queue a thread whose turn ended while it was shown, and a new turn clears it", async () => {
+    const r = rig();
+    const a = dir("a");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    await host.prompt("one");
+    await until(() => r.hub.state().threads[0]?.activity === "working");
+    finish(r.children[0]!);
+    await ready(r, id);
+    expect(reviewQueue(r.hub.state().threads)).toEqual([]);
+
+    r.hub.leave(id);
+    await host.prompt("two");
+    await until(() => r.hub.state().threads[0]?.activity === "working");
+    finish(r.children[0]!);
+    await until(() => reviewQueue(r.hub.state().threads).length === 1);
+    await pause();
+    await host.prompt("three"); // answering is reviewing
+    await until(() => r.hub.state().threads[0]?.activity === "working");
+    expect(reviewQueue(r.hub.state().threads)).toEqual([]);
+    await r.hub.stop();
   });
 });
 

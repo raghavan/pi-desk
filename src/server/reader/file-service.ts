@@ -9,6 +9,7 @@
  * where they are declared.
  */
 import { readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { relative, sep } from "node:path";
 import { evaluate, resolveInProject } from "../../pi-extension/policy.ts";
 
@@ -60,7 +61,9 @@ export class FileService {
   }
 
   /** Where `raw` leads, if the reader may open it. Throws `FileError` otherwise. */
-  resolve(raw: string): string {
+  resolve(given: string): string {
+    // "~/notes/a.md", as file names are often written: the home folder.
+    const raw = given === "~" || given.startsWith("~/") ? homedir() + given.slice(1) : given;
     const checked = resolveInProject(raw, { cwd: this.projectDir, folders: this.folders });
     if (checked.inside) return checked.path;
     if (this.inExtraRoot(raw)) return realpathSync(raw);
@@ -70,7 +73,7 @@ export class FileService {
       if (verdict.action === "allow" && verdict.path !== undefined) return verdict.path;
       throw new FileError(`${raw} is in a place that holds secrets, or is one of Pi Desk's own files, so the reader will not open it.`);
     }
-    throw new FileError(`${raw} is outside the project folder, so the reader will not open it.`);
+    throw new FileError(`${raw} is outside the project folder, so the reader will not open it. Turn on "Read anywhere on this Mac" (with the folders, in the project's panel) to read files elsewhere.`);
   }
 
   read(raw: string): ReadFile {

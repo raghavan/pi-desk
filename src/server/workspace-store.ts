@@ -60,6 +60,12 @@ export interface StoredThread {
   archived?: boolean;
   /** The thread it was branched from: it began as a copy of that thread's conversation. */
   parentId?: string;
+  /** When Pi last finished a turn in it. */
+  turnEndedAt?: string;
+  /** Its place in the review queue: when it last joined the queue (a finished turn, or "Later"). */
+  queuedAt?: string;
+  /** When you last saw or reviewed it. It waits for review while `queuedAt` is later than this. */
+  reviewedAt?: string;
 }
 
 export interface StoreData {
@@ -198,6 +204,9 @@ function parseThread(value: unknown): StoredThread | null {
     ...(value["used"] === true ? { used: true } : {}),
     ...(value["archived"] === true ? { archived: true } : {}),
     ...(isId(value["parentId"]) && value["parentId"] !== value["id"] ? { parentId: value["parentId"] } : {}),
+    ...(isTime(value["turnEndedAt"]) ? { turnEndedAt: value["turnEndedAt"] } : {}),
+    ...(isTime(value["queuedAt"]) ? { queuedAt: value["queuedAt"] } : {}),
+    ...(isTime(value["reviewedAt"]) ? { reviewedAt: value["reviewedAt"] } : {}),
   };
 }
 

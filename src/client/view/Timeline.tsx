@@ -6,6 +6,7 @@ import type { PermissionChoice } from "../../shared/permission-wire.ts";
 import type { AssistantItem, Block, PermissionRequest, RunState, TimelineItem, ToolRun } from "../../shared/state/app-state.ts";
 import { describeViewing, parseViewing } from "../../shared/viewing.ts";
 import type { ReaderTarget } from "../state/reader-reducer.ts";
+import { LinkedText } from "./FileLink.tsx";
 import type { FileIndex } from "../view-model/linkify.ts";
 import { Markdown } from "./Markdown.tsx";
 import { ToolCard } from "./ToolCard.tsx";
@@ -174,7 +175,7 @@ function UserBody({ text, note: given, images, onOpenFile }: { text: string; not
           {describeViewing(viewing)}
         </button>
       )}
-      {message}
+      <LinkedText text={message} />
     </div>
   );
 }

@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 import { marked } from "marked";
 import type { Token, Tokens } from "marked";
 import type { ReaderTarget } from "../state/reader-reducer.ts";
-import { linkifyText, resolveFile } from "../view-model/linkify.ts";
+import { linkifyText, parseRef, resolveRef } from "../view-model/linkify.ts";
+import { useFileLinks } from "../view-model/file-links.ts";
 import type { FileIndex } from "../view-model/linkify.ts";
 
 interface Context {
@@ -23,7 +24,11 @@ interface Context {
  * Java analogy: parsing to an AST with a library, then walking it with your
  * own visitor, instead of letting the library write to the response stream.
  */
-export const Markdown = memo(function Markdown({ text, fileIndex, onOpenFile }: { text: string } & Context) {
+export const Markdown = memo(function Markdown({ text, fileIndex: givenIndex, onOpenFile: givenOpen }: { text: string; fileIndex?: FileIndex | null | undefined; onOpenFile?: ((target: ReaderTarget) => void) | undefined }) {
+  // Where no file list or opener is handed in (the context view, an artifact), the window's own are used.
+  const links = useFileLinks();
+  const fileIndex = givenIndex ?? links.index;
+  const onOpenFile = givenOpen ?? links.open;
   // While a reply streams, this runs once per delta on the text so far. An
   // unfinished construct (a code fence not closed yet) parses as what it is so far.
   const tokens = marked.lexer(text);
@@ -150,13 +155,13 @@ function inline(tokens: readonly Token[], ctx: Context): ReactNode[] {
   });
 }
 
-/** `code` — and when it names a file of the project, a link to it. Pi usually writes file names this way. */
+/** `code` — and when it names a file (of the project, or by its full path), a link to it. Pi usually writes file names this way. */
 function codeSpan(text: string, key: number, ctx: Context): ReactNode {
-  if (ctx.fileIndex) {
-    const [, written = "", line, column] = /^(.*?)(?::(\d+))?(?::(\d+))?$/.exec(text) ?? [];
-    const path = resolveFile(written, ctx.fileIndex);
+  {
+    const { written, line, column } = parseRef(text.trim());
+    const path = resolveRef(written, ctx.fileIndex);
     if (path !== null) {
-      const target: ReaderTarget = { path, ...(line ? { line: Number(line) } : {}), ...(column ? { column: Number(column) } : {}) };
+      const target: ReaderTarget = { path, ...(line !== undefined ? { line } : {}), ...(column !== undefined ? { column } : {}) };
       return (
         <button key={key} type="button" className="filelink md-codelink" title="Open in the reader" onClick={() => ctx.onOpenFile(target)}>
           <code>{text}</code>

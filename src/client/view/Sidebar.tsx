@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { NO_FOLDER_WORKSPACE } from "../../shared/hub.ts";
+import { NO_FOLDER_WORKSPACE, reviewQueue } from "../../shared/hub.ts";
 import type { HubState, ThreadInfo, WorkspaceInfo } from "../../shared/hub.ts";
 import type { Connection } from "../net/connection.ts";
 import { relativeTime } from "../view-model/header.ts";
@@ -45,6 +45,7 @@ export function Sidebar(props: SidebarProps) {
   const { hub, current, connection } = props;
   const groups = sidebarGroups(hub);
   const numbered = numberedThreads(hub, props.expanded, current);
+  const queue = reviewQueue(hub.threads);
   const now = Date.now();
   // Its right edge can be dragged; the width is kept for this and later sessions. Double-click puts the default back.
   const nav = useRef<HTMLElement>(null);
@@ -104,6 +105,17 @@ export function Sidebar(props: SidebarProps) {
       <div className="sidebar-top">
         <span className="brand">π desk</span>
         <span className="spacer" />
+        {queue.length > 0 && (
+          <button
+            type="button"
+            className="review-chip"
+            title={`${queue.length} waiting for review: open the one that has waited longest (⌘E)`}
+            aria-label={`${queue.length} ${queue.length === 1 ? "thread waits" : "threads wait"} for review. Open the one that has waited longest.`}
+            onClick={() => props.onOpenThread(queue[0]!.id)}
+          >
+            {queue.length}
+          </button>
+        )}
         <button type="button" className="side-icon side-dock" title={props.docked ? "Hide the sidebar (⇧⌘S). Point at the left edge to see it again." : "Keep the sidebar open (⇧⌘S)"} aria-label={props.docked ? "Hide the sidebar" : "Keep the sidebar open"} aria-pressed={props.docked} onClick={props.onToggleDock}>
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
             <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.3" />
@@ -123,6 +135,7 @@ export function Sidebar(props: SidebarProps) {
             expanded={props.expanded.has(group.workspace.id)}
             current={current}
             numbered={numbered}
+            queue={queue}
             now={now}
             hub={hub}
             connection={connection}
@@ -149,6 +162,8 @@ interface WorkspaceProps {
   expanded: boolean;
   current: string | null;
   numbered: ThreadInfo[];
+  /** The threads waiting for review, in order: each shows its place in the queue instead of its dot. */
+  queue: ThreadInfo[];
   now: number;
   hub: HubState;
   connection: Connection;
@@ -165,7 +180,7 @@ function ask(connection: Connection, msg: Parameters<Connection["call"]>[0]): vo
 /** How far in the deepest branch is drawn. Deeper ones line up with it. */
 const MAX_INDENT = 4;
 
-function Workspace({ workspace, threads, depth, total, expanded, current, numbered, now, hub, connection, onToggleExpanded, onOpenThread, onNewThread }: WorkspaceProps) {
+function Workspace({ workspace, threads, depth, total, expanded, current, numbered, queue, now, hub, connection, onToggleExpanded, onOpenThread, onNewThread }: WorkspaceProps) {
   const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
@@ -253,6 +268,7 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
       <ul className="side-threads">
         {threads.map((thread) => {
           const number = numbered.indexOf(thread) + 1;
+          const place = queue.indexOf(thread) + 1;
           const tone = activityTone(thread.activity);
           const isCurrent = thread.id === current;
           const level = Math.min(depth.get(thread.id) ?? 0, MAX_INDENT);
@@ -272,8 +288,14 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
                   setThreadMenu(menuOpen ? null : thread.id);
                 }}
               >
-                <button type="button" className="side-thread-open" aria-current={isCurrent ? "true" : undefined} title={`${thread.title}\n${ACTIVITY_LABEL[thread.activity]}${number > 0 ? `\n⌘${number}` : ""}\nRight-click to archive or fork`} onClick={() => onOpenThread(thread.id)}>
-                  <span className={`dot dot-${tone}${thread.activity === "working" ? " dot-pulse" : ""}`} role="img" aria-label={ACTIVITY_LABEL[thread.activity]} />
+                <button type="button" className="side-thread-open" aria-current={isCurrent ? "true" : undefined} title={`${thread.title}\n${place > 0 ? `waiting for review (${place} of ${queue.length})` : ACTIVITY_LABEL[thread.activity]}${number > 0 ? `\n⌘${number}` : ""}\nRight-click to archive or fork`} onClick={() => onOpenThread(thread.id)}>
+                  {place > 0 && thread.activity !== "working" && thread.activity !== "needs-you" ? (
+                    <span className="review-place" role="img" aria-label={`Waiting for review, ${place} of ${queue.length}`}>
+                      {place}
+                    </span>
+                  ) : (
+                    <span className={`dot dot-${tone}${thread.activity === "working" ? " dot-pulse" : ""}`} role="img" aria-label={ACTIVITY_LABEL[thread.activity]} />
+                  )}
                   <span className="side-thread-text">
                     <span className="side-thread-title">
                       <span className="side-thread-name">{thread.title}</span>
