@@ -369,6 +369,20 @@ export class AgentHost {
     this.changePermissions(asDefault ? { type: "default_mode", mode } : { type: "mode", mode });
   }
 
+  /**
+   * May Pi's reading tools leave the conversation's folders? One switch for
+   * every project and thread. Like the mode, it counts from Pi's next step.
+   */
+  setReadAnywhere(on: boolean): void {
+    this.changePermissions({ type: "read_anywhere", on });
+  }
+
+  /** The settings may have been changed from another thread (they are shared): show them as they are now. */
+  refreshPermissions(): void {
+    const setup = this.permissionSetup(readPermissionSettings(this.options.permissionsFile, this.options.projectDir));
+    if (JSON.stringify(setup) !== JSON.stringify(this.state.permissionSetup)) this.dispatch({ type: "permission_setup", setup });
+  }
+
   /** Forget one saved "always allow". */
   removePermissionRule(scope: RuleScope, rule: string): void {
     this.changePermissions({ type: "remove_rule", scope, rule });
@@ -389,7 +403,7 @@ export class AgentHost {
     const autoAvailable = this.options.permissionsFile !== undefined && this.canSandbox();
     // A mode that cannot be honoured here is shown as what the gate will actually do.
     const honoured = (mode: PermissionMode): PermissionMode => (autoAvailable ? mode : "ask");
-    return { autoAvailable, mode: honoured(settings.mode), defaultMode: honoured(settings.defaultMode), projectRules: settings.projectRules, globalRules: settings.globalRules };
+    return { autoAvailable, mode: honoured(settings.mode), defaultMode: honoured(settings.defaultMode), projectRules: settings.projectRules, globalRules: settings.globalRules, ...(settings.readAnywhere ? { readAnywhere: true } : {}) };
   }
 
   // ---- folders added to the conversation -------------------------------------

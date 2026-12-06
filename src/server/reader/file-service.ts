@@ -10,7 +10,7 @@
  */
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { relative, sep } from "node:path";
-import { resolveInProject } from "../../pi-extension/policy.ts";
+import { evaluate, resolveInProject } from "../../pi-extension/policy.ts";
 
 /** Larger files are refused: an editor pane is the wrong tool for them. */
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -31,6 +31,7 @@ export class FileService {
   private readonly extraRoots: string[];
   /** Folders the user added to the conversation: readable like the project. */
   private folders: readonly string[] = [];
+  private outside: () => { on: boolean; sealed: readonly string[] } = () => ({ on: false, sealed: [] });
 
   /** @param extraRoots folders outside the project that may be read too (already-trusted, read-only material). */
   constructor(projectDir: string, extraRoots: readonly string[] = []) {
@@ -48,11 +49,27 @@ export class FileService {
     this.folders = [...folders];
   }
 
+  /**
+   * Asked on each read: is "read anywhere" on, and which places are sealed?
+   * When it is on the reader opens what Pi's own reading tools may open, by
+   * the same rule (`policy.ts`), so a file Pi read outside the thread's
+   * folders can be looked at too. Places that hold secrets stay closed.
+   */
+  setOutside(outside: () => { on: boolean; sealed: readonly string[] }): void {
+    this.outside = outside;
+  }
+
   /** Where `raw` leads, if the reader may open it. Throws `FileError` otherwise. */
   resolve(raw: string): string {
     const checked = resolveInProject(raw, { cwd: this.projectDir, folders: this.folders });
     if (checked.inside) return checked.path;
     if (this.inExtraRoot(raw)) return realpathSync(raw);
+    const outside = this.outside();
+    if (outside.on) {
+      const verdict = evaluate("read", { path: raw }, { cwd: this.projectDir, folders: this.folders, sealed: outside.sealed, readAnywhere: true }, new Set());
+      if (verdict.action === "allow" && verdict.path !== undefined) return verdict.path;
+      throw new FileError(`${raw} is in a place that holds secrets, or is one of Pi Desk's own files, so the reader will not open it.`);
+    }
     throw new FileError(`${raw} is outside the project folder, so the reader will not open it.`);
   }
 

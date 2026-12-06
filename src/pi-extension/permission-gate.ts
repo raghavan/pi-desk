@@ -100,7 +100,7 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
       const { settings, sealed: settingsSealed } = settingsFor(ctx.cwd);
       const sealed = [...added.sealed, ...settingsSealed];
       const auto = settings.mode === "auto-local" && canSandbox ? { auto: { saved: new Set([...settings.projectRules, ...settings.globalRules]) } } : {};
-      const verdict = evaluate(event.toolName, event.input, { cwd: ctx.cwd, folders: added.folders, readOnly: added.readOnly ?? [], sealed, ...auto }, grants);
+      const verdict = evaluate(event.toolName, event.input, { cwd: ctx.cwd, folders: added.folders, readOnly: added.readOnly ?? [], sealed, readAnywhere: settings.readAnywhere, ...auto }, grants);
       if (verdict.action === "block") {
         report("blocked");
         return { block: true, reason: verdict.reason };
@@ -119,7 +119,7 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
         if (verdict.auto === "local") return run("local", true);
         if (verdict.auto === "change") return run("auto");
         if (verdict.auto === "saved") return run("saved");
-        return run(verdict.standing ? "standing" : null);
+        return run(verdict.standing ? "standing" : verdict.outside ? "outside" : null);
       }
 
       if (!ctx.hasUI) {

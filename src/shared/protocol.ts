@@ -48,6 +48,8 @@ export type ClientMsg =
   | { kind: "set_permission_mode"; reqId: string; mode: PermissionMode; asDefault?: boolean }
   /** Forget one saved "always allow". */
   | { kind: "remove_permission_rule"; reqId: string; scope: RuleScope; rule: string }
+  /** May Pi's reading tools leave the thread's folders (never into places that hold secrets)? One switch for every thread. */
+  | { kind: "set_read_anywhere"; reqId: string; on: boolean }
   | { kind: "new_session"; reqId: string }
   /** `path` must be one of the session files Pi lists for this project. */
   | { kind: "switch_session"; reqId: string; path: string }
@@ -238,6 +240,8 @@ export function parseClientMsg(raw: string): ClientMsg | null {
       if (!isPermissionMode(mode)) return null;
       return value["asDefault"] === true ? { kind: "set_permission_mode", reqId, mode, asDefault: true } : { kind: "set_permission_mode", reqId, mode };
     }
+    case "set_read_anywhere":
+      return typeof value["on"] === "boolean" ? { kind: "set_read_anywhere", reqId, on: value["on"] } : null;
     case "remove_permission_rule": {
       const scope = value["scope"];
       const rule = shortString(value["rule"], 4000);

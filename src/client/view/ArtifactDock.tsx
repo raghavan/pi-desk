@@ -79,12 +79,12 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, onExpan
     return () => clearTimeout(timer);
   }, [shown, docked, selected]);
 
-  const first = useRef(true);
+  // Shown or hidden when asked (⌘J). Known by the number having changed, not by "this is not the first time":
+  // React may run an effect twice for one mount, and the panel must not open by itself because of it.
+  const asked = useRef(toggleSignal);
   useEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return;
-    }
+    if (asked.current === toggleSignal) return;
+    asked.current = toggleSignal;
     setShown((now) => (now === "hidden" ? "open" : "hidden"));
   }, [toggleSignal]);
 

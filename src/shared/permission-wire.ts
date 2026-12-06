@@ -129,11 +129,13 @@ export type GateDecision =
   | "local"
   /** An internet command allowed without asking, under a saved answer. */
   | "saved"
+  /** A read outside the thread's folders, allowed because "read anywhere" is on. */
+  | "outside"
   | "denied"
   /** Refused by a fixed rule (outside the project, tool not enabled); the user was not asked. */
   | "blocked";
 
-const DECISIONS: readonly GateDecision[] = ["once", "session", "standing", "project", "all", "auto", "local", "saved", "denied", "blocked"];
+const DECISIONS: readonly GateDecision[] = ["once", "session", "standing", "project", "all", "auto", "local", "saved", "outside", "denied", "blocked"];
 
 /** The `setStatus` key the gate reports decisions under. */
 export const DECISION_STATUS_KEY = "pi-desk/decision";

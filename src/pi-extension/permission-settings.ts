@@ -48,15 +48,18 @@ export interface PermissionSettings {
   projectRules: string[];
   /** The same, for every project. */
   globalRules: string[];
+  /** May the reading tools leave the thread's folders (see `policy.ts`, rule 3a)? One switch for every project. Off unless chosen. */
+  readAnywhere: boolean;
 }
 
-export const NO_SETTINGS: PermissionSettings = { mode: "ask", defaultMode: "ask", projectRules: [], globalRules: [] };
+export const NO_SETTINGS: PermissionSettings = { mode: "ask", defaultMode: "ask", projectRules: [], globalRules: [], readAnywhere: false };
 
 interface StoredProject {
   mode?: PermissionMode;
   internet: string[];
 }
 interface Stored {
+  readAnywhere: boolean;
   defaultMode: PermissionMode;
   internet: string[];
   projects: Record<string, StoredProject>;
@@ -76,12 +79,13 @@ export function readPermissionSettings(file: string | undefined, projectDir: str
   if (file === undefined || file === "") return NO_SETTINGS;
   const stored = load(file);
   const project = Object.hasOwn(stored.projects, projectKey(projectDir)) ? stored.projects[projectKey(projectDir)] : undefined;
-  return { mode: project?.mode ?? stored.defaultMode, defaultMode: stored.defaultMode, projectRules: project?.internet ?? [], globalRules: stored.internet };
+  return { mode: project?.mode ?? stored.defaultMode, defaultMode: stored.defaultMode, projectRules: project?.internet ?? [], globalRules: stored.internet, readAnywhere: stored.readAnywhere };
 }
 
 export type SettingsChange =
   | { type: "mode"; mode: PermissionMode }
   | { type: "default_mode"; mode: PermissionMode }
+  | { type: "read_anywhere"; on: boolean }
   | { type: "add_rules"; scope: RuleScope; rules: readonly string[] }
   | { type: "remove_rule"; scope: RuleScope; rule: string };
 
@@ -97,6 +101,9 @@ export function changePermissionSettings(file: string, projectDir: string, chang
       break;
     case "default_mode":
       stored.defaultMode = change.mode;
+      break;
+    case "read_anywhere":
+      stored.readAnywhere = change.on;
       break;
     case "add_rules": {
       const list = inScope(change.scope);
@@ -124,7 +131,7 @@ const isRule = (value: unknown): value is string => typeof value === "string" &&
 const rulesOf = (value: unknown): string[] => (Array.isArray(value) ? [...new Set(value.filter(isRule))].slice(0, MAX_RULES) : []);
 
 function load(file: string): Stored {
-  const empty: Stored = { defaultMode: "ask", internet: [], projects: {} };
+  const empty: Stored = { readAnywhere: false, defaultMode: "ask", internet: [], projects: {} };
   try {
     const data: unknown = JSON.parse(readFileSync(file, "utf8"));
     if (typeof data !== "object" || data === null || Array.isArray(data)) return empty;
@@ -138,7 +145,8 @@ function load(file: string): Stored {
         projects[dir] = { ...(isPermissionMode(entry["mode"]) ? { mode: entry["mode"] } : {}), internet: rulesOf(entry["internet"]) };
       }
     }
-    return { defaultMode: isPermissionMode(record["defaultMode"]) ? record["defaultMode"] : "ask", internet: rulesOf(record["internet"]), projects };
+    // Only an explicit `true` opens reading up: a damaged file must not.
+    return { readAnywhere: record["readAnywhere"] === true, defaultMode: isPermissionMode(record["defaultMode"]) ? record["defaultMode"] : "ask", internet: rulesOf(record["internet"]), projects };
   } catch {
     return empty;
   }

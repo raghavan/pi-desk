@@ -9,6 +9,11 @@
  *  2. A tool that takes a path may only touch paths inside the project folder,
  *     after following symlinks. This is a fixed rule: the user is not asked.
  *  3. Reading inside the project needs no permission.
+ *  3a. With "read anywhere" on (`env.readAnywhere`), rule 2 holds for changes
+ *      only. The reading tools may then go anywhere on this Mac except the
+ *      places that hold secrets (`secrets.ts`) and Pi Desk's own sealed
+ *      folders. The folders of the thread stay what they were for everything
+ *      else: where Pi works, and the only places it may change.
  *  4. Changing a file (`write`, `edit`) and running a command (`bash`) need the
  *     user's permission, unless a standing grant from this session covers it.
  *
@@ -32,6 +37,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classifyCommand, coveredBySaved } from "./internet.ts";
+import { containsSecrets, secretReason } from "./secrets.ts";
 
 /**
  * The real location of a path, in the spelling the disk has. On a Mac's usual
@@ -79,6 +85,8 @@ export type Verdict =
       path?: string;
       /** True when a standing grant, not the nature of the call, is why it may run. */
       standing: boolean;
+      /** A read outside the thread's folders, allowed because "read anywhere" is on. */
+      outside?: true;
       /**
        * Set in "auto-approve local" mode, where the mode is why the call may run:
        * `change` a file change, `local` a command to run with the internet off,
@@ -103,6 +111,8 @@ export interface PolicyEnv {
   readOnly?: readonly string[];
   /** Places no file tool may touch, even inside an added folder: where Pi Desk keeps the list of added folders and its settings. */
   sealed?: readonly string[];
+  /** "Read anywhere" is on: the reading tools may leave the thread's folders, except for places that hold secrets. */
+  readAnywhere?: boolean;
   /** Present when "auto-approve local" is on. `saved`: the internet commands the user said to always allow. */
   auto?: { saved: ReadonlySet<string> };
 }
@@ -113,6 +123,7 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
   const args = isRecord(input) ? input : {};
 
   let path: string | undefined;
+  let outside = false;
   if (rule.path) {
     const raw = args["path"];
     if (raw === undefined || raw === null) {
@@ -121,8 +132,13 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
       return block(`The path given to "${toolName}" is not text.`);
     } else {
       const checked = resolveInProject(raw, env);
-      if (!checked.inside) return block(outsideReason(checked.shown, env));
-      path = checked.path;
+      if (checked.inside) path = checked.path;
+      else if (rule.class === "read" && env.readAnywhere) {
+        const far = resolveOutside(raw, env, toolName === "grep" || toolName === "find");
+        if (!far.ok) return block(far.reason);
+        path = far.path;
+        outside = true;
+      } else return block(outsideReason(checked.shown, env));
     }
   }
   for (const name of rule.globs ?? []) {
@@ -134,7 +150,7 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
 
   switch (rule.class) {
     case "read":
-      return { action: "allow", standing: false, ...(path === undefined ? {} : { path }) };
+      return { action: "allow", standing: false, ...(path === undefined ? {} : { path }), ...(outside ? { outside: true as const } : {}) };
     case "change": {
       if (path === undefined) return block(`The "${toolName}" tool needs a path.`);
       const closed = readOnlyRoot(path, env);
@@ -225,6 +241,34 @@ function readOnlyRoot(absolute: string, env: PolicyEnv): string | null {
     if (within(real, root) && (deepest === null || root.length > deepest.length)) deepest = root;
   }
   return deepest !== null && closed.includes(deepest) ? deepest : null;
+}
+
+/**
+ * A path outside the thread's folders, for a reading tool, with "read
+ * anywhere" on. Allowed unless it is sealed, holds secrets, or (for a search)
+ * is a folder with such a place inside it. Judged by where the path really
+ * is, like everything else here.
+ */
+function resolveOutside(raw: string, env: PolicyEnv, search: boolean): { ok: true; path: string } | { ok: false; reason: string } {
+  const home = realOrSelf(env.home ?? homedir());
+  const closed = (why: string): { ok: false; reason: string } => ({
+    ok: false,
+    reason: `Pi Desk lets the reading tools go anywhere on this Mac except places that hold secrets. "${raw}" is not read: ${why}. The user was not asked; do not retry with another spelling of the path or with a shell command. If the work needs it, tell the user.`,
+  });
+  let absolute: string;
+  let real: string | null;
+  try {
+    absolute = normalizeLikePi(raw, env.cwd, env.home ?? homedir());
+    real = absolute.includes("\0") ? null : realLocation(absolute);
+  } catch {
+    return closed("where it leads cannot be made out");
+  }
+  if (real === null) return closed("where it leads cannot be made out");
+  if ((env.sealed ?? []).some((place) => within(real, realOrSelf(place)))) return closed("it is where Pi Desk keeps its own settings");
+  const secret = secretReason(real, home);
+  if (secret !== null) return closed(secret);
+  if (search && containsSecrets(real, home)) return closed("a search of that folder would read into places that hold keys and logins; search a folder inside it instead");
+  return { ok: true, path: absolute };
 }
 
 const UNICODE_SPACES = /[  -   　]/g;

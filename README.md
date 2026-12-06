@@ -272,6 +272,35 @@ Session permissions live in the Pi process's memory: restarting the agent or the
 A shell command cannot be confined to the project folder, which is why `bash` always shows you the command.
 Read it before allowing it.
 
+### Read anywhere
+
+Off by default. Switch it on in the header's permission menu ("Reading"), once for every project and thread.
+
+| | Off | On |
+|---|---|---|
+| Reading inside the thread's folders | no question | no question |
+| Reading anywhere else on this Mac (`read`, `ls`, `grep`, `find`) | refused | no question; the card says "Outside this thread's folders" |
+| Changing a file outside the thread's folders | refused | refused |
+
+The thread's folders stay what they are for everything else: where Pi works, what it is told about, and the
+only places it may change.
+
+What stays closed with it on:
+
+- Places that hold keys and logins: `~/.ssh`, `~/.aws`, `~/.gnupg`, the keychains, browser profiles, Mail and
+  Messages, `~/.netrc`, `~/.npmrc`, Pi's own login file, and more (`src/pi-extension/secrets.ts`).
+- Files whose name says "secret" wherever they are: `.env` and `.env.*` (not `.env.example`), `*.pem`, `*.key`,
+  `id_rsa`, `credentials.json`, `secrets.yaml`, and the like.
+- Pi Desk's own settings.
+- A `grep` or `find` of a folder that has such a place inside it (your home folder, `/`): search a folder
+  inside it instead. `ls` of it is allowed, since it shows names only.
+
+Limits: the list goes by names. A secret in a file called `notes.txt` is read like any other file. What Pi
+reads is sent to the model as part of the conversation. A shell command is not judged by this rule: in "ask
+every time" you see each command, in "auto-approve local" it can read any file.
+
+The reader opens the same files Pi may read, so a file Pi read elsewhere can be clicked and looked at.
+
 ### Auto-approve local
 
 That table is the mode called **ask every time**, which every project starts in. The header has a second mode,

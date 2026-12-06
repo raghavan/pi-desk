@@ -7,7 +7,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { permissionsFileIn } from "../pi-extension/permission-settings.ts";
+import { permissionsFileIn, readPermissionSettings } from "../pi-extension/permission-settings.ts";
 import { AgentHost } from "./agent-host.ts";
 import { BlobStore } from "./blob-store.ts";
 import { FolderStore, stateDir } from "./folder-store.ts";
@@ -137,7 +137,12 @@ if (single) {
     foldersDir,
     folderDialog: hasParent(),
     makeHost,
-    makeReader: (dir) => new ReaderService(dir),
+    makeReader: (dir) => {
+      const made = new ReaderService(dir);
+      // With "read anywhere" on, the reader opens what Pi's reading tools may open, and nothing they may not.
+      made.files.setOutside(() => ({ on: readPermissionSettings(permissionsFile, dir).readAnywhere, sealed: [dirname(permissionsFile), foldersDir] }));
+      return made;
+    },
     // Folders added to a session before threads existed come along when the session is taken in as a thread.
     legacyFolders: (sessionId) => new FolderStore().load(sessionId),
   });

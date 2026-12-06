@@ -451,6 +451,24 @@ function PermissionMenu({ setup, connection }: { setup: PermissionSetup; connect
           Start new projects with "{MODE_LABEL[setup.mode]}" too
         </button>
       )}
+      <p className="panel-heading">Reading</p>
+      <button
+        type="button"
+        className={`panel-row panel-wrap${setup.readAnywhere ? " current" : ""}`}
+        role="switch"
+        aria-checked={setup.readAnywhere === true}
+        onClick={() => void connection.call({ kind: "set_read_anywhere", on: setup.readAnywhere !== true }).catch(() => undefined)}
+      >
+        <span className="panel-main">
+          Read anywhere on this Mac
+          <span className="panel-sub"> · {setup.readAnywhere ? "on" : "off"}</span>
+        </span>
+        <span className="panel-sub">
+          {setup.readAnywhere
+            ? "Pi may read files outside this thread's folders without asking, in every thread. Places that hold keys and logins stay closed. It may change files only in the thread's folders."
+            : "Pi reads only in this thread's folders. Switch on to let it read any file on this Mac, except places that hold keys and logins."}
+        </span>
+      </button>
       <p className="panel-heading">Always allowed to use the internet</p>
       {saved.length === 0 && <p className="panel-note">Nothing saved. Answer "Always allow" when Pi asks about an internet command.</p>}
       <div className="panel-list">

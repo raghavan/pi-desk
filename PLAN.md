@@ -516,8 +516,27 @@ a half-failed two-worktree request leaves the first worktree (the message says s
 fences are counted in `problems.md`; a worktree of a repository nested in another lands inside the outer one;
 dialogs have no focus trap; archived threads cannot be restored from the page.
 
+### Read anywhere (2026-12-05)
+
+Asked for: "I want Pi to have the freedom to access and read any file anywhere, but the main context for the
+project would be the folders I explicitly mentioned in the thread."
+
+- **The wall is now two walls.** Until here the thread's folders were both the context and the limit of
+  reading. With the switch on they are the context and the limit of *changing*; reading goes anywhere.
+- **One switch for everything** (`readAnywhere` in the permission settings), off unless chosen, read by the
+  gate before every call like the mode. Only an explicit `true` in the file turns it on.
+- **A deny list instead of an allow list** (`secrets.ts`): folders and files in the home folder that hold keys
+  and logins, and file names that mean a secret anywhere. Judged by the real path, so a link with an innocent
+  name does not get around it. A search of a folder that contains such a place is refused; listing it is not.
+- **The reader follows the same rule**, by calling the same `evaluate`.
+- **It makes the open question about the memory picker smaller.** The picker's risk was Pi being given another
+  project to read with no dialog. With reading open by choice, what is left of it is write access to another
+  thread's work folder.
+- **Not changed:** shell commands. They were never confined for reading.
+
 ### Checked
 
+- `test/read-anywhere.test.ts`: the policy, the list, the switch, the gate reading it mid-run, the reader.
 - `test/workspaces.test.ts`: the store, read-only folders in the policy and the gate's file, real git worktrees
   in temporary repositories, the knowledge base listing and its refusals, snapshots, narration with a stand-in
   for Kokoro, the hub with a scripted Pi (start, import, switching, eviction, archive, folders), and a page

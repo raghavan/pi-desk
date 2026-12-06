@@ -148,6 +148,8 @@ export interface PermissionSetup {
   /** Saved for this project, and for every project. See `internet.ts` for what a rule is. */
   projectRules: string[];
   globalRules: string[];
+  /** May Pi's reading tools leave the thread's folders? Absent: no. */
+  readAnywhere?: boolean;
 }
 
 export const NO_PERMISSION_SETUP: PermissionSetup = { autoAvailable: false, mode: "ask", defaultMode: "ask", projectRules: [], globalRules: [] };

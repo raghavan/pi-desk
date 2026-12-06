@@ -410,6 +410,9 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
       case "set_permission_mode":
         context.agent().setPermissionMode(msg.mode, msg.asDefault === true);
         break;
+      case "set_read_anywhere":
+        context.agent().setReadAnywhere(msg.on);
+        break;
       case "remove_permission_rule":
         context.agent().removePermissionRule(msg.scope, msg.rule);
         break;

@@ -129,6 +129,8 @@ export function permissionRemark(decision: GateDecision | undefined): string {
       return "Ran without asking, with the internet off.";
     case "saved":
       return "Ran with the internet without asking, under an answer you saved.";
+    case "outside":
+      return "Outside this thread's folders. Read without asking: read anywhere is on.";
     case "denied":
       return "You denied this.";
     case "blocked":

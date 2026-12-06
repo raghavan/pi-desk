@@ -377,6 +377,7 @@ export class ThreadHub {
     const entry = this.ensureLive(threadId);
     entry.viewers++;
     entry.leftAt = 0;
+    entry.host.refreshPermissions(); // "read anywhere" is one switch for all threads, and may have been set in another
     entry.lastViewed = ++this.clock;
     this.frontId = threadId;
     this.evict();
