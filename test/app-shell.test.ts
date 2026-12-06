@@ -215,4 +215,21 @@ describe.runIf(process.platform === "darwin")("the app itself, started hidden", 
     ]);
     expect(result.exitCode).toBe(0);
   }, 90_000);
+
+  // The recording runs without projects, so the sidebar checks skip themselves in the runs above. This one has
+  // projects (the real Pi, started but sent no prompt: no model is called), and the list is exact: a sidebar
+  // check that skipped itself, or a New project that showed nothing, fails here.
+  it("with projects, New project shows the project in the sidebar at once, even for a folder another project links", async () => {
+    const result = await runAppCheck({ realPi: true, noProject: true, fromDock: true });
+    expect(result.checks.map((c) => `${c.ok ? "PASS" : "FAIL"} ${c.name}${c.ok ? "" : ` — ${c.detail}`}`)).toEqual([
+      "PASS the window shows the Pi Desk UI, connected to its server",
+      "PASS nothing the app starts shows up in the Dock as an app of its own",
+      "PASS started without a project, the app opens a conversation and asks for no folder",
+      "PASS Add folder asks the app's dialog once and the chosen folder joins the conversation",
+      "PASS New workspace asks the app's dialog once and the chosen folder becomes a workspace",
+      "PASS New project with a folder another project links shows the new project at once, with no thread yet",
+      "PASS New project with a project's own folder again makes no second one and says it is already there",
+    ]);
+    expect(result.exitCode).toBe(0);
+  }, 90_000);
 });

@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { readFolderList, writeFolderList } from "../src/pi-extension/folder-list.ts";
@@ -1197,13 +1197,68 @@ describe("the hub: making a thread", () => {
     expect(id).toBe("my-app");
     expect(r.hub.createWorkspace("My App")).toBe("my-app-2");
     expect(r.hub.createWorkspace("none")).not.toBe(NO_FOLDER_WORKSPACE);
-    expect(r.hub.createWorkspaceFromFolder(a)).toBe("my-app"); // the folder already has a workspace
+    // "New project" with a folder another project links: a project of its own, named after the folder, shown at once.
+    const fromFolder = r.hub.createWorkspaceFromFolder(a);
+    expect(fromFolder).toBe("a");
+    expect(r.hub.state().workspaces.find((w) => w.id === "a")).toMatchObject({ name: "a", folders: [r.hub.state().workspaces[0]!.folders[0]] });
+    expect(() => r.hub.createWorkspaceFromFolder(a)).toThrow(/already a project/); // the same project picked again
+    r.hub.removeWorkspace(fromFolder);
     r.hub.renameWorkspace(id, "Renamed");
     r.hub.removeWorkspaceFolder(id, a);
     expect(r.hub.state().workspaces[0]).toMatchObject({ id: "my-app", name: "Renamed", folders: [], kbProject: "my-app" });
     await expect(r.hub.folderFacts(a)).rejects.toThrow(/not in a workspace/);
     r.hub.removeWorkspace(id);
     expect(r.hub.state().workspaces.map((w) => w.id)).not.toContain("my-app");
+  });
+});
+
+describe("the hub: New project from the folder dialog", () => {
+  /** What the sidebar is sent after each change, as the page gets it. */
+  const watch = (r: ReturnType<typeof rig>) => {
+    const sent: string[][] = [];
+    r.hub.subscribe((state) => sent.push(state.workspaces.map((w) => w.name)));
+    return sent;
+  };
+
+  it("always adds a project the page is told about at once, whatever else already uses the folder", async () => {
+    const r = rig();
+    const a = repo("a");
+    await r.hub.init({ projectDir: a, noFolder: false, fresh: false }); // "a": a project with a thread
+    const sent = watch(r);
+    const fresh = dir("fresh");
+    const linked = dir("linked");
+    r.hub.addWorkspaceFolder("a", linked); // linked to "a", not its first folder
+    const thread = await r.hub.createThread({ workspaceId: "a", title: "Feature", folders: [{ path: a, access: "write", branch: "feat/x" }] });
+    const worktree = r.hub.state().threads.find((t) => t.id === thread)!.folders[0]!.path; // a thread's worktree
+    const cases: Array<[string, string]> = [
+      [fresh, "fresh"],
+      [linked, "linked"],
+      [worktree, basename(worktree)],
+    ];
+    for (const [folder, name] of cases) {
+      const before = sent.length;
+      const id = r.hub.createWorkspaceFromFolder(folder);
+      expect(r.hub.state().workspaces.find((w) => w.id === id), folder).toMatchObject({ name, folders: [realpathSync(folder)] });
+      expect(sent.length, `the page is told about ${name}`).toBeGreaterThan(before);
+      expect(sent.at(-1), name).toContain(name);
+      expect(r.hub.state().threads.filter((t) => t.workspaceId === id), `${name} needs no thread to be listed`).toHaveLength(0);
+    }
+    expect(r.hub.state().workspaces.find((w) => w.id === "a")!.folders).toContain(realpathSync(linked)); // the other project keeps it
+    await r.hub.stop();
+  });
+
+  it("refuses, out loud, only a folder it cannot use or the same project picked again", () => {
+    const r = rig();
+    const a = dir("again");
+    r.hub.createWorkspaceFromFolder(a);
+    const count = r.hub.state().workspaces.length;
+    expect(() => r.hub.createWorkspaceFromFolder(a)).toThrow(/already a project/);
+    expect(() => r.hub.createWorkspaceFromFolder(process.env["HOME"] ?? "/")).toThrow(/home folder/);
+    expect(() => r.hub.createWorkspaceFromFolder(join(base, "missing"))).toThrow(/does not exist/);
+    expect(r.hub.state().workspaces).toHaveLength(count);
+    // Renamed, it is a different project to the eye: a new one named after the folder is made.
+    r.hub.renameWorkspace("again", "Renamed");
+    expect(r.hub.createWorkspaceFromFolder(a)).toBe("again-2");
   });
 });
 

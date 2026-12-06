@@ -120,6 +120,59 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
     }
     hooks.answerFolderDialog(null);
     check("New workspace asks the app's dialog once and the chosen folder becomes a workspace", asked === 1 && names.includes("second-workspace"), `dialog asked ${asked} time(s); workspaces: ${names || "(none)"}`);
+    await sharedFolderCheck();
+  };
+
+  /** The names of the projects in the sidebar, and what each says under its heading. */
+  const sidebarText = () => inPage<string>("[...document.querySelectorAll('.side-workspace')].map((s) => s.querySelector('h2')?.textContent + ': ' + (s.querySelector('.side-note')?.textContent ?? s.querySelectorAll('.side-thread').length + ' thread(s)')).join(' | ')").catch(() => "");
+
+  /**
+   * A folder that one project already links is picked for a new project: the new project must show in the
+   * sidebar at once, with no thread yet (it was once folded silently into the project that linked it, and
+   * nothing appeared). Picking the same project again must say so in the page, not do nothing.
+   */
+  const sharedFolderCheck = async (): Promise<void> => {
+    const shared = join(dirname(reportFile), "shared-folder");
+    mkdirSync(shared, { recursive: true });
+    let asked = 0;
+    hooks.answerFolderDialog(() => {
+      asked++;
+      return shared;
+    });
+    // Link it to "second-workspace" first: its ⋯ menu, "Link a folder…".
+    await inPage("document.querySelector('[aria-label=\"More for second-workspace\"]')?.click()");
+    await sleep(100);
+    await inPage("[...document.querySelectorAll('.side-menu button')].find((b) => b.textContent?.startsWith('Link a folder'))?.click()");
+    let linked = "";
+    for (let i = 0; i < 50 && !linked.includes("shared-folder"); i++) {
+      await sleep(100);
+      linked = await inPage<string>("[...document.querySelectorAll('.side-heading h2')].find((h) => h.textContent === 'second-workspace')?.getAttribute('title') ?? ''").catch(() => "");
+    }
+    // Then "+ New project" with the same folder.
+    await inPage("document.querySelector('.side-quiet')?.click()");
+    let sections = "";
+    for (let i = 0; i < 50 && !sections.includes("shared-folder:"); i++) {
+      await sleep(100);
+      sections = await sidebarText();
+    }
+    hooks.answerFolderDialog(null);
+    check(
+      "New project with a folder another project links shows the new project at once, with no thread yet",
+      asked === 2 && linked.includes("shared-folder") && /shared-folder: No thread yet/.test(sections),
+      `dialog asked ${asked} time(s); linked to second-workspace: ${linked.includes("shared-folder")}; sidebar: ${sections || "(none)"}`,
+    );
+
+    // The same project picked again: refused, and the page says why.
+    hooks.answerFolderDialog(() => shared);
+    await inPage("document.querySelector('.side-quiet')?.click()");
+    let notice = "";
+    for (let i = 0; i < 50 && !notice.includes("already a project"); i++) {
+      await sleep(100);
+      notice = await inPage<string>("[...document.querySelectorAll('.notice')].map((n) => n.textContent).join(' | ')").catch(() => "");
+    }
+    hooks.answerFolderDialog(null);
+    const count = ((await sidebarText()).match(/shared-folder/g) ?? []).length;
+    check("New project with a project's own folder again makes no second one and says it is already there", notice.includes("already a project") && count === 1, `notices: ${notice || "(none)"}; shared-folder sections: ${count}`);
   };
 
   // What the page itself complains about, to explain a failed check.

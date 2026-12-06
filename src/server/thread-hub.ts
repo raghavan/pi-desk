@@ -726,10 +726,17 @@ export class ThreadHub {
     return id;
   }
 
-  /** A workspace for one folder, named after it; or the workspace that already has it. */
+  /**
+   * "New project" from the folder dialog: a new workspace for one folder, named after it. It is made even when
+   * another workspace links the folder too (a folder may serve several projects), so the sidebar always shows
+   * the project that was asked for. Only the same project picked again (that folder first, that name) is refused.
+   */
   createWorkspaceFromFolder(path: string): string {
     const folder = this.checkedFolder(path);
-    const id = this.workspaceForFolder(folder);
+    this.refresh();
+    const name = basename(folder) || "Workspace";
+    if (this.data.workspaces.some((w) => w.folders[0] === folder && w.name === name)) throw new HostError(`${name} is already a project in the sidebar.`);
+    const id = this.addWorkspace(name, [folder]);
     void this.importSessions(id).catch(() => undefined);
     return id;
   }
