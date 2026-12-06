@@ -20,5 +20,8 @@ if [ "${PI_DESK_SKIP_TESTS:-}" = "1" ]; then
   echo "pre-push: type check and tests skipped (PI_DESK_SKIP_TESTS=1)."
   exit 0
 fi
+# A gate may push with GIT_DIR/GIT_WORK_TREE set. Child git commands in tests
+# create disposable repos; inherited routing would instead mutate the real repo.
+for name in $(git rev-parse --local-env-vars); do unset "$name"; done
 npm run --silent typecheck || { echo "pre-push: the type check failed." >&2; exit 1; }
 npm test --silent || { echo "pre-push: tests failed." >&2; exit 1; }
