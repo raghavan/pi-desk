@@ -55,6 +55,11 @@ describe("the artifacts panel: what counts as new", () => {
 });
 
 describe("the sidebar", () => {
+  it("draws every project, one with no thread yet included (last), so its + can start the first thread", () => {
+    expect(sidebarGroups(hub([])).map((g) => [g.workspace.id, g.threads.length])).toEqual([["a", 0], ["b", 0]]);
+    expect(sidebarGroups(hub([thread("1", "b")])).map((g) => [g.workspace.id, g.threads.length])).toEqual([["b", 1], ["a", 0]]);
+  });
+
   it("numbers the threads the way the sidebar draws them", () => {
     const threads = [thread("1", "a"), thread("2", "b"), ...Array.from({ length: 8 }, (_, i) => thread(`a${i}`, "a"))];
     const state = hub(threads);
