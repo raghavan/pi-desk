@@ -45,6 +45,7 @@ export function Library({ hub, thread, everything, connection, refreshKey, canAs
   const [project, setProject] = useState<string | null>(null);
   const [content, setContent] = useState<ArtifactContent | null>(null);
   const [text, setText] = useState("");
+  const [openOnly, setOpenOnly] = useState(true);
   // Of the thread: its figures and its explainer.
   const [overview, setOverview] = useState<OverviewAnswer | null>(null);
   const [explainer, setExplainer] = useState<ExplainerAnswer | null>(null);
@@ -103,7 +104,11 @@ export function Library({ hub, thread, everything, connection, refreshKey, canAs
 
   const hasExplainer = explainer !== null && (explainer.script !== null || explainer.video !== undefined);
   // The explainer is the large card; the list under it is the rest.
-  const listed = useMemo(() => (all || !hasExplainer ? (artifacts ?? []) : (artifacts ?? []).filter((artifact) => artifact.kind !== "explainer")), [artifacts, all, hasExplainer]);
+  const listed = useMemo(() => {
+    const shown = all || !hasExplainer ? (artifacts ?? []) : (artifacts ?? []).filter((artifact) => artifact.kind !== "explainer");
+    // Open threads only: what a thread still in the sidebar owns. Folders of deleted or archived threads drop out.
+    return all && openOnly ? shown.filter((artifact) => artifact.threadId !== undefined && hub.threads.some((t) => t.id === artifact.threadId)) : shown;
+  }, [artifacts, all, hasExplainer, openOnly, hub.threads]);
   const counts = useMemo(() => libraryCounts(listed), [listed]);
   const groups = useMemo(() => libraryGroups(hub, listed, { project: all ? project : null, content, text }), [hub, listed, all, project, content, text]);
   const workspaceOf = (name: string) => hub.workspaces.find((w) => w.kbProject === name)?.name;
@@ -125,22 +130,25 @@ export function Library({ hub, thread, everything, connection, refreshKey, canAs
     </>
   );
   const nothing = artifacts !== null && groups.length === 0 && (
-    <p className="reader-note">{listed.length > 0 ? "Nothing matches these filters." : all ? "Nothing in the knowledge base yet. Save a snapshot or make an explainer in a thread, and it appears here." : hasExplainer ? "Nothing else saved yet." : "This thread has saved nothing yet. Save a snapshot or make an explainer, and it appears here."}</p>
+    <p className="reader-note">{listed.length > 0 ? "Nothing matches these filters." : all && openOnly && (artifacts?.length ?? 0) > 0 ? "No open thread has saved anything yet. Untick Open threads only to see what closed threads left." : all ? "Nothing in the knowledge base yet. Save a snapshot or make an explainer in a thread, and it appears here." : hasExplainer ? "Nothing else saved yet." : "This thread has saved nothing yet. Save a snapshot or make an explainer, and it appears here."}</p>
   );
 
   if (all || thread === null) {
     return (
       <div className="library">
         <aside className="library-filters" aria-label="Filters">
-          <h1 className="library-name">Library</h1>
           <p className="card-note library-name-note">Everything your threads have saved, thread by thread.</p>
           {search}
+          <label className="library-check" title="Show only what threads still in the sidebar have saved">
+            <input type="checkbox" checked={openOnly} onChange={(event) => setOpenOnly(event.target.checked)} />
+            <span>Open threads only</span>
+          </label>
           <p className="panel-heading">Type</p>
           {typeFilters}
           <p className="panel-heading">Project</p>
           <button type="button" className={`filter${project === null ? " current" : ""}`} aria-pressed={project === null} onClick={() => setProject(null)}>
             <span>All</span>
-            <span className="panel-sub">{artifacts?.length ?? 0}</span>
+            <span className="panel-sub">{listed.length}</span>
           </button>
           <div className="library-projects">
             {counts.projects.map((entry) => (

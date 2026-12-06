@@ -1987,6 +1987,21 @@ button.icon:focus-visible,
   border-color: var(--accent);
 }
 
+.library-check {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.5rem 0.5rem 0;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.library-check input {
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .side-form-block {
   display: flex;
   flex: none;
@@ -3472,15 +3487,8 @@ button.icon:focus-visible,
   flex-shrink: 1;
 }
 
-.library-name {
-  margin: 0;
-  padding: 0 0.5rem;
-  font-size: 15px;
-  font-weight: 700;
-}
-
 .library-name-note {
-  margin: 0.15rem 0 0.6rem;
+  margin: 0 0 0.6rem;
   padding: 0 0.5rem;
 }
 
