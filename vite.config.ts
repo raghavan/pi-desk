@@ -7,5 +7,5 @@ export default defineConfig({
   root: "src/client",
   plugins: [react()],
   build: { outDir: "../../dist/client", emptyOutDir: true },
-  test: { root: ".", include: ["src/**/*.test.ts", "test/**/*.test.ts"], environment: "node" },
+  test: { root: ".", setupFiles: ["./test/setup.ts"], include: ["src/**/*.test.ts", "test/**/*.test.ts"], environment: "node" },
 });
