@@ -48,8 +48,13 @@ threads, so nothing from before is lost.
 | Use the folder as it is | Pi works in the folder itself, on whatever is checked out |
 
 Pi Desk runs `git worktree add` and nothing else that changes a repository. It never removes a worktree, a
-branch, a session or an artifact: "archive" (the × on a thread) and "Remove from Pi Desk" only take things off
-the list. There is no way yet to bring an archived thread back to the list, so both ask first.
+branch, a session or an artifact: "Archive" (right-click a thread) and "Remove from Pi Desk" only take things
+off the list. There is no way yet to bring an archived thread back to the list from the page; it stays in
+`workspaces.json` with its session file untouched.
+
+Right-click a thread and choose **Fork** to start a new thread from it: the new thread begins with a copy of the
+conversation so far, in a session file of its own, and is listed under the thread it came from. Both use the
+same folders (the files are not copied). It cannot be forked while Pi is working in it.
 
 A branch that exists only on a remote is started from the remote's commits and tracks it. git is run by the
 server with the repository's hooks and file-system monitor switched off and with no network, because Pi can

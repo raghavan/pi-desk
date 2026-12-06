@@ -66,6 +66,8 @@ export interface ThreadInfo {
   /** Where its memory is kept in the knowledge base. */
   memory: ThreadMemory;
   activity: ThreadActivity;
+  /** The thread this one was branched from, while that thread is still known. */
+  parentId?: string;
 }
 
 /**
@@ -119,6 +121,8 @@ export interface HubState {
   workspaces: WorkspaceInfo[];
   /** Most recently active first. */
   threads: ThreadInfo[];
+  /** Threads taken off the list, most recently active first. They can be put back, or deleted. */
+  archived: ThreadInfo[];
   /** Where artifacts are kept. */
   kbRoot: string;
   /** "Add folder" opens the Mac's folder dialog (the app). Otherwise the page asks for a path. */

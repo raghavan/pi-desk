@@ -432,6 +432,15 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
       case "archive_thread":
         await needHub().archiveThread(msg.threadId);
         break;
+      case "unarchive_thread":
+        needHub().unarchiveThread(msg.threadId);
+        break;
+      case "delete_thread":
+        await needHub().deleteThread(msg.threadId);
+        break;
+      case "branch_thread":
+        context.show(await needHub().branchThread(msg.threadId));
+        break;
       case "set_folder_access":
         needHub().setFolderAccess(hubAndThread(context).threadId, msg.path, msg.access);
         break;

@@ -2005,6 +2005,35 @@ button.icon:focus-visible,
   color: var(--accent);
 }
 
+.side-thread-item {
+  position: relative;
+}
+
+/* The right-click menu of a thread: a small box at the right end of the row, over what is below it. */
+.side-thread-menu {
+  position: absolute;
+  top: calc(100% - 0.35rem);
+  right: 0.3rem;
+  z-index: 20;
+  margin: 0;
+  min-width: 5rem;
+  font-size: 11.5px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
+}
+
+.side-thread-menu button {
+  padding: 0.2rem 0.55rem;
+}
+
+.side-menu button:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
+.side-menu button:disabled:hover {
+  background: none;
+}
+
 .side-action:focus-visible,
 .side-icon:focus-visible,
 .side-archive:focus-visible,

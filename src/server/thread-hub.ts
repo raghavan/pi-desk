@@ -21,7 +21,7 @@
  * idle-eviction policy, in front of a small repository.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync, rmdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, rmdirSync, statSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { MAX_FOLDERS, checkFolder } from "../pi-extension/folder-list.ts";
 import { artifactPrompt } from "../shared/artifact-prompts.ts";
@@ -51,7 +51,7 @@ import type { AgentHost } from "./agent-host.ts";
 import { listArtifacts, memoryPlaces, projectDir, readArtifactText, readExplainer, saveSnapshot, workDir } from "./knowledge.ts";
 import { buildNarration, findKokoroPython } from "./narration.ts";
 import { contextParts, memoryFiles, messageCount } from "./overview.ts";
-import { listStoredSessions } from "./session-list.ts";
+import { forkStoredSession, listStoredSessions } from "./session-list.ts";
 import type { StoredSession } from "./session-list.ts";
 import type { QueryAnswerer } from "./web-server.ts";
 import type { StoreData, StoredFolder, StoredThread, StoredWorkspace, WorkspaceStore } from "./workspace-store.ts";
@@ -93,6 +93,8 @@ export interface HubOptions {
   makeHost: (spec: HostSpec) => AgentHost;
   makeReader?: (projectDir: string) => ReaderLike;
   listSessions?: (cwd: string) => Promise<StoredSession[]>;
+  /** Copies a session file for a branch (`forkStoredSession`). Tests replace it. */
+  forkSession?: (sessionFile: string, cwd: string) => Promise<string>;
   /** How many Pi processes may run before idle ones nobody is looking at are stopped. */
   maxLive?: number;
   /** How long a thread is left alone after the last page left it. Tests shorten it. */
@@ -252,7 +254,8 @@ export class ThreadHub {
     const threads = this.sorted().map((thread) => this.info(thread));
     const workspaces: WorkspaceInfo[] = this.data.workspaces.map((w) => ({ id: w.id, name: w.name, folders: [...w.folders], kbProject: w.kbProject }));
     if (threads.some((thread) => thread.workspaceId === NO_FOLDER_WORKSPACE)) workspaces.push({ id: NO_FOLDER_WORKSPACE, name: "No folder", folders: [], kbProject: NO_FOLDER_PROJECT });
-    return { workspaces, threads, kbRoot: this.options.kbRoot, folderDialog: this.options.folderDialog };
+    const archived = this.data.threads.filter((thread) => thread.archived).sort((a, b) => Date.parse(b.lastActive) - Date.parse(a.lastActive)).map((thread) => this.info(thread));
+    return { workspaces, threads, archived, kbRoot: this.options.kbRoot, folderDialog: this.options.folderDialog };
   }
 
   /** Threads that are not archived, most recently active first. */
@@ -270,6 +273,7 @@ export class ThreadHub {
       folders: this.foldersOf(thread),
       memory: { project: this.kbProjectOf(thread), ...(thread.topic !== undefined ? { topic: thread.topic } : {}) },
       activity: this.live.get(thread.id)?.activity ?? "asleep",
+      ...(thread.parentId !== undefined && this.data.threads.some((t) => t.id === thread.parentId) ? { parentId: thread.parentId } : {}),
     };
   }
 
@@ -838,6 +842,74 @@ export class ThreadHub {
     // A work folder that nothing was ever saved in is not worth keeping. One with anything in it stays.
     const archived = this.data.threads.find((t) => t.id === id);
     if (archived && !this.data.threads.some((t) => t.id !== id && !t.archived && t.topic === archived.topic && this.kbProjectOf(t) === this.kbProjectOf(archived))) this.dropEmptyWorkDir(archived);
+  }
+
+  /** Put an archived thread back on the list. */
+  unarchiveThread(id: string): void {
+    this.refresh();
+    if (!this.data.threads.some((t) => t.id === id && t.archived)) throw new HostError("That thread is not among the archived any more.");
+    this.update(id, (thread) => void delete thread.archived);
+  }
+
+  /**
+   * Forget a thread and delete its conversation: the record here and Pi's
+   * session file. Its folders, a worktree made for it, and anything saved in
+   * its work folder in the knowledge base stay. Not while a page is showing it
+   * or Pi is working in it. Threads branched from it stay, as threads of their own.
+   */
+  async deleteThread(id: string): Promise<void> {
+    this.refresh();
+    const thread = this.data.threads.find((t) => t.id === id);
+    if (!thread) throw new HostError("That thread is not there any more.");
+    const entry = this.live.get(id);
+    if (entry && entry.viewers > 0) throw new HostError("That thread is open. Open another thread first.");
+    if (entry && (entry.activity === "working" || entry.activity === "needs-you")) throw new HostError("Pi is working in that thread. Stop it first.");
+    // Off the list first, as in `archiveThread`; its Pi must be gone before its session file is.
+    this.update(id, (t) => void (t.archived = true));
+    if (this.frontId === id) this.frontId = this.sorted()[0]?.id ?? null;
+    await this.sleep(id);
+    await this.stopping.get(id);
+    if (!this.data.threads.some((t) => t.id !== id && !t.archived && t.topic === thread.topic && this.kbProjectOf(t) === this.kbProjectOf(thread))) this.dropEmptyWorkDir(thread);
+    this.change((data) => void (data.threads = data.threads.filter((t) => t.id !== id)));
+    this.noWorkDirSaid.delete(id);
+    // Only a file that is a session's by its name, and that no other thread names.
+    const file = thread.sessionFile;
+    if (file !== undefined && file.endsWith(".jsonl") && !this.data.threads.some((t) => t.sessionFile === file)) rmSync(file, { force: true });
+    rmSync(join(this.options.foldersDir, `${id}.json`), { force: true });
+  }
+
+  /**
+   * Start a new thread from a thread as it stands: a copy of its conversation
+   * in a session file of its own, with the same folders. What is said in one
+   * from then on is not seen by the other. The files are not copied: both
+   * threads work in the same folders. The branch gets its own work folder in
+   * the knowledge base, in the same project.
+   */
+  async branchThread(id: string): Promise<string> {
+    this.refresh();
+    const parent = this.thread(id);
+    const activity = this.live.get(id)?.activity;
+    if (activity === "working" || activity === "needs-you") throw new HostError("Pi is working in that thread. Branch it when it is done, so that the branch has the whole answer.");
+    let sessionFile: string | undefined;
+    if (parent.used && parent.sessionFile !== undefined) {
+      if (!existsSync(parent.sessionFile)) throw new HostError(`The session file of that thread was not found (${parent.sessionFile}), so there is no conversation to branch from.`);
+      try {
+        sessionFile = await (this.options.forkSession ?? forkStoredSession)(parent.sessionFile, parent.cwd === "" ? this.options.conversationsDir : parent.cwd);
+      } catch (err) {
+        throw new HostError(`The conversation could not be copied: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const suffix = " (branch)";
+    return this.addThread({
+      workspaceId: parent.workspaceId,
+      title: `${parent.title.slice(0, MAX_TITLE_CHARS - suffix.length)}${suffix}`,
+      ...(parent.kbProject !== undefined ? { kbProject: parent.kbProject } : {}),
+      cwd: parent.cwd,
+      ...(parent.worktree ? { worktree: { ...parent.worktree } } : {}),
+      extras: structuredClone(parent.extras),
+      ...(sessionFile !== undefined ? { sessionFile, used: true } : {}),
+      parentId: id,
+    });
   }
 
   // ---- the knowledge base --------------------------------------------------------------

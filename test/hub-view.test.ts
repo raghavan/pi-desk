@@ -4,7 +4,7 @@ import type { ArtifactInfo, HubState, ThreadInfo } from "../src/shared/hub.ts";
 
 const artifact = (rel: string, modified: string): ArtifactInfo => ({ path: `/kb/${rel}`, rel, kind: "diagram", title: rel, modified, project: "p", topic: "t", view: "image" });
 const thread = (id: string, workspaceId: string, extra: Partial<ThreadInfo> = {}): ThreadInfo => ({ id, workspaceId, title: `Thread ${id}`, created: "2026-01-01T00:00:00Z", lastActive: "2026-01-01T00:00:00Z", folders: [], memory: { project: workspaceId }, activity: "asleep", ...extra });
-const hub = (threads: ThreadInfo[]): HubState => ({ workspaces: [{ id: "a", name: "A", folders: ["/a"], kbProject: "a" }, { id: "b", name: "B", folders: [], kbProject: "b" }], threads, kbRoot: "/kb", folderDialog: false });
+const hub = (threads: ThreadInfo[]): HubState => ({ workspaces: [{ id: "a", name: "A", folders: ["/a"], kbProject: "a" }, { id: "b", name: "B", folders: [], kbProject: "b" }], threads, archived: [], kbRoot: "/kb", folderDialog: false });
 
 describe("the artifacts panel: what counts as new", () => {
   it("is nothing on the first look, then whatever was added or written again", () => {
@@ -27,6 +27,16 @@ describe("the sidebar and the switcher", () => {
     expect(drawn).toEqual(["1", "a0", "a1", "a2", "a3", "a4", "a7", "2"]); // six of a workspace, and always the open one
     expect(numberedThreads(state, new Set(), "a7").map((t) => t.id)).toEqual(drawn);
     expect(numberedThreads(state, new Set(["a"]), null)).toHaveLength(9);
+  });
+
+  it("draws a branch under the thread it came from, and on its own when that thread is not listed", () => {
+    const state = hub([thread("new", "a"), thread("kid", "a", { parentId: "root" }), thread("root", "a"), thread("grandkid", "a", { parentId: "kid" }), thread("orphan", "a", { parentId: "archived" }), thread("far", "b", { parentId: "root" })]);
+    const [a, b] = sidebarGroups(state);
+    expect(a?.threads.map((t) => [t.id, a.depth.get(t.id)])).toEqual([["new", 0], ["root", 0], ["kid", 1], ["grandkid", 2], ["orphan", 0]]);
+    expect(b?.threads.map((t) => [t.id, b.depth.get(t.id)])).toEqual([["far", 0]]);
+    // Two records that name each other are still each drawn once.
+    const loop = sidebarGroups(hub([thread("x", "a", { parentId: "y" }), thread("y", "a", { parentId: "x" })]))[0];
+    expect(loop?.threads.map((t) => t.id).sort()).toEqual(["x", "y"]);
   });
 
   it("says where a thread works", () => {

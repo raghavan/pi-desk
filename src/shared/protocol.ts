@@ -17,7 +17,7 @@ import { parseQuery } from "./queries.ts";
 import type { Query } from "./queries.ts";
 import type { AppAction, AppState } from "./state/app-state.ts";
 
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 
 export type ServerMsg =
   | { kind: "snapshot"; protocol: number; seq: number; state: AppState }
@@ -70,6 +70,12 @@ export type ClientMsg =
   | { kind: "rename_thread"; reqId: string; threadId: string; title: string }
   /** Take a thread off the lists. Nothing of it is deleted. */
   | { kind: "archive_thread"; reqId: string; threadId: string }
+  /** Put an archived thread back on the list. */
+  | { kind: "unarchive_thread"; reqId: string; threadId: string }
+  /** Forget a thread and delete its conversation (Pi's session file). Folders and saved artifacts stay. */
+  | { kind: "delete_thread"; reqId: string; threadId: string }
+  /** Make a thread that begins as a copy of this one's conversation, and show it. */
+  | { kind: "branch_thread"; reqId: string; threadId: string }
   /** May Pi change files in an added folder of the thread shown, or only read them? */
   | { kind: "set_folder_access"; reqId: string; path: string; access: FolderAccess }
   /** `folder` only in the browser form; in the app a workspace is made from the folder dialog (`choose_workspace_folder` without an id). */
@@ -157,7 +163,10 @@ export function parseClientMsg(raw: string): ClientMsg | null {
       return path === null ? null : { kind: value["kind"], reqId, path };
     }
     case "open_thread":
-    case "archive_thread": {
+    case "archive_thread":
+    case "unarchive_thread":
+    case "delete_thread":
+    case "branch_thread": {
       const threadId = idString(value["threadId"]);
       return threadId === null ? null : { kind: value["kind"], reqId, threadId };
     }

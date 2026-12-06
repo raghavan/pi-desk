@@ -58,6 +58,8 @@ export interface StoredThread {
   used?: boolean;
   /** Hidden from the lists. The session, its files and its artifacts are left as they are. */
   archived?: boolean;
+  /** The thread it was branched from: it began as a copy of that thread's conversation. */
+  parentId?: string;
 }
 
 export interface StoreData {
@@ -195,6 +197,7 @@ function parseThread(value: unknown): StoredThread | null {
     ...(isText(value["sessionId"], 200) ? { sessionId: value["sessionId"] } : {}),
     ...(value["used"] === true ? { used: true } : {}),
     ...(value["archived"] === true ? { archived: true } : {}),
+    ...(isId(value["parentId"]) && value["parentId"] !== value["id"] ? { parentId: value["parentId"] } : {}),
   };
 }
 

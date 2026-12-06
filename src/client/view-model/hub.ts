@@ -47,7 +47,32 @@ export function threadWhere(thread: ThreadInfo): string {
 
 export interface SidebarGroup {
   workspace: WorkspaceInfo;
+  /** As drawn: a thread's branches come right under it. */
   threads: ThreadInfo[];
+  /** How far in a thread is drawn: 0, or one more than the thread it was branched from. */
+  depth: Map<string, number>;
+}
+
+/** Put each branch under the thread it came from, keeping the order (most recent first) among siblings. */
+function asTree(threads: readonly ThreadInfo[]): Pick<SidebarGroup, "threads" | "depth"> {
+  const ids = new Set(threads.map((thread) => thread.id));
+  const children = new Map<string | null, ThreadInfo[]>();
+  for (const thread of threads) {
+    // A branch whose parent is elsewhere (archived, another workspace) is drawn as a thread of its own.
+    const parent = thread.parentId !== undefined && ids.has(thread.parentId) ? thread.parentId : null;
+    children.set(parent, [...(children.get(parent) ?? []), thread]);
+  }
+  const ordered: ThreadInfo[] = [];
+  const depth = new Map<string, number>();
+  const place = (thread: ThreadInfo, at: number): void => {
+    if (depth.has(thread.id)) return; // a damaged record that names itself as an ancestor is drawn once
+    depth.set(thread.id, at);
+    ordered.push(thread);
+    for (const child of children.get(thread.id) ?? []) place(child, at + 1);
+  };
+  for (const root of children.get(null) ?? []) place(root, 0);
+  for (const thread of threads) place(thread, 0); // whatever a loop of parents left out
+  return { threads: ordered, depth };
 }
 
 /** Workspaces in the order their threads were last active; a workspace with no thread yet comes last. */
@@ -58,10 +83,10 @@ export function sidebarGroups(hub: HubState): SidebarGroup[] {
     if (!workspace) continue;
     const group = groups.get(workspace.id);
     if (group) group.threads.push(thread);
-    else groups.set(workspace.id, { workspace, threads: [thread] });
+    else groups.set(workspace.id, { workspace, threads: [thread], depth: new Map() });
   }
-  for (const workspace of hub.workspaces) if (!groups.has(workspace.id)) groups.set(workspace.id, { workspace, threads: [] });
-  return [...groups.values()];
+  for (const workspace of hub.workspaces) if (!groups.has(workspace.id)) groups.set(workspace.id, { workspace, threads: [], depth: new Map() });
+  return [...groups.values()].map((group) => ({ ...group, ...asTree(group.threads) }));
 }
 
 /** How many of a workspace's threads the sidebar shows before "show all". */

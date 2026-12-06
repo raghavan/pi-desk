@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NO_FOLDER_WORKSPACE } from "../../shared/hub.ts";
 import type { HubState, ThreadInfo, WorkspaceInfo } from "../../shared/hub.ts";
 import type { Connection } from "../net/connection.ts";
@@ -54,6 +54,7 @@ export function Sidebar(props: SidebarProps) {
             key={group.workspace.id}
             workspace={group.workspace}
             threads={visibleThreads(group, props.expanded.has(group.workspace.id), current)}
+            depth={group.depth}
             total={group.threads.length}
             expanded={props.expanded.has(group.workspace.id)}
             current={current}
@@ -79,6 +80,7 @@ export function Sidebar(props: SidebarProps) {
 interface WorkspaceProps {
   workspace: WorkspaceInfo;
   threads: ThreadInfo[];
+  depth: ReadonlyMap<string, number>;
   total: number;
   expanded: boolean;
   current: string | null;
@@ -91,10 +93,27 @@ interface WorkspaceProps {
   onNewThread: () => void;
 }
 
-function Workspace({ workspace, threads, total, expanded, current, numbered, now, hub, connection, onToggleExpanded, onOpenThread, onNewThread }: WorkspaceProps) {
+/** Send a request and say why if it is refused: these are things you asked for by name. */
+function ask(connection: Connection, msg: Parameters<Connection["call"]>[0]): void {
+  void connection.call(msg).catch((err: unknown) => window.alert(err instanceof Error ? err.message : String(err)));
+}
+
+/** How far in the deepest branch is drawn. Deeper ones line up with it. */
+const MAX_INDENT = 4;
+
+function Workspace({ workspace, threads, depth, total, expanded, current, numbered, now, hub, connection, onToggleExpanded, onOpenThread, onNewThread }: WorkspaceProps) {
   const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
+  const [threadMenu, setThreadMenu] = useState<string | null>(null);
+  useEffect(() => {
+    if (threadMenu === null) return;
+    const close = (event: MouseEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest(".side-menu")) setThreadMenu(null);
+    };
+    document.addEventListener("click", close);
+    return () => document.removeEventListener("click", close);
+  }, [threadMenu]);
   const fixed = workspace.id === NO_FOLDER_WORKSPACE;
   return (
     <section className="side-workspace" aria-label={workspace.name}>
@@ -172,33 +191,57 @@ function Workspace({ workspace, threads, total, expanded, current, numbered, now
           const number = numbered.indexOf(thread) + 1;
           const tone = activityTone(thread.activity);
           const isCurrent = thread.id === current;
+          const level = Math.min(depth.get(thread.id) ?? 0, MAX_INDENT);
+          const menuOpen = threadMenu === thread.id;
+          const next = hub.threads.find((t) => t.id !== thread.id);
+          const pick = (run: () => void) => () => {
+            setThreadMenu(null);
+            run();
+          };
           return (
-            <li key={thread.id} className={`side-thread${isCurrent ? " current" : ""}`}>
-              <button type="button" className="side-thread-open" aria-current={isCurrent ? "true" : undefined} title={`${thread.title}\n${ACTIVITY_LABEL[thread.activity]}${number > 0 ? `\n⌘${number}` : ""}`} onClick={() => onOpenThread(thread.id)}>
-                <span className={`dot dot-${tone}${thread.activity === "working" ? " dot-pulse" : ""}`} role="img" aria-label={ACTIVITY_LABEL[thread.activity]} />
-                <span className="side-thread-text">
-                  <span className="side-thread-title">
-                    <span className="side-thread-name">{thread.title}</span>
-                    {thread.activity === "needs-you" && <span className="side-badge">needs you</span>}
-                    {thread.activity === "crashed" && <span className="side-badge side-badge-bad">crashed</span>}
+            <li key={thread.id} className="side-thread-item">
+              <div
+                className={`side-thread${isCurrent ? " current" : ""}`}
+                style={level > 0 ? { marginLeft: `${level * 0.85}rem` } : undefined}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setThreadMenu(menuOpen ? null : thread.id);
+                }}
+              >
+                <button type="button" className="side-thread-open" aria-current={isCurrent ? "true" : undefined} title={`${thread.title}\n${ACTIVITY_LABEL[thread.activity]}${number > 0 ? `\n⌘${number}` : ""}\nRight-click to archive or fork`} onClick={() => onOpenThread(thread.id)}>
+                  <span className={`dot dot-${tone}${thread.activity === "working" ? " dot-pulse" : ""}`} role="img" aria-label={ACTIVITY_LABEL[thread.activity]} />
+                  <span className="side-thread-text">
+                    <span className="side-thread-title">
+                      <span className="side-thread-name">{thread.title}</span>
+                      {thread.activity === "needs-you" && <span className="side-badge">needs you</span>}
+                      {thread.activity === "crashed" && <span className="side-badge side-badge-bad">crashed</span>}
+                    </span>
+                    <span className="side-thread-sub">
+                      {level > 0 ? "↳ " : ""}
+                      {threadWhere(thread)} · {relativeTime(thread.lastActive, now)}
+                    </span>
                   </span>
-                  <span className="side-thread-sub">
-                    {threadWhere(thread)} · {relativeTime(thread.lastActive, now)}
-                  </span>
-                </span>
-              </button>
-              {!isCurrent && (
-                <button
-                  type="button"
-                  className="side-archive"
-                  title="Take this thread off the list. Nothing is deleted."
-                  aria-label={`Archive ${thread.title}`}
-                  onClick={() => {
-                    if (window.confirm(`Take "${thread.title}" off the list?\n\nNothing is deleted: its session, its folders and its artifacts stay. Pi Desk has no way to bring it back to the list yet.`)) void connection.call({ kind: "archive_thread", threadId: thread.id }).catch(() => undefined);
-                  }}
-                >
-                  ×
                 </button>
+              </div>
+              {menuOpen && (
+                <div className="side-menu side-thread-menu" role="menu" aria-label={`Actions for ${thread.title}`} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), setThreadMenu(null))}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={isCurrent && next === undefined}
+                    title="Take it off the list. Nothing is deleted."
+                    onClick={pick(() => {
+                      // The open thread cannot be archived: show another first.
+                      const leave = isCurrent && next ? connection.call({ kind: "open_thread", threadId: next.id }) : Promise.resolve();
+                      void leave.then(() => connection.call({ kind: "archive_thread", threadId: thread.id })).catch((err: unknown) => window.alert(err instanceof Error ? err.message : String(err)));
+                    })}
+                  >
+                    Archive
+                  </button>
+                  <button type="button" role="menuitem" title="A new thread that begins with this conversation so far. Both work in the same folders." onClick={pick(() => ask(connection, { kind: "branch_thread", threadId: thread.id }))}>
+                    Fork
+                  </button>
+                </div>
               )}
             </li>
           );

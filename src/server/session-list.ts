@@ -11,6 +11,7 @@
  */
 
 import { realpathSync } from "node:fs";
+import { dirname } from "node:path";
 
 export interface StoredSession {
   path: string;
@@ -34,4 +35,23 @@ export async function listStoredSessions(projectDir: string): Promise<StoredSess
   // The same override Pi itself honours, so tests (and you) can point both at another folder.
   const sessions = await SessionManager.list(cwd, process.env["PI_CODING_AGENT_SESSION_DIR"] || undefined);
   return sessions.map((s) => ({ path: s.path, id: s.id, modified: s.modified, messageCount: s.messageCount, firstMessage: s.firstMessage, ...(s.name !== undefined ? { name: s.name } : {}) }));
+}
+
+/**
+ * Copy a stored session into a new session file beside it, for a thread that
+ * branches from another. The copy has the whole conversation and names the
+ * original as its parent; the original is not touched. Returns the new file.
+ */
+export async function forkStoredSession(sessionFile: string, cwd: string): Promise<string> {
+  const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+  let folder = cwd;
+  try {
+    folder = realpathSync(cwd);
+  } catch {
+    // As in `listStoredSessions`.
+  }
+  // Beside the original, so the copy is found wherever Pi was told to keep this folder's sessions.
+  const file = SessionManager.forkFrom(sessionFile, folder, dirname(sessionFile)).getSessionFile();
+  if (file === undefined) throw new Error("Pi did not name a file for the copy.");
+  return file;
 }

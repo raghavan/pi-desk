@@ -31,7 +31,7 @@ import { artifactPrompt } from "../src/shared/artifact-prompts.ts";
 import { formatFolderNote, formatMemoryNote, parseMemoryNote, parsePromptNotes } from "../src/shared/folders.ts";
 import { DEFAULT_THREAD_TITLE, NO_FOLDER_WORKSPACE, defaultMemoryProject, isBranchName, parseExplainerScript, readingSeconds, slugify, titleFromMessage } from "../src/shared/hub.ts";
 import type { HubState } from "../src/shared/hub.ts";
-import { parseClientMsg, parseServerMsg } from "../src/shared/protocol.ts";
+import { PROTOCOL_VERSION, parseClientMsg, parseServerMsg } from "../src/shared/protocol.ts";
 import type { ServerMsg } from "../src/shared/protocol.ts";
 import { parseQuery } from "../src/shared/queries.ts";
 import { initialAppState } from "../src/shared/state/app-state.ts";
@@ -572,9 +572,9 @@ describe("the new messages", () => {
   });
 
   it("drops the old conversation from the page when the thread changes", () => {
-    const hub: HubState = { workspaces: [], threads: [], kbRoot: "/kb", folderDialog: false };
+    const hub: HubState = { workspaces: [], threads: [], archived: [], kbRoot: "/kb", folderDialog: false };
     let ui = uiReducer(initialUiState, { type: "server", msg: { kind: "hub", hub, current: "a" } });
-    ui = uiReducer(ui, { type: "server", msg: { kind: "snapshot", protocol: 9, seq: 7, state: initialAppState({ cwd: "/a" }) } });
+    ui = uiReducer(ui, { type: "server", msg: { kind: "snapshot", protocol: PROTOCOL_VERSION, seq: 7, state: initialAppState({ cwd: "/a" }) } });
     expect(ui).toMatchObject({ current: "a", seq: 7 });
     expect(ui.app?.project.cwd).toBe("/a");
     // The same thread, a changed list: the conversation stays.
@@ -603,7 +603,7 @@ interface Rig {
 }
 
 /** A hub whose hosts run a scripted Pi. Each new Pi process names a session file of its own unless told which to resume. */
-function rig(options: { maxLive?: number; grace?: number; legacy?: Record<string, string[]>; narrate?: () => Promise<{ spoken: number; kept: number }> } = {}): Rig {
+function rig(options: { maxLive?: number; grace?: number; legacy?: Record<string, string[]>; narrate?: () => Promise<{ spoken: number; kept: number }>; fork?: (sessionFile: string, cwd: string) => Promise<string> } = {}): Rig {
   const specs: HostSpec[] = [];
   const sessions = new Map<string, StoredSession[]>();
   const spawner = fakeSpawner((child, index) => {
@@ -636,6 +636,7 @@ function rig(options: { maxLive?: number; grace?: number; legacy?: Record<string
     graceAfterLeavingMs: options.grace ?? 0,
     ...(options.legacy ? { legacyFolders: (id: string) => options.legacy?.[id] ?? [] } : {}),
     ...(options.narrate ? { narrate: options.narrate } : {}),
+    ...(options.fork ? { forkSession: options.fork } : {}),
     listSessions: async (cwd) => sessions.get(cwd) ?? [],
     makeHost: (spec) => {
       specs.push(spec);
@@ -879,6 +880,124 @@ describe("the hub: threads and their Pi", () => {
     await flush(20);
     expect(r.hub.state().threads.map((t) => t.id)).toEqual([first]);
     await r.hub.stop();
+  });
+});
+
+describe("the hub: branching, restoring and deleting", () => {
+  /** A hub with one thread whose session file is really on disk, and a stand-in for Pi's copy of a session. */
+  async function used() {
+    const forks: Array<{ from: string; cwd: string }> = [];
+    const r = rig({
+      fork: async (from, cwd) => {
+        forks.push({ from, cwd });
+        return file(join(base, "sessions", `fork${forks.length}.jsonl`), readFileSync(from, "utf8"));
+      },
+    });
+    const project = dir("app");
+    const session = file(join(base, "sessions", "first.jsonl"), '{"type":"session"}\n');
+    r.sessions.set(project, [stored(session, "Fix the parser", "2026-12-01T10:00:00Z")]);
+    const id = await r.hub.init({ projectDir: project, noFolder: false, fresh: false });
+    return { r, project, session, id, forks };
+  }
+
+  it("branches a thread into a child with a copy of the conversation and the same folders", async () => {
+    const { r, project, session, id, forks } = await used();
+    r.hub.enter(id);
+    await ready(r, id);
+    r.specs[0]!.folderStore.save("s", ["/lib"]);
+    const child = await r.hub.branchThread(id);
+    expect(forks).toEqual([{ from: session, cwd: project }]);
+    const info = r.hub.state().threads.find((t) => t.id === child)!;
+    expect(info).toMatchObject({ parentId: id, title: "Fix the parser (branch)", workspaceId: "app", memory: { project: "app" } });
+    expect(info.folders.map((f) => f.path)).toEqual(r.hub.state().threads.find((t) => t.id === id)!.folders.map((f) => f.path));
+    expect(r.store.read().threads.find((t) => t.id === child)).toMatchObject({ sessionFile: join(base, "sessions", "fork1.jsonl"), used: true, parentId: id });
+    // The child's Pi resumes the copy; the parent's file is untouched.
+    r.hub.enter(child);
+    await ready(r, child);
+    expect(r.calls[1]).toMatchObject({ cwd: project, args: ["--session", join(base, "sessions", "fork1.jsonl")] });
+    expect(readFileSync(session, "utf8")).toBe('{"type":"session"}\n');
+    // Started again, the copy is not taken in as one more thread.
+    await r.hub.init({ projectDir: project, noFolder: false, fresh: false });
+    expect(r.hub.state().threads).toHaveLength(2);
+    await r.hub.stop();
+  });
+
+  it("does not branch while Pi is working, and branches an unused thread into an empty one", async () => {
+    const { r, id, forks } = await used();
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    await host.prompt("go");
+    await until(() => r.hub.state().threads.find((t) => t.id === id)?.activity === "working");
+    await expect(r.hub.branchThread(id)).rejects.toThrow(/Pi is working/);
+    const fresh = await r.hub.createThread({ workspaceId: "app", title: "Empty", folders: [] });
+    const child = await r.hub.branchThread(fresh);
+    expect(forks).toHaveLength(0);
+    expect(r.store.read().threads.find((t) => t.id === child)).toMatchObject({ parentId: fresh, title: "Empty (branch)" });
+    expect(r.store.read().threads.find((t) => t.id === child)?.sessionFile).toBeUndefined();
+    await r.hub.stop();
+  });
+
+  it("says so when the conversation to branch from is gone", async () => {
+    const { r, session, id } = await used();
+    rmSync(session);
+    await expect(r.hub.branchThread(id)).rejects.toThrow(/session file of that thread was not found/);
+  });
+
+  it("puts an archived thread back on the list", async () => {
+    const { r, id } = await used();
+    const other = await r.hub.createThread({ workspaceId: "app", title: "Other", folders: [] });
+    await r.hub.archiveThread(other);
+    expect(r.hub.state().threads.map((t) => t.id)).toEqual([id]);
+    expect(r.hub.state().archived.map((t) => t.id)).toEqual([other]);
+    r.hub.unarchiveThread(other);
+    expect(r.hub.state().archived).toEqual([]);
+    expect(r.hub.state().threads.map((t) => t.id).sort()).toEqual([id, other].sort());
+    expect(() => r.hub.unarchiveThread(other)).toThrow(/not among the archived/);
+  });
+
+  it("deletes a thread and its session file, and leaves its folder, its saved work and its branches", async () => {
+    const { r, project, session, id } = await used();
+    const child = await r.hub.branchThread(id);
+    const other = await r.hub.createThread({ workspaceId: "app", title: "Other", folders: [] });
+    r.hub.enter(id);
+    await ready(r, id);
+    await expect(r.hub.deleteThread(id)).rejects.toThrow(/Open another thread first/);
+    r.hub.prepareForPrompt(id);
+    const work = r.hub.state().threads.find((t) => t.id === id)!.folders.find((f) => f.role === "work")!.path;
+    writeFileSync(join(work, "notes.md"), "kept");
+    r.hub.leave(id);
+    r.hub.enter(other);
+    await r.hub.deleteThread(id);
+    expect(existsSync(session)).toBe(false);
+    expect(existsSync(project)).toBe(true);
+    expect(readFileSync(join(work, "notes.md"), "utf8")).toBe("kept");
+    expect(r.store.read().threads.some((t) => t.id === id)).toBe(false);
+    // The branch is a thread of its own now, with its own copy of the conversation.
+    const left = r.hub.state().threads.find((t) => t.id === child)!;
+    expect(left.parentId).toBeUndefined();
+    expect(existsSync(join(base, "sessions", "fork1.jsonl"))).toBe(true);
+    // The file is gone, so Pi no longer lists the session and it is not taken in again as a thread.
+    r.sessions.set(project, []);
+    await r.hub.init({ projectDir: project, noFolder: false, fresh: false });
+    expect(r.hub.state().threads.map((t) => t.id).sort()).toEqual([child, other].sort());
+    await expect(r.hub.deleteThread(id)).rejects.toThrow(/not there any more/);
+    await r.hub.stop();
+  });
+
+  it("deletes an archived thread, and never a session file another thread names", async () => {
+    const { r, session, id } = await used();
+    r.store.mutate((data) => void data.threads.push({ ...data.threads.find((t) => t.id === id)!, id: "twin" }));
+    await r.hub.archiveThread(id);
+    await r.hub.deleteThread(id);
+    expect(r.hub.state().archived).toEqual([]);
+    expect(existsSync(session)).toBe(true); // "twin" still names it
+  });
+
+  it("accepts the three requests from a page, by thread id only", () => {
+    for (const kind of ["branch_thread", "unarchive_thread", "delete_thread"]) {
+      expect(parseClientMsg(JSON.stringify({ kind, reqId: "1", threadId: "abc123" }))).toEqual({ kind, reqId: "1", threadId: "abc123" });
+      expect(parseClientMsg(JSON.stringify({ kind, reqId: "1", threadId: "../x" }))).toBeNull();
+    }
   });
 });
 
