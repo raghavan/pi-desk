@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
-import { ARTIFACT_REQUESTS, ARTIFACT_REQUEST_LABEL } from "../../shared/hub.ts";
-import type { ArtifactInfo, ArtifactRequest, HubState, ThreadInfo } from "../../shared/hub.ts";
+import { DEFAULT_THREAD_TITLE, MAX_THREAD_FOLDERS, NO_FOLDER_WORKSPACE } from "../../shared/hub.ts";
+import type { ArtifactInfo, ArtifactRequest, HubState, NewThreadFolder, ThreadInfo } from "../../shared/hub.ts";
 import type { ToolRun } from "../../shared/state/app-state.ts";
 import type { ImageRef } from "../../shared/images.ts";
 import { DEFAULT_CHOICES } from "../../shared/permission-wire.ts";
@@ -9,7 +9,7 @@ import type { Connection } from "../net/connection.ts";
 import type { Store } from "../state/store.ts";
 import { initialReaderState, readerReducer } from "../state/reader-reducer.ts";
 import type { ReaderTarget } from "../state/reader-reducer.ts";
-import { canPrompt, isBusy, isPending } from "../state/ui-reducer.ts";
+import { canPrompt, canQueue, isBusy, isPending } from "../state/ui-reducer.ts";
 import { buildFileIndex } from "../view-model/linkify.ts";
 import { numberedThreads } from "../view-model/hub.ts";
 import { cardFile, parseOpenHash } from "../view-model/links.ts";
@@ -18,20 +18,19 @@ import { Banners } from "./Banners.tsx";
 import { Composer } from "./Composer.tsx";
 import { ArtifactDock } from "./ArtifactDock.tsx";
 import { ArtifactView } from "./Artifacts.tsx";
-import { Header } from "./Header.tsx";
+import { Context } from "./Context.tsx";
+import { ComposerSettings, Header } from "./Header.tsx";
 import type { HubView } from "./Header.tsx";
 import { Library } from "./Library.tsx";
-import { NewThread } from "./NewThread.tsx";
-import { Overview } from "./Overview.tsx";
 import type { ProposalInfo } from "./ProposalDiff.tsx";
 import { QuickOpen } from "./QuickOpen.tsx";
 import { Reader } from "./Reader.tsx";
 import { Sidebar } from "./Sidebar.tsx";
-import { Switcher } from "./Switcher.tsx";
 import { Timeline } from "./Timeline.tsx";
 
 const NO_TOOLS: Record<string, ToolRun> = {};
 const NO_PERMISSIONS: never[] = [];
+const NO_QUEUE: never[] = [];
 
 /**
  * The key that goes with a shortcut's letter: ⌘ on a Mac, Ctrl elsewhere. On a Mac, Ctrl with a letter
@@ -40,7 +39,7 @@ const NO_PERMISSIONS: never[] = [];
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const commandKey = (event: KeyboardEvent): boolean => (IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey);
 
-/** Is a dialog (jump, new thread, save snapshot, an artifact, open by name) over the page? They all share one backdrop. */
+/** Is a dialog (save snapshot, an artifact, open by name) over the page? They all share one backdrop. */
 const dialogOpen = (): boolean => document.querySelector(".quick-open") !== null;
 
 /** What the conversation's window is given when the server has workspaces and threads. */
@@ -51,7 +50,7 @@ interface Chrome {
   onView: (view: HubView) => void;
   sidebarShown: boolean;
   onToggleSidebar: () => void;
-  /** Changes when the overview and the knowledge base should be read again. */
+  /** Changes when the knowledge base should be read again. */
   refreshKey: string;
   onOpenArtifact: (artifact: ArtifactInfo) => void;
   onOpenThread: (threadId: string) => void;
@@ -68,16 +67,20 @@ export function App({ store, connection }: { store: Store<UiState, UiAction>; co
 
 /**
  * The window with workspaces: the sidebar, and beside it one thread's
- * conversation, its overview, or the knowledge base. Which thread is shown is
+ * conversation or the knowledge base. Which thread is shown is
  * the server's to say (`ui.current`); everything else here is this window's
  * own view state.
  */
 function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiAction>; connection: Connection; hub: HubState; current: string | null }) {
   const [view, setView] = useState<HubView>("conversation");
   const [sidebarShown, setSidebarShown] = useState(() => window.innerWidth >= 900);
+  // Hidden, the sidebar is shown over the conversation while the pointer is at the left edge or on it.
+  const [peek, setPeek] = useState(false);
+  const toggleSidebar = useCallback(() => {
+    setPeek(false);
+    setSidebarShown((shown) => !shown);
+  }, []);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  const [switcher, setSwitcher] = useState(false);
-  const [newThread, setNewThread] = useState<{ workspaceId: string | undefined } | null>(null);
   const [artifact, setArtifact] = useState<ArtifactInfo | null>(null);
   const [snapshot, setSnapshot] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -91,6 +94,23 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     },
     [connection, current],
   );
+  // A new thread needs no dialog: it starts in a project (the one named, else the open thread's), with that
+  // project's folders, and its conversation is shown at once. The first folder is where Pi works; the others
+  // it may read. Its title comes from the first thing asked in it.
+  const startThread = useCallback(
+    (workspaceId?: string) => {
+      const workspace = hub.workspaces.find((w) => w.id === (workspaceId ?? thread?.workspaceId)) ?? hub.workspaces[0];
+      const target = workspace?.id ?? NO_FOLDER_WORKSPACE;
+      // One that was started there and never used is the new thread: a second ⌘N does not leave empty ones behind.
+      const unused = hub.threads.find((t) => t.workspaceId === target && t.title === DEFAULT_THREAD_TITLE && (t.activity === "idle" || t.activity === "asleep" || t.activity === "starting"));
+      if (unused) return openThread(unused.id);
+      const folders: NewThreadFolder[] = (workspace?.folders ?? []).slice(0, MAX_THREAD_FOLDERS).map((path, index) => ({ path, access: index === 0 ? "write" : "read" }));
+      setView("conversation");
+      if (window.innerWidth <= 760) setSidebarShown(false);
+      void connection.call({ kind: "create_thread", workspaceId: target, title: "", folders }).catch((err: unknown) => window.alert(err instanceof Error ? err.message : String(err)));
+    },
+    [connection, hub, thread, openThread],
+  );
   const make = useCallback(
     (kind: ArtifactRequest) => {
       setView("conversation"); // the request is a message in the thread: show it being answered
@@ -99,28 +119,26 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     [connection],
   );
 
-  // Keys that work anywhere: ⌘K jump, ⌘N new thread, ⌘B knowledge base, ⇧⌘S sidebar, ⌘1 to ⌘9 a thread.
+  // Keys that work anywhere: ⌘N new thread, ⌘B the context, ⇧⌘B the library, ⇧⌘S sidebar, ⌘1 to ⌘9 a thread.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       // Esc closes whatever dialog is open, wherever the focus went (a click on a dialog's text takes it out of the
       // dialog's controls). It reaches here only when the dialog itself did not handle it.
-      if (event.key === "Escape" && (switcher || newThread !== null || artifact !== null || snapshot)) {
+      if (event.key === "Escape" && (artifact !== null || snapshot)) {
         event.preventDefault();
         event.stopImmediatePropagation(); // and it does not go on to stop Pi's run
-        setSwitcher(false);
-        setNewThread(null);
         setArtifact(null);
         setSnapshot(false);
         return;
       }
       if (!commandKey(event) || event.altKey) return;
       const key = event.key.toLowerCase();
-      // Under an open dialog the window's shortcuts rest: ⌘N must not reset a half-filled "new thread". ⌘K still closes its own box.
-      if (dialogOpen() && !(switcher && !event.shiftKey && key === "k")) return;
-      if (!event.shiftKey && key === "k") setSwitcher((open) => !open);
-      else if (!event.shiftKey && key === "n") setNewThread({ workspaceId: thread?.workspaceId });
+      // Under an open dialog the window's shortcuts rest.
+      if (dialogOpen()) return;
+      if (!event.shiftKey && key === "n") startThread();
       else if (!event.shiftKey && key === "b") setView((now) => (now === "library" ? "conversation" : "library"));
-      else if (event.shiftKey && key === "s") setSidebarShown((shown) => !shown);
+      else if (event.shiftKey && key === "b") setView((now) => (now === "everything" ? "conversation" : "everything"));
+      else if (event.shiftKey && key === "s") toggleSidebar();
       else if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
         const target = numberedThreads(hub, expanded, current)[Number(event.key) - 1];
         if (!target) return;
@@ -130,7 +148,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [hub, expanded, current, thread, openThread, switcher, newThread, artifact, snapshot]);
+  }, [hub, expanded, current, thread, openThread, startThread, toggleSidebar, artifact, snapshot]);
 
   const chrome: Chrome = {
     hub,
@@ -138,7 +156,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     view,
     onView: setView,
     sidebarShown,
-    onToggleSidebar: () => setSidebarShown((shown) => !shown),
+    onToggleSidebar: toggleSidebar,
     refreshKey: String(refresh),
     onOpenArtifact: setArtifact,
     onOpenThread: openThread,
@@ -146,52 +164,52 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     onSnapshot: () => setSnapshot(true),
   };
 
+  const sidebar = (
+    <Sidebar
+      hub={hub}
+      // The library is a view of its own, not of the open thread: no thread is marked while it is shown.
+      current={view === "everything" ? null : current}
+      connection={connection}
+      expanded={expanded}
+      onToggleExpanded={(id) =>
+        setExpanded((now) => {
+          const next = new Set(now);
+          if (!next.delete(id)) next.add(id);
+          return next;
+        })
+      }
+      docked={sidebarShown}
+      onToggleDock={toggleSidebar}
+      onOpenThread={openThread}
+      onNewThread={startThread}
+      libraryOpen={view === "everything"}
+      onLibrary={() => {
+        setView((now) => (now === "everything" ? "conversation" : "everything"));
+        if (window.innerWidth <= 760) setSidebarShown(false);
+      }}
+    />
+  );
+
   return (
     <div className="app app-hub">
-      {sidebarShown && (
-        <Sidebar
-          hub={hub}
-          current={current}
-          connection={connection}
-          expanded={expanded}
-          onToggleExpanded={(id) =>
-            setExpanded((now) => {
-              const next = new Set(now);
-              if (!next.delete(id)) next.add(id);
-              return next;
-            })
-          }
-          libraryOpen={view === "library"}
-          onHide={() => setSidebarShown(false)}
-          onOpenThread={openThread}
-          onNewThread={(workspaceId) => setNewThread({ workspaceId: workspaceId ?? thread?.workspaceId })}
-          onJump={() => setSwitcher(true)}
-          onLibrary={() => setView(view === "library" ? "conversation" : "library")}
-        />
+      {sidebarShown ? (
+        sidebar
+      ) : (
+        // Hidden, it waits at the left edge: point there and it lies over the conversation until the pointer leaves it.
+        <div
+          className={`sidebar-peek${peek ? " open" : ""}`}
+          onMouseEnter={() => setPeek(true)}
+          onMouseLeave={(event) => {
+            // Not while you are typing in it (renaming a project, naming a new one).
+            if (!(document.activeElement instanceof HTMLInputElement && event.currentTarget.contains(document.activeElement))) setPeek(false);
+          }}
+          onClick={() => setPeek(true)}
+        >
+          {peek && sidebar}
+        </div>
       )}
       {/* A new thread is a new window onto another conversation: the reader, the draft and what was followed start again. */}
       <Workbench key={current ?? "none"} store={store} connection={connection} chrome={chrome} />
-      {switcher && (
-        <Switcher
-          hub={hub}
-          connection={connection}
-          onClose={() => setSwitcher(false)}
-          onPick={(item) => {
-            if (item.kind === "thread") openThread(item.thread.id);
-            else if (item.kind === "artifact") setArtifact(item.artifact);
-            else if (item.kind === "workspace") setNewThread({ workspaceId: item.workspace.id });
-            else if (item.action === "new-thread") setNewThread({ workspaceId: thread?.workspaceId });
-            else setView(item.action);
-          }}
-        />
-      )}
-      {newThread && (
-        <NewThread hub={hub} connection={connection} workspaceId={newThread.workspaceId} onClose={(created) => {
-            setNewThread(null);
-            if (created) setView("conversation"); // the new thread is shown: show its conversation, not the view that was open
-          }}
-        />
-      )}
       {artifact && <ArtifactView artifact={artifact} connection={connection} onClose={() => setArtifact(null)} onOpenThread={openThread} />}
       {snapshot && thread && (
         <SnapshotDialog
@@ -313,13 +331,15 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
   const [attached, setAttached] = useState(true);
   const [focusSignal, setFocusSignal] = useState(0);
   const viewing = reader.visible && reader.current !== null && reader.current.proposal === undefined ? reader.viewing : null;
+  // While Pi works, what you send waits in the conversation's queue instead.
+  const queueing = busy;
   const send = useCallback(
     (text: string, images: ImageRef[]) =>
-      connection.prompt(
+      (queueing ? connection.queuePrompt : connection.prompt)(
         viewing && attached ? formatViewing(viewing, text) : text,
         images.map((image) => image.ref),
       ),
-    [connection, viewing, attached],
+    [connection, viewing, attached, queueing],
   );
   const askPi = useCallback(() => {
     setAttached(true);
@@ -397,14 +417,14 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const command = commandKey(event);
-      // A dialog over the page has the keyboard. Above all, ⌘↵ in "save snapshot" or "new thread" must not
+      // A dialog over the page has the keyboard. Above all, ⌘↵ in "save snapshot" must not
       // also answer a permission question underneath: that would let a tool call run that nobody looked at.
       if (dialogOpen()) return;
       if (event.key === "Escape" && busy) {
         event.preventDefault();
         stop();
       } else if (view !== "conversation") {
-        // The question, the reader and the files belong to the conversation. On the overview or in the knowledge
+        // The question, the reader and the files belong to the conversation. In the knowledge
         // base they are not on screen, and a key must not answer a question nobody can see.
         return;
       } else if (command && question && (event.key === "Enter" || event.key.toLowerCase() === "d")) {
@@ -431,7 +451,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
     return () => window.removeEventListener("keydown", onKey);
   }, [busy, stop, refreshFiles, question, connection, view, chrome?.thread]);
 
-  // The overview and the knowledge base are read again when a run ends: Pi may have saved something.
+  // The knowledge base is read again when a run ends: Pi may have saved something.
   const refreshKey = `${chrome?.refreshKey ?? ""}:${runPhase === "idle" ? "idle" : "busy"}:${chrome?.thread?.folders.length ?? 0}`;
   const canAsk = canPrompt(ui);
   // The artifacts panel looks again whenever a tool finishes: Pi saves artifacts with its tools, in the middle of a run.
@@ -441,14 +461,12 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
     <div className={chrome ? "main" : "app"}>
       <Header ui={ui} connection={connection} busy={busy} chrome={chrome} />
       <Banners ui={ui} onRestart={connection.restartAgent} onDismissError={() => store.dispatch({ type: "dismiss_error" })} />
-      {chrome && view === "library" && <Library hub={chrome.hub} thread={chrome.thread} connection={connection} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} onOpenThread={chrome.onOpenThread} />}
-      {chrome?.thread && view === "overview" && (
-        <Overview hub={chrome.hub} thread={chrome.thread} connection={connection} refreshKey={refreshKey} canAsk={canAsk} onOpenArtifact={chrome.onOpenArtifact} onMake={chrome.onMake} onSnapshot={chrome.onSnapshot} />
-      )}
-      {chrome && chrome.thread === null && view !== "library" && (
+      {chrome?.thread && view === "library" && <Context hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} />}
+      {chrome && (view === "everything" || (view === "library" && chrome.thread === null)) && <Library hub={chrome.hub} thread={chrome.thread} everything connection={connection} refreshKey={refreshKey} canAsk={canAsk} onOpenArtifact={chrome.onOpenArtifact} onOpenThread={chrome.onOpenThread} onMake={chrome.onMake} onSnapshot={chrome.onSnapshot} />}
+      {chrome && chrome.thread === null && view === "conversation" && (
         <div className="no-thread">
           <p>No thread is open.</p>
-          <p className="panel-sub">Choose one in the sidebar, press ⌘K to find one, or ⌘N to start a new one.</p>
+          <p className="panel-sub">Choose one in the sidebar, or press ⌘N to start a new one.</p>
         </div>
       )}
       {/* The conversation stays in the page while another view is shown, so a half-typed prompt is still there on return. */}
@@ -466,22 +484,10 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
             run={app?.run ?? null}
             loaded={app !== null}
           />
-          {chrome?.thread && (
-            <div className="thread-actions column" role="group" aria-label="Save to the knowledge base">
-              <button type="button" className="link-button" onClick={chrome.onSnapshot} title="Save where this thread stands to the knowledge base. The conversation is not copied.">
-                Save snapshot
-              </button>
-              {ARTIFACT_REQUESTS.map((kind) => (
-                <button key={kind} type="button" className="link-button" disabled={!canAsk} onClick={() => chrome.onMake(kind)} title={`Ask Pi to make this thread's ${ARTIFACT_REQUEST_LABEL[kind].toLowerCase()} and save it to the knowledge base`}>
-                  {kind === "explainer" ? "Make explainer" : `+ ${ARTIFACT_REQUEST_LABEL[kind]}`}
-                </button>
-              ))}
-            </div>
-          )}
-          <Composer canSend={canPrompt(ui)} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} focusSignal={focusSignal} />
+          <Composer canSend={canPrompt(ui)} canQueue={canQueue(ui)} queue={app?.queue ?? NO_QUEUE} queuePaused={app?.queuePaused ?? false} onUnqueue={connection.unqueuePrompt} onResumeQueue={connection.resumeQueue} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} focusSignal={focusSignal} settings={<ComposerSettings ui={ui} connection={connection} busy={busy} chrome={chrome} />} />
         </div>
         {reader.visible && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} onAskPi={askPi} cwd={cwd} />}
-        {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} onExpand={chrome.onOpenArtifact} />}
+        {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} />}
       </div>
       {quickOpen && <QuickOpen files={files} onPick={(path) => openFile({ path })} onClose={() => setQuickOpen(false)} />}
     </div>

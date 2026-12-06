@@ -44,6 +44,8 @@ export type Query =
   | { type: "explainer"; rel?: string }
   /** The knowledge base's projects and their work folders: where a thread's memory can be kept. */
   | { type: "memory_places" }
+  /** The text of one of the memory files of the thread shown (an AGENTS.md, a project note). `path` is one the overview listed. */
+  | { type: "memory_file"; path: string }
   /** What a workspace's folder can be to a new thread: is it a repository, and on which branch. */
   | { type: "folder_facts"; path: string }
   /** The text of a file. `path` may be relative to the project folder. */
@@ -122,6 +124,7 @@ export interface Answers {
   explainer: ExplainerAnswer;
   folder_facts: FolderFacts;
   memory_places: MemoryPlaces;
+  memory_file: { path: string; text: string };
 }
 
 export type AnswerFor<Q extends Query> = Answers[Q["type"]];
@@ -145,6 +148,7 @@ export function parseQuery(value: unknown): Query | null {
     case "file":
     case "outline":
     case "artifact":
+    case "memory_file":
     case "folder_facts":
       return { type: v["type"], path };
     case "definition":

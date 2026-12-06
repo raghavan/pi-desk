@@ -38,8 +38,14 @@ export interface PiProcessOptions {
   spawn?: SpawnFn;
   /** How long a command may wait for its `response`. */
   defaultTimeoutMs?: number;
-  /** How long `stop()` waits at each escalation step (stdin EOF → SIGTERM → SIGKILL). */
+  /** How long `stop()` waits after SIGTERM before SIGKILL. Also the wait after stdin EOF, unless `exitGraceMs` is given. */
   shutdownGraceMs?: number;
+  /**
+   * How long `stop()` waits after closing stdin before sending SIGTERM. Pi then finishes and saves the
+   * session on its own, which can take longer than a signal step. Default 10 s, or `shutdownGraceMs` when only
+   * that is given (tests).
+   */
+  exitGraceMs?: number;
   /** How much of stderr to keep for crash reports. */
   stderrTailChars?: number;
 }
@@ -138,6 +144,7 @@ export class PiProcess {
       shutdownGraceMs: 3_000,
       stderrTailChars: 8_000,
       ...options,
+      exitGraceMs: options.exitGraceMs ?? options.shutdownGraceMs ?? 10_000,
     };
     this.handlers = handlers;
   }
@@ -239,6 +246,8 @@ export class PiProcess {
   /**
    * Orderly shutdown, escalating only if Pi does not comply:
    * close stdin (Pi's documented shutdown request) → SIGTERM → SIGKILL.
+   * Pi's guidance: it "waits for pending work to finish before exiting, so give it time to exit before
+   * killing it". The first step therefore waits longest; a Pi that is idle exits at once.
    */
   async stop(): Promise<void> {
     if (this.state !== "running") return;
@@ -249,7 +258,7 @@ export class PiProcess {
       Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms).unref())]);
 
     this.child?.stdin?.end();
-    if (await within(grace)) return;
+    if (await within(this.options.exitGraceMs)) return;
     this.child?.kill("SIGTERM");
     if (await within(grace)) return;
     this.child?.kill("SIGKILL");

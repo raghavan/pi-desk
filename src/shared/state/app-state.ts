@@ -180,6 +180,8 @@ export interface UserItem {
   text: string;
   /** Images sent with the message, by reference (see `images.ts`). */
   images?: ImageRef[];
+  /** The note Pi was given with this prompt (added folders, the thread's memory), from Pi Desk's context message. */
+  note?: string;
 }
 
 export interface AssistantItem {
@@ -199,6 +201,16 @@ export interface NoticeItem {
 }
 
 export type TimelineItem = UserItem | AssistantItem | NoticeItem;
+
+/** How many messages may wait in one conversation while Pi works. */
+export const MAX_QUEUED = 3;
+
+/** A message written while Pi was working. It is sent, oldest first, when Pi finishes a run on its own. */
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  images?: ImageRef[];
+}
 
 // ---- root -----------------------------------------------------------------
 
@@ -225,6 +237,10 @@ export interface AppState {
   /** Open questions from the permission gate, oldest first. */
   permissions: PermissionRequest[];
   permissionSetup: PermissionSetup;
+  /** Messages waiting to be sent, oldest first; at most `MAX_QUEUED`. Kept by the server while it runs, not on disk. */
+  queue: QueuedMessage[];
+  /** The queue is not sent from until you say so: you stopped Pi, or a run or a send failed. */
+  queuePaused: boolean;
   /** Id of the assistant item currently receiving deltas, if any. */
   streamingId: string | null;
   /** Counter for timeline ids. Part of the state so that ids are deterministic. */
@@ -249,7 +265,9 @@ export type AppAction =
   /** The whole list of added folders, after one was added or removed, or another session was opened. */
   | { type: "folders_changed"; folders: string[] }
   /** The mode or the saved answers changed. */
-  | { type: "permission_setup"; setup: PermissionSetup };
+  | { type: "permission_setup"; setup: PermissionSetup }
+  /** The whole queue, after a message joined or left it, or it stopped or went on. */
+  | { type: "queue_changed"; queue: QueuedMessage[]; paused: boolean };
 
 export function initialAppState(project: ProjectInfo): AppState {
   return {
@@ -263,6 +281,8 @@ export function initialAppState(project: ProjectInfo): AppState {
     tools: {},
     permissions: [],
     permissionSetup: NO_PERMISSION_SETUP,
+    queue: [],
+    queuePaused: false,
     streamingId: null,
     nextId: 1,
     diagnostics: { malformed: 0, unknown: 0 },

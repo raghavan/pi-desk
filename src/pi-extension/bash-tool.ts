@@ -8,7 +8,8 @@
  * tool refuses any call the gate did not see.
  *
  * Running "with the internet off" changes how the command is started, not the
- * command: Pi's spawn hook wraps it in the sandbox (`sandbox.ts`). The call
+ * command: Pi's spawn hook wraps it in the sandbox (`sandbox.ts`) and leaves
+ * the credentials out of its environment. The call
  * the model made, and the one shown on the card, stay as written.
  *
  * When such a command fails in a way that reads like "no internet", the model
@@ -18,7 +19,7 @@
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { INTERNET_MARKER } from "./internet.ts";
-import { NO_INTERNET_HINT, looksLikeNoInternet, wrapForSandbox } from "./sandbox.ts";
+import { NO_INTERNET_HINT, looksLikeNoInternet, withoutSecrets, wrapForSandbox } from "./sandbox.ts";
 
 /** How one allowed `bash` call is to be run. */
 export interface BashPlan {
@@ -46,7 +47,8 @@ export function registerBash(pi: Pick<ExtensionAPI, "registerTool" | "on">): { p
       const profile = plan.profile;
       if (profile === null) return createBashToolDefinition(ctx.cwd).execute(toolCallId, params, signal, onUpdate, ctx);
       offline.add(toolCallId);
-      const sandboxed = createBashToolDefinition(ctx.cwd, { spawnHook: (spawn) => ({ ...spawn, command: wrapForSandbox(spawn.command, profile) }) });
+      // Nobody was asked about this command and it cannot use the internet: it gets no credentials either (see `withoutSecrets`).
+      const sandboxed = createBashToolDefinition(ctx.cwd, { spawnHook: (spawn) => ({ ...spawn, command: wrapForSandbox(spawn.command, profile), env: withoutSecrets(spawn.env) }) });
       return sandboxed.execute(toolCallId, params, signal, onUpdate, ctx);
     },
   });

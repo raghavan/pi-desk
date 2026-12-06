@@ -125,7 +125,8 @@ export async function runTour(win: BrowserWindow, dir: string): Promise<boolean>
     win.webContents.sendInputEvent({ type: "mouseUp", x: at.x, y: at.y, button: "left", clickCount: 1 });
     await sleep(400);
   };
-  const status = () => inPage<string>(`document.querySelector(".header .status")?.textContent ?? ""`);
+  // The bar shows a status only when Pi is not simply ready; the settings row under the message box is there once it is.
+  const status = () => inPage<string>(`document.querySelector(".header .status")?.textContent ?? (document.querySelector(".composer-settings") ? "ready" : "")`);
   /** Pi was given something to do: wait until it has started, then until it is done. Questions are allowed as they come. */
   const untilDone = async (what: string, timeoutMs = 8 * 60_000) => {
     const start = Date.now();
@@ -144,28 +145,24 @@ export async function runTour(win: BrowserWindow, dir: string): Promise<boolean>
 
   let ok = true;
   try {
-    await until("the app is ready", `/ready/.test(document.querySelector(".header .status")?.textContent ?? "") && document.querySelector(".sidebar")`, 60_000);
+    await until("the app is ready", `(!document.querySelector(".header .status") && document.querySelector(".composer-settings")) && document.querySelector(".sidebar")`, 60_000);
     await caption("Pi Desk: one window for every thread of work", "This is Pie Desk. One window for every thread of work.");
     await sleep(2500);
 
-    await caption("⌘N: a new thread, with its own worktree and branch", "Command N starts a new thread. It gets its own work tree and its own branch.");
+    await caption("⌘N: a new thread, straight into the conversation", "Command N starts a new thread in this project. It opens straight in the conversation.");
+    const before = await inPage<number>(`document.querySelectorAll(".side-thread").length`);
     await key("n", ["meta"]);
-    await until("the new thread dialog", `document.querySelector(".dialog input")`);
-    await type("Offline save queue");
-    await sleep(2500);
-    await click(".dialog .btn-send", "Create thread");
-    await until("the new thread is shown", `/Offline save queue/.test(document.querySelector(".thread-title")?.textContent ?? "") && /ready/.test(document.querySelector(".header .status")?.textContent ?? "")`, 60_000);
-    await caption("The thread works in its own checkout: feat/offline-save-queue", "The thread now works in its own checkout, so other threads never touch its files.");
+    await until("the new thread is shown", `document.querySelectorAll(".side-thread").length > ${before} && (!document.querySelector(".header .status") && document.querySelector(".composer-settings"))`, 60_000);
+    await caption("It works in the project's folders, and is named after the first thing you ask", "It works in the project's folders, and it is named after the first thing you ask.");
     await sleep(3000);
 
-    // So that the recording is of the work and not of a row of permission questions. The mode is kept per
-    // working folder, and this thread's is its own worktree, so it is chosen here.
-    await click(".header-button.mode");
+    // So that the recording is of the work and not of a row of permission questions.
+    await click(".header-button.model");
     await caption("Local work runs without asking; anything that reaches the internet still asks", "Local work runs without asking. Anything that reaches the internet still asks first.");
     await sleep(1500);
-    await click(".panel-row", "Auto-approve local");
+    await click(".panel-row", "Internet commands only");
     await sleep(1500);
-    await inPage(`document.querySelector(".header-button.mode")?.click()`);
+    await inPage(`document.querySelector(".header-button.model")?.click()`);
     await sleep(500);
 
     await caption("Ask Pi about the code", "Ask Pie about the code, and it reads the files and answers.");
@@ -217,8 +214,6 @@ export async function runTour(win: BrowserWindow, dir: string): Promise<boolean>
     await click(".thread-actions .link-button", "Make explainer");
     await untilDone("the explainer", 10 * 60_000);
     await inPage(`document.querySelector(".dock-tab")?.click()`);
-    await until("the explainer is in the panel", `[...document.querySelectorAll(".dock-chip")].some((c) => c.querySelector(".dock-chip-glyph")?.textContent === "▶")`, 30_000);
-    await inPage(`[...document.querySelectorAll(".dock-chip")].find((c) => c.querySelector(".dock-chip-glyph")?.textContent === "▶")?.click()`);
     await until("the explainer player", `document.querySelector(".dock .explainer-play")`, 20_000);
     await caption("The explainer plays right in the panel", "The explainer shows up in the same panel.");
     await sleep(1500);
@@ -233,13 +228,7 @@ export async function runTour(win: BrowserWindow, dir: string): Promise<boolean>
     await sleep(14_000);
     await inPage(`document.querySelector('.dock .explainer-play[aria-label="Pause"]')?.click()`);
 
-    await caption("Dock it: the panel becomes a column beside the conversation", "Dock the panel, and it becomes a column beside the conversation.");
-    await click(".dock-button", "Dock");
-    await sleep(3500);
-    await caption("Undock it: it floats, and gets out of the way", "Undock it, and it floats, out of the way.");
-    await click(".dock-button", "Undock");
-    await sleep(2500);
-    await caption("Hidden, it is a small tab on the edge. ⌘J brings it back", "Hidden, it is a small tab on the edge. Command J brings it back.");
+    await caption("Drag its edge to give it more room. Closed, it is a small tab on the edge; ⌘J brings it back", "Drag its edge to give it more room. Closed, it is a small tab on the edge. Command J brings it back.");
     await click(".dock-button", "Hide");
     await sleep(3000);
     await key("j", ["meta"]);
@@ -252,25 +241,13 @@ export async function runTour(win: BrowserWindow, dir: string): Promise<boolean>
     await type("Queue is in memory only. Next: keep it on disk, replay oldest first.");
     await click(".dialog .btn-send", "Save");
     await until("the snapshot came up in the panel", `document.querySelector(".dock")`, 20_000);
-    await caption("It comes up, shows itself, and leaves again when you leave it alone", "The panel comes up, shows the snapshot, and leaves again when you leave it alone.");
-    await sleep(14_500);
+    await caption("It comes back by itself and shows what was just saved", "The panel comes back by itself, and shows what was just saved.");
+    await sleep(4000);
 
-    await caption("Overview: the explainer, context used, memory, folders in play", "The overview shows the explainer, the context used, the memory files, and the folders in play.");
-    await click(".view-tabs button", "Overview");
-    await sleep(6000);
-
-    await caption("⌘B: the knowledge base shows what this thread has saved", "Command B opens the knowledge base. It shows what this thread has saved, and nothing else.");
+    await caption("⌘B: the context. Context used, memory and folders on the left; whichever you choose opens beside them", "Command B opens the context. On the left are the context used, the memory files, and the folders in play. Whichever you choose opens beside them.");
     await key("b", ["meta"]);
-    await sleep(5000);
+    await sleep(9000);
 
-    await caption("⌘K: jump to any thread or artifact", "Command K jumps to any thread or artifact.");
-    await key("k", ["meta"]);
-    await sleep(800);
-    await type("data flow");
-    await sleep(2500);
-    await key("Enter");
-    await sleep(4500);
-    await key("Escape");
     await caption("Every thread keeps working in the background. ⌘1 to ⌘9 switch between them", "Every thread keeps working in the background. Command one to nine switch between them.");
     await key("2", ["meta"]);
     await sleep(3500);

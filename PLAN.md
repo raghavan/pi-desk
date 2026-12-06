@@ -549,7 +549,7 @@ project would be the folders I explicitly mentioned in the thread."
 ### Not built
 
 - Reviewing what a thread wants to add to the project's DECISIONS and STATUS notes (in the mock-up).
-- Search inside memory files from ⌘K.
+- Search across threads and memory files. The ⌘K jump box was removed on 2026-12-05; the sidebar is the way around until search is thought through again.
 - Rendering the explainer to a video file.
 - Removing a worktree or a branch from Pi Desk.
 - Read-only folders are not enforced on shell commands (see the README's limits).
@@ -562,3 +562,11 @@ Asked for: no red "failed" card for a command like `ls -d ~/.pi/agent ~/.config/
 - **Still "failed", in red:** a command that did not run to its end (timed out, stopped), one that was denied or blocked, and every other tool's error.
 - **The cost, accepted:** a real failure that is only an exit code, such as failing tests, is quieter too. The output is still there, and Pi is told the same as before; only the card changed.
 - **Checked:** unit tests for the reading of the result, a rendering test for both cases, and one real run in a scratch project (`ls -d notes.txt no-such-file-xyz`).
+
+## One quiet line under the message box (2026-12-05)
+
+Asked for: the row under the message box "feels cluttered"; keep the model choice and the project's name, drop `read`/`write`, and "rw is always acceptable, should not be asking it ever"; approvals for the rest stay.
+
+- **File changes in a thread's folders are never asked about**, in either mode (`policy.ts`, rule 3). A folder added as read only is still refused. The "allow file changes for the session" grant is gone with the question. The wire format still knows a `change` question and an `auto` decision, so sessions recorded before this still read.
+- **The two modes are now only about commands**: "Every command" (was "ask every time") and "Internet commands only" (was "auto-approve local"). The stored values `ask` and `auto-local` are unchanged.
+- **The row is two words**: the project's name (panel: folders, "+ folder", read only per added folder, "Read anywhere") and the model's name (panel: models, thinking, "Pi asks before", saved internet answers, usage). How full the context is appears in the row only from 80%.

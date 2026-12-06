@@ -71,6 +71,31 @@ export function sandboxProfile(options: SandboxOptions): string {
   ].join("\n");
 }
 
+/** Words in a variable's name (split at `_`) that mark it as a credential. */
+const SECRET_WORDS = new Set(["KEY", "KEYS", "APIKEY", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS", "PAT"]);
+/** Named like one, but they point at local helpers a command may need offline (commit signing, the keychain). */
+const NOT_SECRETS = new Set(["SSH_AUTH_SOCK", "GPG_AGENT_INFO", "GPG_TTY"]);
+
+/** Is this environment variable, by its name, a credential? */
+export function looksLikeSecret(name: string): boolean {
+  if (NOT_SECRETS.has(name)) return false;
+  return name.toUpperCase().split(/_+/).some((word) => SECRET_WORDS.has(word));
+}
+
+/**
+ * The environment for a command run without asking: the same, less the
+ * credentials (API keys, tokens, passwords) the app was started with.
+ *
+ * Pi's guidance is to keep credentials out of reach of generated commands
+ * where possible. Such a command has the internet switched off, so a token is
+ * of no use to it, and it was never shown to you: it gets none. A command you
+ * were asked about runs with everything, as before, so `gh`, `npm publish`
+ * and the like still find their tokens.
+ */
+export function withoutSecrets(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !looksLikeSecret(name)));
+}
+
 /** The command line that runs `command` under `profile`, with the same exit code and output. */
 export function wrapForSandbox(command: string, profile: string): string {
   return `${SANDBOX_EXEC} -p ${shellQuote(profile)} ${INNER_SHELL} -c ${shellQuote(command)}`;

@@ -21,13 +21,14 @@
  * idle-eviction policy, in front of a small repository.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync, rmSync, rmdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, rmdirSync, statSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { MAX_FOLDERS, checkFolder } from "../pi-extension/folder-list.ts";
+import { contextFileFor } from "../pi-extension/prompt-context.ts";
 import { artifactPrompt } from "../shared/artifact-prompts.ts";
 import { folderName } from "../shared/folders.ts";
 import type { MemoryPaths } from "../shared/folders.ts";
-import { DEFAULT_THREAD_TITLE, MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, MAX_WORKSPACES, NO_FOLDER_PROJECT, NO_FOLDER_WORKSPACE, defaultMemoryProject, isKbProject, isKbTopic, slugify, titleFromMessage } from "../shared/hub.ts";
+import { DEFAULT_THREAD_TITLE, MAX_CHANGED_LISTED, MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, MAX_WORKSPACES, NO_FOLDER_PROJECT, NO_FOLDER_WORKSPACE, defaultMemoryProject, isKbProject, isKbTopic, slugify, titleFromMessage } from "../shared/hub.ts";
 import type {
   ArtifactInfo,
   ArtifactRequest,
@@ -41,6 +42,7 @@ import type {
   OverviewAnswer,
   OverviewFolder,
   ThreadActivity,
+  MemoryFile,
   ThreadFolder,
   ThreadInfo,
   WorkspaceInfo,
@@ -122,6 +124,8 @@ interface Live {
 }
 
 const DEFAULT_MAX_LIVE = 4;
+/** A memory file is a few pages of instructions; one larger than this is not shown. */
+const MAX_MEMORY_TEXT_BYTES = 512 * 1024;
 
 const real = (path: string): string => {
   try {
@@ -176,8 +180,9 @@ export class ThreadHub {
   // ---- start ------------------------------------------------------------------
 
   /**
-   * Decide which thread the window opens on. In a folder: its most recent
-   * thread, or a new one (`fresh`, or there is none). Sessions Pi already has
+   * Decide which thread the window opens on. Without a folder: the most recent
+   * conversation in any project. In a folder: its most recent thread. A new one
+   * only with `fresh`, or when there is none. Sessions Pi already has
    * for the folder are taken in as threads first, so nothing from before
    * workspaces existed is lost.
    */
@@ -191,7 +196,14 @@ export class ThreadHub {
     await this.importSessions(workspaceId).catch(() => undefined); // without the old sessions there is still a new thread to open
     // Conversations from before this rule that were given a folder are listed under it from now on.
     for (const thread of this.data.threads.filter((t) => !t.archived && t.workspaceId === NO_FOLDER_WORKSPACE && t.extras.length > 0)) this.fileUnderFolder(thread.id);
-    const latest = launch.fresh ? undefined : this.sorted().find((thread) => thread.cwd === cwd && (launch.noFolder || thread.workspaceId === workspaceId)); // one that began without a folder may be listed under a folder by now
+    // Started without a folder (the usual launch): the most recent conversation, in whichever project, preferring
+    // one that was used over an empty "New thread". In a folder: that folder's most recent thread.
+    const sorted = this.sorted();
+    const latest = launch.fresh
+      ? undefined
+      : launch.noFolder
+        ? (sorted.find((thread) => thread.used) ?? sorted[0])
+        : sorted.find((thread) => thread.cwd === cwd && thread.workspaceId === workspaceId);
     const id = latest?.id ?? this.addThread({ workspaceId, title: DEFAULT_THREAD_TITLE, titleAuto: true, cwd, extras: [] });
     this.frontId = id;
     // The other workspaces' old sessions are not needed to open the window.
@@ -876,6 +888,7 @@ export class ThreadHub {
     const file = thread.sessionFile;
     if (file !== undefined && file.endsWith(".jsonl") && !this.data.threads.some((t) => t.sessionFile === file)) rmSync(file, { force: true });
     rmSync(join(this.options.foldersDir, `${id}.json`), { force: true });
+    rmSync(contextFileFor(join(this.options.foldersDir, `${id}.json`)), { force: true });
   }
 
   /**
@@ -1082,12 +1095,27 @@ export class ThreadHub {
     await host.prompt(artifactPrompt(kind, dir));
   }
 
+  /** The memory files of a thread: what Pi reads by itself where the thread runs, and the project's notes. */
+  private memoryOf(thread: StoredThread): MemoryFile[] {
+    const cwd = thread.cwd === "" ? this.options.conversationsDir : thread.cwd;
+    const notes = this.kbFolders(thread).find((folder) => folder.role === "notes")?.path ?? null;
+    return memoryFiles(cwd, notes);
+  }
+
+  /** The text of one of a thread's memory files. Only a file the overview lists is read: the page names it, it does not choose it. */
+  memoryText(threadId: string, path: string): { path: string; text: string } {
+    const file = this.memoryOf(this.thread(threadId)).find((entry) => entry.path === path);
+    if (!file) throw new HostError("That is not one of this thread's memory files.");
+    const stat = lstatSync(file.path);
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new HostError("That memory file is a link, or not a file. Pi Desk does not follow it.");
+    if (stat.size > MAX_MEMORY_TEXT_BYTES) throw new HostError(`That file is larger than ${Math.round(MAX_MEMORY_TEXT_BYTES / 1024)} KB.`);
+    return { path: file.path, text: readFileSync(file.path, "utf8") };
+  }
+
   async overview(threadId: string): Promise<OverviewAnswer> {
     const thread = this.thread(threadId);
     const state = this.live.get(threadId)?.host.getState();
-    const cwd = thread.cwd === "" ? this.options.conversationsDir : thread.cwd;
-    const notes = this.kbFolders(thread).find((folder) => folder.role === "notes")?.path ?? null;
-    const memory = memoryFiles(cwd, notes);
+    const memory = this.memoryOf(thread);
     const context = state?.usage?.context;
     const used = context?.tokens ?? null;
     const folders = await Promise.all(
@@ -1096,7 +1124,7 @@ export class ThreadHub {
         const branch = inKb ? undefined : await currentBranch(folder.path);
         const changed = inKb || folder.access === "read" ? undefined : await changedFiles(folder.path);
         const name = folder.role === "notes" ? "Project notes" : folder.role === "work" ? "Artifacts of this thread" : folder.worktree ? folderName(folder.worktree.repo) : folderName(folder.path);
-        return { ...folder, name, ...(branch !== undefined ? { branch } : {}), ...(changed !== undefined ? { changed: changed.length } : {}) };
+        return { ...folder, name, ...(branch !== undefined ? { branch } : {}), ...(changed !== undefined ? { changed: changed.length, changedFiles: changed.slice(0, MAX_CHANGED_LISTED) } : {}) };
       }),
     );
     const work = this.workDirOf(thread);

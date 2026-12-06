@@ -89,7 +89,7 @@ describe("permission gate", () => {
 
   it("blocks on 'deny' and tells the model not to work around it", async () => {
     const h = harness(["deny"]);
-    expect(await h.gate(h.call("write", { path: "a.txt", content: "x" }))).toMatchObject({ block: true, reason: expect.stringContaining("denied permission") });
+    expect(await h.gate(h.call("bash", { command: "rm a.txt" }))).toMatchObject({ block: true, reason: expect.stringContaining("denied permission") });
     expect(h.decisions()).toEqual(["denied"]);
   });
 
@@ -100,19 +100,19 @@ describe("permission gate", () => {
     }
   });
 
-  it("'session' for a file change covers later writes and edits in the project, and is reported as standing", async () => {
-    const h = harness(["session"]);
+  it("changes files in the project without a question, and has nothing to report about them", async () => {
+    const h = harness([]);
     const first = h.call("edit", { path: "src/a.ts", edits: [] });
     expect(await h.gate(first)).toBeUndefined();
-    expect(h.asks()).toEqual([{ toolCallId: "c1", toolName: "edit", kind: "change", path: join(project, "src/a.ts") }]);
+    // The tool is run on exactly the path that was checked.
+    expect(first.input).toMatchObject({ path: join(project, "src/a.ts") });
     expect(await h.gate(h.call("write", { path: "new.txt", content: "x" }))).toBeUndefined();
-    expect(await h.gate(h.call("edit", { path: "src/b.ts", edits: [] }))).toBeUndefined();
-    expect(h.asked).toHaveLength(1);
-    expect(h.decisions()).toEqual(["session", "standing", "standing"]);
-    // The grant does not stretch to outside the project, or to commands.
+    expect(h.asked).toEqual([]);
+    expect(h.decisions()).toEqual([]);
+    // That does not stretch to outside the project, or to commands.
     expect(await h.gate(h.call("write", { path: "/tmp/x", content: "x" }))).toMatchObject({ block: true });
     expect(await h.gate(h.call("bash", { command: "ls" }))).toMatchObject({ block: true }); // no answer left: dismissed
-    expect(h.asked).toHaveLength(2);
+    expect(h.asked).toHaveLength(1);
   });
 
   it("'session' for a command covers that exact command only", async () => {
@@ -125,11 +125,11 @@ describe("permission gate", () => {
 
   it("keeps grants per session: another session starts with none", async () => {
     const h = harness(["session", "deny"]);
-    await h.gate(h.call("write", { path: "a.txt", content: "" }));
+    await h.gate(h.call("bash", { command: "npm test" }));
     h.switchSession("s2");
-    expect(await h.gate(h.call("write", { path: "a.txt", content: "" }))).toMatchObject({ block: true });
+    expect(await h.gate(h.call("bash", { command: "npm test" }))).toMatchObject({ block: true });
     h.switchSession("s1");
-    expect(await h.gate(h.call("write", { path: "a.txt", content: "" }))).toBeUndefined();
+    expect(await h.gate(h.call("bash", { command: "npm test" }))).toBeUndefined();
   });
 
   it("gives the dialog the run's abort signal, so Stop dismisses the question", async () => {
@@ -177,10 +177,22 @@ describe("permission gate", () => {
     } as never);
     // `bash` is replaced by Pi Desk's own, which runs a call only as the gate said to.
     expect(tools).toEqual(["bash"]);
-    expect([...handlers.keys()].sort()).toEqual(["session_start", "tool_call", "tool_result"]);
+    expect([...handlers.keys()].sort()).toEqual(["before_agent_start", "session_start", "tool_call", "tool_result"]);
     const statuses: unknown[] = [];
-    handlers.get("session_start")!({}, { ui: { setStatus: (...args: unknown[]) => statuses.push(args) } });
+    handlers.get("session_start")!({}, { mode: "rpc", ui: { setStatus: (...args: unknown[]) => statuses.push(args) } });
     expect(statuses).toEqual([["pi-desk/gate", "ready/1"]]);
+    // Anywhere but RPC mode nobody reads it: no stray status line in a terminal.
+    handlers.get("session_start")!({}, { mode: "tui", ui: { setStatus: (...args: unknown[]) => statuses.push(args) } });
+    expect(statuses).toHaveLength(1);
+  });
+
+  it("outside RPC mode it neither asks nor reports, and fails closed", async () => {
+    const statuses: unknown[] = [];
+    let asked = false;
+    const h = harness([], { mode: "tui", ui: { select: async () => ((asked = true), "once"), setStatus: (...args: unknown[]) => void statuses.push(args) } });
+    expect(await h.gate(h.call("bash", { command: "ls" }))).toMatchObject({ block: true });
+    expect(asked).toBe(false);
+    expect(statuses).toEqual([]);
   });
 });
 
@@ -219,6 +231,12 @@ describe("how Pi is launched", () => {
     expect(valueOf("--tools")).toBe(ALLOWED_TOOLS.join(","));
     expect(valueOf("--tools")).toBe("read,ls,grep,find,write,edit,bash");
     expect(launch.args).toContain("--no-mcp");
+  });
+
+  it("decides project trust itself (Pi cannot ask in RPC mode): project-local files are not loaded", () => {
+    expect(launch.args).toContain("--no-approve");
+    expect(launch.args).not.toContain("--approve");
+    expect(launch.args).toContain("--no-themes");
   });
 
   it("loads the permission gate and no other extension", () => {

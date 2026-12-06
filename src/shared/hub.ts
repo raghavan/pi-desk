@@ -1,5 +1,5 @@
 /**
- * Workspaces and threads: what the sidebar, the switcher and the overview show.
+ * Workspaces and threads: what the sidebar and the overview show.
  *
  *   workspace  a named project with a set of folders (repositories)
  *   thread     one conversation: a Pi session, the folders it may use, and the
@@ -150,12 +150,52 @@ export const ARTIFACT_KIND_LABEL: Record<ArtifactKind, string> = {
   note: "Notes and specs",
 };
 
+/**
+ * What an artifact holds, whatever it was saved as: the headings the lists of
+ * artifacts are grouped under, in `ARTIFACT_CONTENT_ORDER`.
+ */
+export type ArtifactContent = "video" | "audio" | "image" | "page" | "document" | "code" | "data";
+
+export const ARTIFACT_CONTENT_ORDER: readonly ArtifactContent[] = ["video", "audio", "image", "page", "document", "code", "data"];
+
+export const ARTIFACT_CONTENT_LABEL: Record<ArtifactContent, string> = {
+  video: "Video",
+  audio: "Audio",
+  image: "Images and diagrams",
+  page: "Web pages",
+  document: "Documents",
+  code: "Code",
+  data: "Data",
+};
+
+const CONTENT_EXTENSIONS: Record<ArtifactContent, readonly string[]> = {
+  video: [".mp4"],
+  audio: [".wav", ".m4a", ".mp3"],
+  image: [".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".mmd"],
+  page: [".html"],
+  document: [".md", ".txt"],
+  code: [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".css", ".py", ".sh", ".go", ".rs", ".java", ".kt", ".swift", ".rb", ".c", ".h", ".cpp", ".sql"],
+  data: [".json", ".yaml", ".yml", ".toml", ".csv", ".tsv", ".xml"],
+};
+
+const CONTENT_OF_EXTENSION: ReadonlyMap<string, ArtifactContent> = new Map(ARTIFACT_CONTENT_ORDER.flatMap((content) => CONTENT_EXTENSIONS[content].map((ext) => [ext, content] as const)));
+
+/** The content type of a file, from its extension (".py", any case); undefined for a file that is no artifact. */
+export const artifactContentOf = (extension: string): ArtifactContent | undefined => CONTENT_OF_EXTENSION.get(extension.toLowerCase());
+
+/** Artifacts under their content types, in the fixed order; within one, the most recently changed first. Types with nothing are left out. */
+export function artifactsByContent<T extends Pick<ArtifactInfo, "content" | "modified">>(artifacts: readonly T[]): Array<{ content: ArtifactContent; artifacts: T[] }> {
+  return ARTIFACT_CONTENT_ORDER.map((content) => ({ content, artifacts: artifacts.filter((artifact) => artifact.content === content).sort((a, b) => b.modified.localeCompare(a.modified)) })).filter((group) => group.artifacts.length > 0);
+}
+
 export interface ArtifactInfo {
   /** Absolute path of the file (for an explainer: its `script.json`). */
   path: string;
   /** The same, relative to the knowledge base. Used in `/kb/<rel>` addresses. */
   rel: string;
   kind: ArtifactKind;
+  /** What it holds: a video, sound, a picture, code… An explainer is a video. */
+  content: ArtifactContent;
   title: string;
   /** ISO time of the last change. */
   modified: string;
@@ -165,10 +205,15 @@ export interface ArtifactInfo {
   /** The workspace and thread that own that work folder, when one does. */
   workspaceId?: string;
   threadId?: string;
+  /**
+   * What a video is shown by in a list, relative to the knowledge base like `rel`: the video file itself (a frame
+   * of it is shown), or for an explainer with no finished video, its first scene's picture.
+   */
+  thumb?: string;
   /** One short fact: "5 scenes", "2 solved · 1 open". */
   detail?: string;
-  /** How it can be shown: as text (markdown), as an image, or by the explainer player. */
-  view: "markdown" | "image" | "explainer" | "text";
+  /** How it can be shown: as text (markdown), as an image, by the explainer player, as a web page (an `.html` file, drawn in a locked frame), or by the browser's own video or sound player. */
+  view: "markdown" | "image" | "explainer" | "text" | "html" | "video" | "audio";
 }
 
 /** What can be asked of Pi with one button. */
@@ -263,7 +308,12 @@ export interface OverviewFolder extends ThreadFolder {
   branch?: string;
   /** How many files differ from the last commit. */
   changed?: number;
+  /** Which they are, relative to the folder: the first `MAX_CHANGED_LISTED` of them. */
+  changedFiles?: string[];
 }
+
+/** A folder with more changed files than this lists the first ones; `changed` is still the whole count. */
+export const MAX_CHANGED_LISTED = 200;
 
 export interface MemoryFile {
   path: string;
@@ -355,7 +405,6 @@ export function threadsOf(hub: HubState, workspaceId: string): ThreadInfo[] {
   return hub.threads.filter((thread) => thread.workspaceId === workspaceId);
 }
 
-/** The words a thread is found by in the switcher. */
 export function primaryFolder(thread: ThreadInfo): ThreadFolder | undefined {
   return thread.folders.find((folder) => folder.role === "primary");
 }

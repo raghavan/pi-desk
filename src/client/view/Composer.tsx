@@ -1,13 +1,24 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { IMAGE_MIME_TYPES, blobPath, formatBytes } from "../../shared/images.ts";
 import type { ImageRef } from "../../shared/images.ts";
-import { describeViewing } from "../../shared/viewing.ts";
+import { MAX_QUEUED } from "../../shared/state/app-state.ts";
+import type { QueuedMessage } from "../../shared/state/app-state.ts";
+import { describeViewing, parseViewing } from "../../shared/viewing.ts";
 import type { Viewing } from "../../shared/viewing.ts";
 import { uploadImage } from "../net/upload.ts";
 import { attachReducer, chooseUploads, isUploading, noAttachments, readyImages } from "../view-model/attachments.ts";
 
 interface ComposerProps {
   canSend: boolean;
+  /** Pi is working and the queue has room: what is sent now waits its turn. */
+  canQueue: boolean;
+  /** Messages waiting to be sent, oldest first. */
+  queue: readonly QueuedMessage[];
+  /** The queue waits for you (after Stop, or a failure) instead of going on by itself. */
+  queuePaused: boolean;
+  onUnqueue: (id: string) => void;
+  onResumeQueue: () => void;
   busy: boolean;
   stopping: boolean;
   onSend: (text: string, images: ImageRef[]) => void;
@@ -21,11 +32,13 @@ interface ComposerProps {
   focusSignal: number;
   /** Does the current model take images? `undefined` when Pi does not say. */
   imageInput?: boolean | undefined;
+  /** The conversation's settings (folders, permissions, model), shown under the box. */
+  settings?: ReactNode;
 }
 
 const carriesFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes("Files") ?? false;
 
-export function Composer({ canSend, busy, stopping, onSend, onStop, viewing, attached, onToggleAttached, focusSignal, imageInput }: ComposerProps) {
+export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onResumeQueue, busy, stopping, onSend, onStop, viewing, attached, onToggleAttached, focusSignal, imageInput, settings }: ComposerProps) {
   const [text, setText] = useState("");
   const [attachments, dispatch] = useReducer(attachReducer, noAttachments);
   const [dropping, setDropping] = useState(false);
@@ -107,7 +120,11 @@ export function Composer({ canSend, busy, stopping, onSend, onStop, viewing, att
 
   const images = readyImages(attachments);
   const uploading = isUploading(attachments);
-  const sendable = canSend && !uploading && (text.trim() !== "" || images.length > 0);
+  const written = text.trim() !== "" || images.length > 0;
+  const sendable = (canSend || canQueue) && !uploading && written;
+  const queueFull = busy && queue.length >= MAX_QUEUED;
+  // A stopped queue is set going again by the next run that ends well, so while Pi works it is not waiting for you.
+  const waiting = queuePaused && !busy;
 
   const submit = () => {
     if (!sendable) return;
@@ -130,6 +147,44 @@ export function Composer({ canSend, busy, stopping, onSend, onStop, viewing, att
             <span className="viewing-label">{attached ? "viewing" : "not attached"}</span>
             {describeViewing(viewing)}
           </button>
+        )}
+        {queue.length > 0 && (
+          <section className={`queue${waiting ? " paused" : ""}`} aria-label="Queued messages">
+            <header className="queue-head">
+              <span className="queue-label">
+                queued {queue.length}/{MAX_QUEUED}
+              </span>
+              <span className="queue-state">{waiting ? "Paused after Pi stopped." : "Sent one at a time, when Pi finishes."}</span>
+              {waiting && (
+                <button type="button" className="btn btn-quiet queue-resume" disabled={!canSend} onClick={onResumeQueue}>
+                  Send next
+                </button>
+              )}
+            </header>
+            <ol className="queue-list">
+              {queue.map((message, index) => {
+                const shown = parseViewing(message.text).message.replace(/\s+/g, " ").trim();
+                const pictures = message.images?.length ?? 0;
+                return (
+                  <li key={message.id} className="queued" title={shown}>
+                    <span className="queued-index" aria-hidden="true">
+                      {index + 1}
+                    </span>
+                    <span className="queued-text">{shown || "(images only)"}</span>
+                    {pictures > 0 && <span className="queued-images">{pictures === 1 ? "1 image" : `${pictures} images`}</span>}
+                    <button type="button" className="attachment-remove" aria-label={`Remove queued message ${index + 1}`} onClick={() => onUnqueue(message.id)}>
+                      ×
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+          </section>
+        )}
+        {queueFull && written && (
+          <p className="attach-note" role="status">
+            {MAX_QUEUED} messages are waiting, which is the most a conversation holds. Remove one, or wait until Pi has taken the next.
+          </p>
         )}
         {attachments.items.length > 0 && (
           <ul className="attachments" aria-label="Images attached to your next message">
@@ -154,7 +209,7 @@ export function Composer({ canSend, busy, stopping, onSend, onStop, viewing, att
         )}
         {imageInput === false && attachments.items.length > 0 && (
           <p className="attach-note" role="status">
-            The current model is not listed as taking images. Choose another from the model menu in the header.
+            The current model is not listed as taking images. Choose another from the model menu under the message box.
           </p>
         )}
         <div className="box">
@@ -166,7 +221,7 @@ export function Composer({ canSend, busy, stopping, onSend, onStop, viewing, att
             rows={1}
             value={text}
             autoFocus
-            placeholder={busy ? "Pi is working — press Esc to stop" : viewing && attached ? "Ask about what you are viewing…" : "Ask Pi…"}
+            placeholder={busy ? (queueFull ? "Pi is working — the queue is full" : "Pi is working — Enter or Shift+Enter queues, Esc stops") : viewing && attached ? "Ask about what you are viewing…" : "Ask Pi…"}
             aria-label="Message to Pi"
             onChange={(event) => setText(event.target.value)}
             onPaste={(event) => {
@@ -177,9 +232,16 @@ export function Composer({ canSend, busy, stopping, onSend, onStop, viewing, att
               attach(files);
             }}
             onKeyDown={(event) => {
-              // Enter sends; Shift+Enter makes a new line. Ignore Enter while an
-              // input method (e.g. for Japanese) is composing a character.
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              // Enter sends; Shift+Enter makes a new line. While Pi works, both
+              // queue the message, and Option+Enter makes the new line instead.
+              // Ignore Enter while an input method (e.g. for Japanese) is composing a character.
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              if (event.altKey) {
+                event.preventDefault();
+                const el = event.currentTarget;
+                el.setRangeText("\n", el.selectionStart, el.selectionEnd, "end");
+                setText(el.value);
+              } else if (!event.shiftKey || busy) {
                 event.preventDefault();
                 submit();
               }
@@ -208,21 +270,37 @@ export function Composer({ canSend, busy, stopping, onSend, onStop, viewing, att
             </svg>
           </button>
           {busy ? (
-            <button className="btn btn-stop" onClick={onStop} disabled={stopping}>
-              {stopping ? "Stopping…" : "Stop"}
-            </button>
+            <>
+              {written && (
+                <button className="btn btn-quiet btn-queue" onClick={submit} disabled={!sendable} title={queueFull ? `${MAX_QUEUED} messages are already waiting` : "Send this when Pi has finished"}>
+                  Queue
+                </button>
+              )}
+              <button className="btn btn-stop" onClick={onStop} disabled={stopping}>
+                {stopping ? "Stopping…" : "Stop"}
+              </button>
+            </>
           ) : (
             <button className="btn btn-send" onClick={submit} disabled={!sendable} title={uploading ? "Waiting for the images to finish uploading" : undefined}>
               Send
             </button>
           )}
         </div>
+        {settings}
         <div className="hints">
           <span>
-            <kbd>Enter</kbd> send
+            <kbd>Enter</kbd> send, or queue while Pi works
           </span>
           <span>
-            <kbd>Shift</kbd>+<kbd>Enter</kbd> new line
+            {busy ? (
+              <>
+                <kbd>Shift</kbd>+<kbd>Enter</kbd> queue · <kbd>⌥</kbd>+<kbd>Enter</kbd> new line
+              </>
+            ) : (
+              <>
+                <kbd>Shift</kbd>+<kbd>Enter</kbd> new line
+              </>
+            )}
           </span>
           <span>
             <kbd>Esc</kbd> stop

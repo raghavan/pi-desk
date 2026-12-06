@@ -1,7 +1,7 @@
-/** Wording and ordering for the sidebar, the switcher and the knowledge base. Pure functions. */
+/** Wording and ordering for the sidebar and the knowledge base. Pure functions. */
 import { folderName } from "../../shared/folders.ts";
-import { ARTIFACT_KIND_LABEL, primaryFolder, slugify } from "../../shared/hub.ts";
-import type { ArtifactInfo, ArtifactKind, HubState, ThreadActivity, ThreadFolder, ThreadInfo, WorkspaceInfo } from "../../shared/hub.ts";
+import { ARTIFACT_CONTENT_ORDER, ARTIFACT_KIND_LABEL, primaryFolder, slugify } from "../../shared/hub.ts";
+import type { ArtifactContent, ArtifactInfo, HubState, ThreadActivity, ThreadFolder, ThreadInfo, WorkspaceInfo } from "../../shared/hub.ts";
 
 export const ACTIVITY_LABEL: Record<ThreadActivity, string> = {
   asleep: "not running",
@@ -107,22 +107,6 @@ export function visibleThreads(group: SidebarGroup, expanded: boolean, current: 
   return open && !shown.includes(open) ? [...shown, open] : shown;
 }
 
-// ---- the switcher -----------------------------------------------------------------
-
-export type SwitcherItem =
-  | { kind: "thread"; key: string; title: string; sub: string; thread: ThreadInfo }
-  | { kind: "artifact"; key: string; title: string; sub: string; artifact: ArtifactInfo }
-  | { kind: "workspace"; key: string; title: string; sub: string; workspace: WorkspaceInfo }
-  | { kind: "action"; key: string; title: string; sub: string; action: "new-thread" | "library" | "overview" };
-
-export const SWITCHER_GROUP_LABEL: Record<SwitcherItem["kind"], string> = { thread: "THREADS", artifact: "ARTIFACTS", workspace: "NEW THREAD IN", action: "GO TO" };
-
-const ACTIONS: SwitcherItem[] = [
-  { kind: "action", key: "a:new", title: "New thread", sub: "⌘N", action: "new-thread" },
-  { kind: "action", key: "a:overview", title: "Overview of this thread", sub: "context, memory, explainer", action: "overview" },
-  { kind: "action", key: "a:library", title: "Knowledge base", sub: "⌘B", action: "library" },
-];
-
 /** Every word of the query must appear somewhere in the item's text. Case does not matter. */
 function matches(query: string, text: string): boolean {
   const hay = text.toLowerCase();
@@ -133,31 +117,7 @@ function matches(query: string, text: string): boolean {
     .every((word) => hay.includes(word));
 }
 
-const MAX_PER_GROUP = 8;
-
-/** What ⌘K lists for a query: threads, then artifacts, then workspaces, then places to go. */
-export function switcherItems(hub: HubState, artifacts: readonly ArtifactInfo[], query: string, now: number, relative: (iso: string, now: number) => string): SwitcherItem[] {
-  const workspaceName = (id: string | undefined) => hub.workspaces.find((w) => w.id === id)?.name ?? "";
-  const threads = hub.threads
-    .map((thread): SwitcherItem => ({ kind: "thread", key: `t:${thread.id}`, title: thread.title, sub: [workspaceName(thread.workspaceId), threadWhere(thread), ACTIVITY_LABEL[thread.activity], relative(thread.lastActive, now)].filter(Boolean).join(" · "), thread }))
-    .filter((item) => matches(query, `${item.title} ${item.sub}`));
-  const found = artifacts
-    .map((artifact): SwitcherItem => {
-      const owner = hub.threads.find((thread) => thread.id === artifact.threadId)?.title ?? artifact.topic;
-      return { kind: "artifact", key: `f:${artifact.rel}`, title: artifact.title, sub: [ARTIFACT_KIND_LABEL[artifact.kind].toLowerCase(), artifact.detail, `${workspaceName(artifact.workspaceId) || artifact.project} / ${owner}`].filter(Boolean).join(" · "), artifact };
-    })
-    .filter((item) => query.trim() !== "" && matches(query, `${item.title} ${item.sub}`));
-  const workspaces = hub.workspaces
-    .filter((workspace) => workspace.folders.length > 0)
-    .map((workspace): SwitcherItem => ({ kind: "workspace", key: `w:${workspace.id}`, title: workspace.name, sub: workspace.folders.map(folderName).join(", "), workspace }))
-    .filter((item) => query.trim() !== "" && matches(query, `${item.title} ${item.sub}`));
-  const actions = ACTIONS.filter((item) => matches(query, item.title));
-  return [...threads.slice(0, query.trim() === "" ? 12 : MAX_PER_GROUP), ...found.slice(0, MAX_PER_GROUP), ...workspaces.slice(0, 4), ...actions];
-}
-
 // ---- the knowledge base -------------------------------------------------------------
-
-export const KIND_ORDER: readonly ArtifactKind[] = ["explainer", "diagram", "problems", "snapshot", "note"];
 
 export interface LibraryGroup {
   /** "Workspace / thread", or "project / topic" for a work folder no thread owns. */
@@ -171,16 +131,17 @@ export interface LibraryGroup {
 export interface LibraryFilter {
   /** A knowledge base project, or null for all. */
   project: string | null;
-  kind: ArtifactKind | null;
+  /** A content type (video, code…), or null for all. */
+  content: ArtifactContent | null;
   text: string;
 }
 
-/** Artifacts grouped by work folder, the folder with the newest artifact first. */
+/** Artifacts grouped by work folder, the folder with the most recently changed artifact first, and within a folder the most recently changed first. */
 export function libraryGroups(hub: HubState, artifacts: readonly ArtifactInfo[], filter: LibraryFilter): LibraryGroup[] {
   const groups = new Map<string, LibraryGroup>();
   for (const artifact of artifacts) {
     if (filter.project !== null && artifact.project !== filter.project) continue;
-    if (filter.kind !== null && artifact.kind !== filter.kind) continue;
+    if (filter.content !== null && artifact.content !== filter.content) continue;
     if (filter.text.trim() !== "" && !matches(filter.text, `${artifact.title} ${artifact.project} ${artifact.topic} ${artifact.detail ?? ""}`)) continue;
     const key = `${artifact.project}/${artifact.topic}`;
     let group = groups.get(key);
@@ -192,32 +153,43 @@ export function libraryGroups(hub: HubState, artifacts: readonly ArtifactInfo[],
     }
     group.artifacts.push(artifact);
   }
-  for (const group of groups.values()) group.artifacts.sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || b.modified.localeCompare(a.modified));
-  return [...groups.values()];
+  for (const group of groups.values()) group.artifacts.sort((a, b) => b.modified.localeCompare(a.modified));
+  return [...groups.values()].sort((a, b) => (b.artifacts[0]?.modified ?? "").localeCompare(a.artifacts[0]?.modified ?? ""));
 }
 
-/** How many artifacts there are of each kind and in each project, for the filter list. */
-export function libraryCounts(artifacts: readonly ArtifactInfo[]): { projects: Array<{ project: string; count: number }>; kinds: Array<{ kind: ArtifactKind; count: number }> } {
+/** How many artifacts there are of each content type and in each project, for the filter list. */
+export function libraryCounts(artifacts: readonly ArtifactInfo[]): { projects: Array<{ project: string; count: number }>; contents: Array<{ content: ArtifactContent; count: number }> } {
   const projects = new Map<string, number>();
-  const kinds = new Map<ArtifactKind, number>();
+  const contents = new Map<ArtifactContent, number>();
   for (const artifact of artifacts) {
     projects.set(artifact.project, (projects.get(artifact.project) ?? 0) + 1);
-    kinds.set(artifact.kind, (kinds.get(artifact.kind) ?? 0) + 1);
+    contents.set(artifact.content, (contents.get(artifact.content) ?? 0) + 1);
   }
   return {
     projects: [...projects].map(([project, count]) => ({ project, count })).sort((a, b) => b.count - a.count || a.project.localeCompare(b.project)),
-    kinds: KIND_ORDER.filter((kind) => kinds.has(kind)).map((kind) => ({ kind, count: kinds.get(kind) ?? 0 })),
+    contents: ARTIFACT_CONTENT_ORDER.filter((content) => contents.has(content)).map((content) => ({ content, count: contents.get(content) ?? 0 })),
   };
-}
-
-/** The branch a new thread's worktree is offered: "feat/offline-sync". */
-export function suggestedBranch(title: string): string {
-  return title.trim() === "" ? "" : `feat/${slugify(title)}`;
 }
 
 /** The home folder, shortened to "~", where the path starts with one. A guess from the path's shape: the page does not know the home folder. */
 export function tildePath(path: string): string {
   return path.replace(/^\/(?:Users|home)\/[^/]+/, "~");
+}
+
+/**
+ * The thread's lead video: what the artifacts panel shows large, at the top.
+ * The video saved most recently, whether it is an explainer or a plain video file.
+ * It is decided from what is on disk, by time alone, with no model asked. So it is
+ * the same every time you look, and it changes only when a newer video is saved.
+ * A thread with no video has none, and the panel has no hero.
+ */
+export function leadVideo(artifacts: readonly ArtifactInfo[]): ArtifactInfo | undefined {
+  let lead: ArtifactInfo | undefined;
+  for (const artifact of artifacts) {
+    if (artifact.content !== "video" || (artifact.view !== "explainer" && artifact.view !== "video")) continue;
+    if (lead === undefined || artifact.modified > lead.modified) lead = artifact; // on a tie, the one listed first stays
+  }
+  return lead;
 }
 
 /** What changed between two listings: artifacts that are new, or were written again. */

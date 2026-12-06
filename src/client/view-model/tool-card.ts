@@ -124,7 +124,7 @@ export function permissionRemark(decision: GateDecision | undefined): string {
     case "all":
       return "You allowed this, and saved that for all projects.";
     case "auto":
-      return "Changed without asking: auto-approve local is on.";
+      return "Changed without asking.";
     case "local":
       return "Ran without asking, with the internet off.";
     case "saved":
@@ -179,6 +179,13 @@ export function summarizeCall(name: string, args: unknown, cwd: string): CallSum
       const count = splitLines(str(a["content"])).length;
       return { kind: "write", target: path(), note: `${count} ${plural(count, "line")}` };
     }
+    case "kb_search": {
+      const query = str(a["query"]);
+      const project = str(a["project"]);
+      return { kind: "search", target: query === "" ? (project === "" ? "projects" : `files of ${project}`) : JSON.stringify(query), note: `in ${project === "" || query === "" ? "the knowledge base" : `the knowledge base, ${project}`}` };
+    }
+    case "kb_read":
+      return { kind: "read", target: str(a["file"]), note: `knowledge base${lineRange(a["offset"], a["limit"]) ? `, ${lineRange(a["offset"], a["limit"])}` : ""}` };
     default:
       return { kind: "other", target: args === undefined ? "" : clip(JSON.stringify(args), 120), note: "" };
   }

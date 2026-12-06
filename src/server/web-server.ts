@@ -33,7 +33,7 @@ import type { ClientMsg, ServerMsg } from "../shared/protocol.ts";
 import type { Query } from "../shared/queries.ts";
 import type { AgentHost } from "./agent-host.ts";
 import type { BlobStore } from "./blob-store.ts";
-import { KB_MIME, kbFile } from "./knowledge.ts";
+import { KB_MIME, KB_PAGE, kbFile } from "./knowledge.ts";
 import type { ThreadHub } from "./thread-hub.ts";
 
 export const BIND_HOST = "127.0.0.1";
@@ -322,6 +322,11 @@ async function answerQuery(reqId: string, query: Query, context: ClientContext):
         if (!options.hub) throw new Error(NO_HUB);
         data = options.hub.memoryPlaces();
         break;
+      case "memory_file": {
+        const { hub, threadId } = hubAndThread(context);
+        data = hub.memoryText(threadId, query.path);
+        break;
+      }
       case "folder_facts":
         if (!options.hub) throw new Error(NO_HUB);
         data = await options.hub.folderFacts(query.path);
@@ -366,9 +371,21 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
       case "prompt": {
         const threadId = context.threadId();
         if (hub && threadId !== null) hub.prepareForPrompt(threadId);
-        await context.agent().prompt(msg.text, msg.images ?? []);
+        await context.agent().send(msg.text, msg.images ?? []);
         break;
       }
+      case "queue_prompt": {
+        const threadId = context.threadId();
+        if (hub && threadId !== null) hub.prepareForPrompt(threadId);
+        context.agent().enqueue(msg.text, msg.images ?? []);
+        break;
+      }
+      case "unqueue_prompt":
+        context.agent().unqueue(msg.id);
+        break;
+      case "resume_queue":
+        context.agent().resumeQueue();
+        break;
       case "abort":
         await context.agent().abort();
         break;
@@ -574,11 +591,20 @@ function serveBlob(blobs: BlobStore, id: string, req: IncomingMessage, res: Serv
 }
 
 /**
- * One picture, sound or video file from the knowledge base. Only those kinds
- * (see `KB_MIME`), only files really inside it, and nothing the response
+ * One picture, sound, video or page from the knowledge base. Only those kinds
+ * (see `KB_MIME`), only files really inside it, and nothing a picture
  * carries may run: an SVG opened directly is shown with scripts off.
  * `Range` is honoured so that a video can be scrubbed.
+ *
+ * A page (`.html`: a mock, a design study) is the one kind that may run, and
+ * only what is written in the file itself. `sandbox allow-scripts` gives it an
+ * origin of its own, so it cannot read this server's cookie, call it, or touch
+ * the app that frames it; `default-src 'none'` means it loads nothing from
+ * anywhere, this server included, and has no way to send anything out.
  */
+const KB_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+const KB_FILE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
 function serveKbFile(kbRoot: string | undefined, encoded: string, req: IncomingMessage, res: ServerResponse): void {
   let rel: string;
   try {
@@ -598,7 +624,7 @@ function serveKbFile(kbRoot: string | undefined, encoded: string, req: IncomingM
   const headers: Record<string, string | number> = {
     "Content-Type": type,
     "Accept-Ranges": "bytes",
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    "Content-Security-Policy": extname(rel).toLowerCase() === KB_PAGE ? KB_PAGE_CSP : KB_FILE_CSP,
   };
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
   if (range && (range[1] !== "" || range[2] !== "") && size > 0) {

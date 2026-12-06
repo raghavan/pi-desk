@@ -85,11 +85,14 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
       asked++;
       return folder;
     });
+    // "+ folder" is in the project's panel, which the project's name under the message box opens.
+    await inPage("document.querySelector('.composer-settings .project')?.click()");
+    await sleep(200);
     await inPage("document.querySelector('.folder-add')?.click()");
     let chips = "";
     for (let i = 0; i < 50 && !chips.includes("added-folder"); i++) {
       await sleep(100);
-      chips = await inPage<string>("[...document.querySelectorAll('.folder-chip')].map((chip) => chip.getAttribute('title')).join(' | ')").catch(() => "");
+      chips = await inPage<string>("[...document.querySelectorAll('.folder-row')].map((row) => row.getAttribute('title') ?? '').join(' | ')").catch(() => "");
     }
     hooks.answerFolderDialog(null);
     check("Add folder asks the app's dialog once and the chosen folder joins the conversation", asked === 1 && chips.includes("added-folder"), `dialog asked ${asked} time(s); folders: ${chips || "(none)"}`);
@@ -127,12 +130,16 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
 
   try {
     // The UI really loaded and is talking to its server.
+    // Ready is when the settings row is under the message box and the bar shows no status.
+    const isReady = "document.querySelector('.composer-settings') !== null && document.querySelector('.header .status') === null";
     let text = "";
-    for (let i = 0; i < 100 && !/ready/.test(text); i++) {
+    let ready = false;
+    for (let i = 0; i < 100 && !ready; i++) {
       await sleep(100);
+      ready = await inPage<boolean>(isReady).catch(() => false);
       text = await inPage<string>("document.body.innerText").catch(() => "");
     }
-    check("the window shows the Pi Desk UI, connected to its server", /π desk/.test(text) && /ready/.test(text), text.split("\n").slice(0, 4).join(" | "));
+    check("the window shows the Pi Desk UI, connected to its server", ready && /Enter send/.test(text.replace(/\s+/g, " ")), text.split("\n").slice(0, 4).join(" | "));
 
     // The server and the agent are helpers, not apps. (Opened from the Dock, the app
     // once ran them on its own program file; macOS then listed the agent as a second
@@ -144,7 +151,8 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
     if (hooks.withoutProject()) {
       // Started as from the Dock, with no project. Getting this far already shows that no
       // folder dialog was put up: the app is hidden, so a dialog would never be answered.
-      check("started without a project, the app opens a conversation and asks for no folder", /no folder/.test(text) && /Add a folder from the header/.test(text), text.replace(/\s+/g, " ").slice(0, 160));
+      // ("+ folder" itself is in the project's panel; `addFolderCheck` opens it and presses it.)
+      check("started without a project, the app opens a conversation and asks for no folder", /Add a folder under the message box/.test(text), text.replace(/\s+/g, " ").slice(0, 160));
       await addFolderCheck();
       await workspaceCheck();
       writeFileSync(reportFile, `${JSON.stringify(checks, null, 2)}\n`);
@@ -223,8 +231,9 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
     const switched = await hooks.openProject(second);
     const newOrigin = hooks.origin() ?? "";
     let after = "";
-    for (let i = 0; i < 100 && !(after.includes(basename(second)) && /ready/.test(after)); i++) {
+    for (let i = 0, settled = false; i < 100 && !(after.includes(basename(second)) && settled); i++) {
       await sleep(100);
+      settled = await inPage<boolean>(isReady).catch(() => false);
       after = await inPage<string>("document.body.innerText").catch(() => "");
     }
     const oldServer = await net.fetch(`${origin}/`).then((r) => `still answering (${r.status})`, () => "gone");

@@ -8,6 +8,7 @@ import { PROTOCOL_VERSION } from "../../shared/protocol.ts";
 import type { ClientMsg, ServerMsg } from "../../shared/protocol.ts";
 import { appReducer } from "../../shared/state/app-reducer.ts";
 import type { HubState } from "../../shared/hub.ts";
+import { MAX_QUEUED } from "../../shared/state/app-state.ts";
 import type { AppState } from "../../shared/state/app-state.ts";
 
 /** Requests that change something and get a `result`. Reader questions (`query`) are answered separately. */
@@ -114,4 +115,9 @@ export function isBusy(state: UiState): boolean {
 
 export function canPrompt(state: UiState): boolean {
   return state.conn === "open" && state.app?.agent.phase === "ready" && !isBusy(state);
+}
+
+/** May a message be put in the queue? While Pi works, and there is room. */
+export function canQueue(state: UiState): boolean {
+  return state.conn === "open" && state.app?.agent.phase === "ready" && isBusy(state) && state.app.queue.length < MAX_QUEUED;
 }

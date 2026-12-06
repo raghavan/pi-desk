@@ -21,6 +21,10 @@ export interface Connection {
   /** `images` are references from `uploadImage`. */
   prompt(text: string, images?: readonly string[]): void;
   abort(): void;
+  /** Keep a message until Pi has finished what it is doing. */
+  queuePrompt(text: string, images?: readonly string[]): void;
+  unqueuePrompt(id: string): void;
+  resumeQueue(): void;
   restartAgent(): void;
   answerPermission(requestId: string, choice: PermissionChoice): void;
   newSession(): void;
@@ -134,6 +138,9 @@ export function connect(store: Store<UiState, UiAction>, url = defaultUrl()): Co
   return {
     prompt: (text, images = []) => void send(images.length > 0 ? { kind: "prompt", text, images: [...images] } : { kind: "prompt", text }),
     abort: () => void send({ kind: "abort" }),
+    queuePrompt: (text, images = []) => void send(images.length > 0 ? { kind: "queue_prompt", text, images: [...images] } : { kind: "queue_prompt", text }),
+    unqueuePrompt: (id) => void send({ kind: "unqueue_prompt", id }),
+    resumeQueue: () => void send({ kind: "resume_queue" }),
     restartAgent: () => void send({ kind: "restart_agent" }),
     answerPermission: (requestId, choice) => void send({ kind: "permission", requestId, choice }),
     newSession: () => void send({ kind: "new_session" }),

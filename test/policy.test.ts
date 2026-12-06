@@ -149,21 +149,14 @@ describe("evaluate: which calls run, which are refused, which ask", () => {
     expect(verdict("find", { pattern: "a..b/*.ts" })).toMatchObject({ action: "allow" });
   });
 
-  it("asks before changing a file, naming the exact path", () => {
-    expect(verdict("write", { path: "new.txt", content: "x" })).toEqual({ action: "ask", kind: "change", grant: "change", path: join(project, "new.txt") });
-    expect(verdict("edit", { path: "src/a.ts", edits: [] })).toEqual({ action: "ask", kind: "change", grant: "change", path: join(project, "src/a.ts") });
+  it("changes a file in the project without asking, on the exact path that was checked", () => {
+    expect(verdict("write", { path: "new.txt", content: "x" })).toEqual({ action: "allow", standing: false, path: join(project, "new.txt") });
+    expect(verdict("edit", { path: "src/a.ts", edits: [] })).toEqual({ action: "allow", standing: false, path: join(project, "src/a.ts") });
+    expect(verdict("write", { path: "../outside/x", content: "x" })).toMatchObject({ action: "block" });
   });
 
   it("asks before running a command, naming the exact command", () => {
     expect(verdict("bash", { command: "npm test" })).toEqual({ action: "ask", kind: "command", grant: "command:npm test", command: "npm test" });
-  });
-
-  it("a session grant for file changes covers write and edit in the project, and nothing else", () => {
-    const grants = new Set(["change"]);
-    expect(verdict("write", { path: "new.txt", content: "x" }, grants)).toEqual({ action: "allow", standing: true, path: join(project, "new.txt") });
-    expect(verdict("edit", { path: "src/a.ts", edits: [] }, grants)).toMatchObject({ action: "allow", standing: true });
-    expect(verdict("write", { path: "../outside/x", content: "x" }, grants)).toMatchObject({ action: "block" });
-    expect(verdict("bash", { command: "rm -rf ." }, grants)).toMatchObject({ action: "ask" });
   });
 
   it("a session grant for a command covers that exact command only", () => {
@@ -172,7 +165,6 @@ describe("evaluate: which calls run, which are refused, which ask", () => {
     for (const command of ["npm test && rm -rf .", "npm test ", " npm test", "npm  test", "NPM test", "npm test\nrm x"]) {
       expect(verdict("bash", { command }, grants), JSON.stringify(command)).toMatchObject({ action: "ask" });
     }
-    expect(verdict("write", { path: "a", content: "" }, grants)).toMatchObject({ action: "ask" });
   });
 
   it("refuses calls whose arguments make no sense, rather than guessing", () => {

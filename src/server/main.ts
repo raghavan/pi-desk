@@ -123,7 +123,7 @@ if (single) {
       // A thread resumes its own session and nothing else: never "the folder's last one", which may be another thread's.
       launch: (resumeSessionFile) => {
         const resume = resumeSessionFile ?? spec.sessionFile();
-        return buildPiLaunch({ ephemeral: false, continueLast: false, ...(resume !== undefined ? { resumeSessionFile: resume } : {}) });
+        return buildPiLaunch({ ephemeral: false, continueLast: false, kbRoot, ...(resume !== undefined ? { resumeSessionFile: resume } : {}) });
       },
     });
   hub = new ThreadHub({

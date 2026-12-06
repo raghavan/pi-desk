@@ -20,32 +20,34 @@ Status: **all planned phases built** — the agent (Phases 1 to 3), the Mac app 
 (added after the plan), and a conversation can start without a folder and take folders at any time. See
 [PLAN.md](PLAN.md).
 
-## Workspaces and threads
+## Projects and threads
 
 Pi Desk keeps your work in three layers. Each has one job.
 
 | Layer | What it is | Where it lives |
 |---|---|---|
-| Workspace | A project: a name and the folders (repositories) its threads may use | `permissions/workspaces.json` in Pi Desk's settings folder, which Pi's tools and sandboxed commands cannot touch |
+| Project | A name and the folders (repositories) linked to it, which its threads work in. The code and `workspaces.json` call it a workspace | `permissions/workspaces.json` in Pi Desk's settings folder, which Pi's tools and sandboxed commands cannot touch |
 | Thread | One conversation about one feature or question. It has its own Pi session, its own list of folders, and its own Pi process while it is open | Pi's session file, plus a line in `workspaces.json` |
 | Artifacts | What a thread saved: an explainer, diagrams, problems and solutions, snapshots | `<knowledge base>/projects/<project>/work/<topic>/` |
 
-**The sidebar** lists every workspace and its threads. The dot in front of a thread says what its Pi is doing:
+**The sidebar** lists every project and its threads. Drag its right edge to make it wider or narrower
+(double-click the edge for the default width); the width is remembered. The dot in front of a thread says what its Pi is doing:
 green ready, amber working or waiting for your answer (with a "needs you" badge), red crashed, hollow not
 running. A thread keeps working when you look at another one. When more than four are running, the ones that
 are idle and that you are not looking at are stopped; opening one again resumes its session.
 
-**Opening a folder** (`pi-desk` in a folder, or File → Open Folder) puts it in a workspace named after it and
+**Opening a folder** (`pi-desk` in a folder, or File → Open Folder) puts it in a project named after it and
 opens the most recent thread that works in that folder. Sessions Pi already had for the folder appear as
 threads, so nothing from before is lost.
 
-**A new thread** (⌘N) asks for a title, a workspace, and for each of the workspace's folders:
+**A new thread** (⌘N, or the + beside a project) asks nothing. It starts in a project (the one you clicked,
+else the open thread's) and opens straight in the conversation:
 
-| Choice | Meaning |
-|---|---|
-| read and write / read only | May Pi change files there with `write` and `edit`, or only read them. The first writable folder is Pi's working folder |
-| New worktree | For a git repository: the thread gets its own checkout on its own branch, in `../.worktrees/<repo>/<topic>` beside the repository. Two threads in one repository then never touch the same files |
-| Use the folder as it is | Pi works in the folder itself, on whatever is checked out |
+- It uses the folders linked to the project (the project's ⋯ menu, "Link a folder…"). The first is Pi's
+  working folder, read and write; the others are read only. Pi may still read files anywhere else on the
+  computer, except where secrets are kept.
+- Its title is the first line of the first thing you ask in it. Rename it from the bar at the top at any time.
+- A thread that was started and never used is reopened instead of making another empty one.
 
 Pi Desk runs `git worktree add` and nothing else that changes a repository. It never removes a worktree, a
 branch, a session or an artifact: "Archive" (right-click a thread) and "Remove from Pi Desk" only take things
@@ -60,20 +62,29 @@ A branch that exists only on a remote is started from the remote's commits and t
 server with the repository's hooks and file-system monitor switched off and with no network, because Pi can
 write to a repository's `.git` folder and the server is not behind the permission gate.
 
-**The header** of a thread shows its folders as chips: Pi's working folder first (with its branch when it is a
-worktree), then the added folders, each with `read` or `write`. Click that word to switch it, at any time, also
-while Pi is working. The two dashed chips are the knowledge base: the project's notes (read) and the thread's
-own work folder (write), once they exist.
+**The row under the message box** has the project's name on the left. Click it for the thread's folders: Pi's
+working folder first (with its branch when it is a worktree), then the added folders. Pi reads and changes
+files in them without asking. An added folder has a **read only** switch, which can be flipped at any time,
+also while Pi is working. The last two are the knowledge base: the project's notes (always read only) and the
+thread's own work folder, once they exist.
 
-**Overview** (the tab beside Conversation) shows one thread at a glance:
+**Context** (the tab beside Conversation, ⌘B) shows what Pi is working from in the thread you are in. On the
+left, the list:
 
-- the explainer, played scene by scene with captions;
 - how full Pi's context window is. The total is Pi's own figure; the split (system and tools, memory files,
   conversation, files read, other tool results) is an estimate from text length and is labelled as one;
 - the memory files Pi reads by itself in that folder (`AGENTS.md` or `CLAUDE.md` in the folder and above it,
   and in Pi's settings), and the project notes in the knowledge base that Pi may read;
-- the folders in play, with branch and number of changed files;
-- the thread's artifacts.
+- the folders in play, with branch and number of changed files.
+
+Beside it, whichever line you click, opened. A memory file is shown as its text. A part of the context is
+shown as what it is made of: the longest messages, the files read, each tool's results, the largest first. A
+folder is shown as where it is, what Pi may do there, its branch and the files changed since the last commit;
+the thread's own work folder also lists what was saved in it, and is where its place in the knowledge base is
+changed. What the thread has saved is otherwise in the artifacts panel (⌘J), beside the conversation: the
+lead video as one large card, and the rest of the artifacts under it. The lead video is the newest video the
+thread has saved, judged by file time with no model asked: the explainer (played scene by scene with captions)
+when it is newest, else a plain video file. A thread with no video has no large card.
 
 **Artifacts.** Pi Desk has no model, so it asks Pi: "Make explainer", "+ Data flow diagram", "+ Architecture
 diagram" and "+ Problems and solutions" send a message in the thread that names the file to write and its
@@ -92,24 +103,59 @@ sound with the captions. It needs a Python that has the `kokoro` package: put it
 `permissions/settings.json` in Pi Desk's settings folder as `"kokoroPython"`, or in `PI_DESK_KOKORO_PYTHON`. The Python process runs with the network switched off by macOS.
 If Kokoro cannot run, the build fails and says why; no other voice is used.
 
-**The knowledge base** (⌘B) lists every artifact in every work folder, by project and kind. The folder is
+**The artifacts panel** (⌘J) lists artifacts under what they hold, always in this order, the most recently
+changed first within each:
+
+| Heading | What is under it |
+|---|---|
+| Video | An explainer (with or without a finished video beside its script), `.mp4` |
+| Audio | `.wav`, `.m4a`, `.mp3` |
+| Images and diagrams | `.svg`, `.png`, `.jpg`, `.gif`, `.webp`, and a diagram written as text (`.mmd`) |
+| Web pages | `.html` |
+| Documents | `.md` (notes, specs, snapshots, problems and solutions), `.txt` |
+| Code | `.js`, `.ts`, `.tsx`, `.css`, `.py`, `.sh`, `.go`, `.rs`, `.java`, `.kt`, `.swift`, `.rb`, `.c`, `.h`, `.cpp`, `.sql` |
+| Data | `.json`, `.yaml`, `.toml`, `.csv`, `.tsv`, `.xml` |
+
+The type comes from the file's extension; a file of any other kind is not listed. The **Library** (the button under "+ New project" in the
+sidebar, ⇧⌘B) shows what every thread saved: one group per thread, the thread whose artifact changed most
+recently on top, and in each group the artifacts under the same headings, the most recently changed first. A video or a sound file plays in place. A video's card shows a frame of
+it, taken a third of the way in; an explainer's card shows a frame of its finished video, or its first scene's
+picture when there is no video yet.
+
+**The artifacts panel** (⌘J) is a column beside the conversation; drag its left edge to resize it. Close it
+with × or ⌘J and a small tab with the count stays on the window's edge. It stays closed until you open it again
+or Pi saves an artifact, which brings it back showing that artifact. An explainer's
+own pictures, spoken lines and finished video belong to the explainer and are not listed apart from it. The folder is
 `PI_DESK_KB_DIR` if set, else `~/llm-knowledge` if it exists, else `knowledge` in Pi Desk's settings folder.
 It is an ordinary folder on this Mac; Pi Desk sends none of it anywhere. `traces/` folders and hidden files are
 never listed or shown.
 
-**Jump** (⌘K) finds threads, artifacts and workspaces by name. ⌘1 to ⌘9 open the threads in the sidebar from
+**Looking things up in it.** A thread writes in its own work folder and may read its project's notes. For the
+rest of the knowledge base Pi has two tools, which only read:
+
+| Tool | What it does |
+|---|---|
+| `kb_search` | Finds the text files that contain every word of a query, across all projects or in one. With no query it lists the projects, one line about each |
+| `kb_read` | Reads one of those files, or lists a folder's files |
+
+Pi is told the names of the projects when a thread starts, so it knows what is there to ask about. Neither
+tool asks you first: they open nothing outside `projects/`, and never a `traces/` folder, a hidden file, a
+link that leads elsewhere, or `projects/conversations/` (threads that belong to no project stay closed to each
+other). This does not depend on "Read anywhere".
+
+⌘1 to ⌘9 open the threads in the sidebar from
 the top.
 
 **Limits.**
 
-- A read-only folder is closed to the `write` and `edit` tools. A shell command is not confined by it: in "ask
-  every time" you see each command; in "auto-approve local" a command may write to any local file, as before.
+- A read-only folder is closed to the `write` and `edit` tools. A shell command is not confined by it: when
+  Pi asks before every command you see each one; when it asks before internet commands only, a command may write to any local file, as before.
 - The permission mode is kept per working folder, so a thread in a worktree starts in the default mode, not in
   the mode chosen for the repository.
 - Go to definition works in the thread's working folder, not in its added folders.
 - "References" finds callers across the project when the project has a `tsconfig.json`. Without one the
   language server knows only the files it has been shown, and lists the callers in those.
-- The knowledge base view (⌘B) lists the artifacts of the thread you are in. "All threads" there shows every
+- The artifacts panel (⌘J) lists the artifacts of the thread you are in. The Library (⇧⌘B) shows every
   work folder of every project.
 - Two Pi Desk windows share the list of threads. Opening the same thread in both starts two Pi processes on one
   session; do not do that. The list is saved without a lock, so two windows saving in the same instant can
@@ -121,15 +167,21 @@ the top.
 
 ## The header
 
+The bar at the top holds only what you are working on:
+
 | Part | What it does |
 |---|---|
 | Thread title | Click to rename the thread. (With `--demo` or `--ephemeral` there are no threads: the title lists the project's sessions) |
-| Folder chips | The thread's folders and what Pi may do in each. See [Workspaces and threads](#workspaces-and-threads) |
-| Conversation / Overview / Knowledge base | What the main area shows |
-| `context 18% · 105k tokens` | How full the model's context window is, and tokens used this session. Hover for the breakdown. Turns amber at 80% |
-| `ask every time` / `auto-approve local` | Click to choose when Pi asks before it acts, and to see or remove the internet commands you said to always allow. See [What the agent may do](#what-the-agent-may-do) |
-| Model name | Click to choose another model, or how much the current one thinks |
-| Status | `ready`, `working`, `needs your answer`, or what went wrong |
+| Conversation / Context | What the main area shows |
+| Status | `working`, `needs your answer`, or what went wrong. Nothing is shown when Pi is ready |
+
+The settings of a conversation are in a row under the message box:
+
+| Part | What it does |
+|---|---|
+| Project name | Click for the thread's folders, **+ folder**, and "Read anywhere". See [Projects and threads](#projects-and-threads) |
+| `84% full` | Shown only once the model's context window is 80% full. Hover for the breakdown |
+| Model name | Click to choose another model, how much it thinks, and when Pi asks before it acts; also to see or remove the internet commands you said to always allow. The foot of the panel says how full the context is and the tokens used this session. See [What the agent may do](#what-the-agent-may-do) |
 
 A model or thinking level chosen here applies to the session. It does not change your Pi defaults.
 Sessions and the model cannot be changed while Pi is working. Sessions are stored where Pi keeps them.
@@ -138,19 +190,26 @@ Sessions and the model cannot be changed while Pi is working. Sessions are store
 
 | Key | Does |
 |---|---|
-| Enter, ⇧Enter | Send; new line |
+| Enter, ⇧Enter | Send; new line. While Pi works, both queue the message |
+| ⌥Enter | New line, also while Pi works |
 | Esc | Stop the run |
 | ⌘↵, ⇧⌘↵, ⌘D | Answer a permission question: allow once, the lasting answer the question offers (for the session, or always in this project), deny |
-| ⌘K | Jump to a thread, an artifact or a workspace |
 | ⌘N | New thread |
 | ⌘1 to ⌘9 | Open a thread in the sidebar, counted from the top |
-| ⌘B | Show and hide the knowledge base |
-| ⇧⌘S | Show and hide the sidebar |
+| ⌘B | Show and hide the context view |
+| ⇧⌘S | Dock and hide the sidebar. Hidden, it shows while the pointer is at the left edge of the window |
 | ⌘P | Open a file by name |
 | ⌘L | Ask Pi about what the reader shows |
 | ⌘\ | Hide and show the reader |
 
 Pi's replies are drawn as Markdown: headings, lists, code blocks, tables. A file name in a reply opens in the reader.
+
+## Queued messages
+
+You can keep writing while Pi works. A message sent then waits above the message box, and up to three can wait in
+a conversation. Each is sent in turn when Pi finishes a run on its own, also while you look at another thread. Take
+one out with its ×. After Stop, or a run that ends in an error, the queue is paused: choose **Send next**, or send
+something else, and it goes on when that run ends well. The queue is kept while Pi Desk runs, not on disk.
 
 ## Images
 
@@ -183,10 +242,10 @@ A conversation does not need a folder to start, and can take more than one.
 
 | You do | What happens |
 |---|---|
-| Open the app from the Dock or Finder, or run `pi-desk` in your home folder | A conversation opens at once. It asks for no folder; the header says "no folder" |
+| Open the app from the Dock or Finder, or run `pi-desk` in your home folder | A conversation opens at once. It asks for no folder |
 | Run `pi-desk` inside a project | The conversation has that project as its folder, as before |
-| Press **+ folder** in the header, or **File → Add Folder to Conversation… (⇧⌘O)** | The Mac's folder dialog opens. The folder you choose is added to the conversation |
-| Press the × on a folder in the header | The folder is removed |
+| Click the project's name under the message box and press **+ folder**, or **File → Add Folder to Conversation… (⇧⌘O)** | The Mac's folder dialog opens. The folder you choose is added to the conversation |
+| Press the × on a folder under the message box | The folder is removed |
 
 Folders can be added and removed at any point, also while Pi is working: the change counts from Pi's next step.
 
@@ -217,7 +276,7 @@ output the agent read on the way. Pi may also contact that provider to renew you
 and them; this app cannot see or change it.
 
 Commands you approve can use the network too (`npm install`, `curl`). You are shown each command before it runs.
-In "auto-approve local" mode, commands you are not shown run with the internet switched off.
+When Pi asks before internet commands only, commands you are not shown run with the internet switched off.
 
 | Part of the app | What stops it reaching the network | How that is checked |
 |---|---|---|
@@ -268,8 +327,9 @@ file open at a time, and loads only the project that file belongs to.
 | Tool | Rule |
 |---|---|
 | `read`, `ls`, `grep`, `find` | Run without asking, inside the project folder only |
-| `write`, `edit` | Ask first. "Allow for the session" covers all later file changes in the project |
+| `write`, `edit` | Run without asking, inside the project folder only. The card shows the change. A folder added as read only is refused |
 | `bash` | Asks first, showing the whole command. "Allow for the session" covers that exact command only |
+| `kb_search`, `kb_read` | Run without asking. They read text files of the knowledge base's projects and nothing else |
 | Anything else, and any path outside the project | Blocked. You are not asked |
 
 Session permissions live in the Pi process's memory: restarting the agent or the server clears them.
@@ -279,7 +339,7 @@ Read it before allowing it.
 
 ### Read anywhere
 
-Off by default. Switch it on in the header's permission menu ("Reading"), once for every project and thread.
+Off by default. Switch it on in the project's panel under the message box, once for every project and thread.
 
 | | Off | On |
 |---|---|---|
@@ -301,17 +361,17 @@ What stays closed with it on:
   inside it instead. `ls` of it is allowed, since it shows names only.
 
 Limits: the list goes by names. A secret in a file called `notes.txt` is read like any other file. What Pi
-reads is sent to the model as part of the conversation. A shell command is not judged by this rule: in "ask
-every time" you see each command, in "auto-approve local" it can read any file.
+reads is sent to the model as part of the conversation. A shell command is not judged by this rule: when Pi asks before
+every command you see each one; when it asks before internet commands only, a command can read any file.
 
 The reader opens the same files Pi may read, so a file Pi read elsewhere can be clicked and looked at.
 
-### Auto-approve local
+### Asking before internet commands only
 
-That table is the mode called **ask every time**, which every project starts in. The header has a second mode,
-**auto-approve local**, for when you only want to be asked about what leaves this Mac. Mac only.
+In that table Pi asks before **every command**, which is how every project starts. The model's panel under the message box ("Pi asks before") has a second choice,
+**internet commands only**, for when you only want to be asked about what leaves this Mac. Mac only.
 
-| What Pi does | Rule in auto-approve local |
+| What Pi does | Rule with "internet commands only" |
 |---|---|
 | Reads, and file changes in the project and added folders | Run without asking |
 | A command that does not look like it needs the internet | Runs without asking, **with the internet switched off**. It can still reach `localhost` |
@@ -326,7 +386,7 @@ A saved "always" covers a command line only when every part of it is saved (`cd 
 by `npm install`; `npm install && node x.js` is not, because the second part would run with the internet too).
 
 The mode is remembered per project. Saved answers and modes are in `permissions/permissions.json` in Pi Desk's
-settings folder (`~/Library/Application Support/Pi Desk`); no tool of Pi's may write to that `permissions` folder. The header menu lists the
+settings folder (`~/Library/Application Support/Pi Desk`); no tool of Pi's may write to that `permissions` folder. The model's panel lists the
 saved answers and removes them, and can make the current mode the one new projects start in.
 
 **What this mode does not protect.** Read this before switching it on.
@@ -365,7 +425,7 @@ The Pi Desk app opens on that folder and the terminal is free again. `Enter` sen
   cannot be a project: the agent can read everything in its project without asking. Run there with no folder
   named, `pi-desk` opens a conversation without a folder instead (see [Folders](#folders)).
 - It reopens the project's last session. `pi-desk --new` starts with a new one instead; the session menu in
-  the header switches at any time.
+  the permission menu switches at any time.
 - **File → Open Folder… (⌘O)** and **File → Open Recent** switch the window to another project.
 - Each `pi-desk` starts its own app instance, so several projects can be open side by side.
 - `pi-desk --browser` runs the server in the terminal and uses a browser tab instead of the app.
@@ -484,6 +544,7 @@ src/pi-extension/     code Pi loads into its own process
   internet.ts         which commands reach the internet, read from their names (pure)
   sandbox.ts          the macOS sandbox profile that switches the internet off for a command
   bash-tool.ts        Pi's `bash`, run the way the gate decided: as usual, or inside the sandbox
+  kb-tools.ts         `kb_search` and `kb_read`: looking things up in the knowledge base, read only
 src/demo/             a stand-in for Pi that replays a recording (`npm run demo`)
 src/client/     browser
   net/                WebSocket with reconnect; image upload

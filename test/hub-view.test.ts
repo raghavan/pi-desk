@@ -1,10 +1,47 @@
 import { describe, expect, it } from "vitest";
-import { freshArtifacts, numberedThreads, sidebarGroups, switcherItems, threadWhere, visibleThreads } from "../src/client/view-model/hub.ts";
+import { freshArtifacts, leadVideo, libraryCounts, libraryGroups, numberedThreads, sidebarGroups, threadWhere, visibleThreads } from "../src/client/view-model/hub.ts";
+import { artifactContentOf, artifactsByContent } from "../src/shared/hub.ts";
 import type { ArtifactInfo, HubState, ThreadInfo } from "../src/shared/hub.ts";
 
-const artifact = (rel: string, modified: string): ArtifactInfo => ({ path: `/kb/${rel}`, rel, kind: "diagram", title: rel, modified, project: "p", topic: "t", view: "image" });
+const artifact = (rel: string, modified: string): ArtifactInfo => ({ path: `/kb/${rel}`, rel, kind: "diagram", content: "image", title: rel, modified, project: "p", topic: "t", view: "image" });
 const thread = (id: string, workspaceId: string, extra: Partial<ThreadInfo> = {}): ThreadInfo => ({ id, workspaceId, title: `Thread ${id}`, created: "2026-01-01T00:00:00Z", lastActive: "2026-01-01T00:00:00Z", folders: [], memory: { project: workspaceId }, activity: "asleep", ...extra });
 const hub = (threads: ThreadInfo[]): HubState => ({ workspaces: [{ id: "a", name: "A", folders: ["/a"], kbProject: "a" }, { id: "b", name: "B", folders: [], kbProject: "b" }], threads, archived: [], kbRoot: "/kb", folderDialog: false });
+
+describe("artifacts by content type", () => {
+  it("puts them under their types in a fixed order, the most recently changed first, and leaves empty types out", () => {
+    const of = (rel: string, content: ArtifactInfo["content"], modified: string): ArtifactInfo => ({ ...artifact(rel, modified), content });
+    const list = [of("notes.md", "document", "5"), of("run.py", "code", "4"), of("old.mp4", "video", "1"), of("flow.svg", "image", "3"), of("new.mp4", "video", "2"), of("rows.csv", "data", "6")];
+    expect(artifactsByContent(list).map((group) => [group.content, group.artifacts.map((a) => a.rel)])).toEqual([
+      ["video", ["new.mp4", "old.mp4"]],
+      ["image", ["flow.svg"]],
+      ["document", ["notes.md"]],
+      ["code", ["run.py"]],
+      ["data", ["rows.csv"]],
+    ]);
+    expect(libraryCounts(list).contents).toEqual([{ content: "video", count: 2 }, { content: "image", count: 1 }, { content: "document", count: 1 }, { content: "code", count: 1 }, { content: "data", count: 1 }]);
+    // The library: one group per work folder, by time alone. The folder that changed last is on top, its newest artifact first.
+    const inFolder = (topic: string, item: ArtifactInfo): ArtifactInfo => ({ ...item, topic });
+    const groups = libraryGroups({ threads: [], workspaces: [] } as unknown as HubState, [inFolder("a", of("a.mp4", "video", "1")), inFolder("b", of("b.md", "document", "2")), inFolder("a", of("a.csv", "data", "3"))], { project: null, content: null, text: "" });
+    expect(groups.map((group) => [group.title, group.artifacts.map((a) => a.rel)])).toEqual([["a", ["a.csv", "a.mp4"]], ["b", ["b.md"]]]);
+    expect(artifactContentOf(".PY")).toBe("code");
+    expect(artifactContentOf(".zip")).toBeUndefined();
+  });
+});
+
+describe("the artifacts panel: the lead video", () => {
+  const video = (rel: string, modified: string, kind: ArtifactInfo["kind"] = "note"): ArtifactInfo => ({ ...artifact(rel, modified), kind, content: "video", view: kind === "explainer" ? "explainer" : "video" });
+  it("is the video saved last, explainer or not, and there is none without a video", () => {
+    expect(leadVideo([artifact("flow.svg", "9")])).toBeUndefined();
+    expect(leadVideo([])).toBeUndefined();
+    // No explainer: the plain video leads.
+    expect(leadVideo([artifact("flow.svg", "9"), video("demo.mp4", "2")])?.rel).toBe("demo.mp4");
+    // Both: whichever is newer, in either order.
+    const explainer = video("explainer/script.json", "3", "explainer");
+    expect(leadVideo([explainer, video("demo.mp4", "2")])?.rel).toBe("explainer/script.json");
+    expect(leadVideo([video("demo.mp4", "4"), explainer])?.rel).toBe("demo.mp4");
+    expect(leadVideo([explainer, video("demo.mp4", "4")])?.rel).toBe("demo.mp4");
+  });
+});
 
 describe("the artifacts panel: what counts as new", () => {
   it("is nothing on the first look, then whatever was added or written again", () => {
@@ -17,7 +54,7 @@ describe("the artifacts panel: what counts as new", () => {
   });
 });
 
-describe("the sidebar and the switcher", () => {
+describe("the sidebar", () => {
   it("numbers the threads the way the sidebar draws them", () => {
     const threads = [thread("1", "a"), thread("2", "b"), ...Array.from({ length: 8 }, (_, i) => thread(`a${i}`, "a"))];
     const state = hub(threads);
@@ -45,11 +82,4 @@ describe("the sidebar and the switcher", () => {
     expect(threadWhere(thread("1", "a", { folders: [{ path: "/lib", role: "extra", access: "write" }] }))).toBe("1 added folder");
   });
 
-  it("finds threads by every word, and artifacts only when asked", () => {
-    const state = hub([thread("1", "a", { title: "Offline save queue" }), thread("2", "b", { title: "Reading progress" })]);
-    const relative = () => "";
-    expect(switcherItems(state, [artifact("flow.svg", "1")], "", 0, relative).map((i) => i.kind)).toEqual(["thread", "thread", "action", "action", "action"]);
-    expect(switcherItems(state, [artifact("flow.svg", "1")], "queue offline", 0, relative).map((i) => i.title)).toEqual(["Offline save queue"]);
-    expect(switcherItems(state, [artifact("flow.svg", "1")], "flow", 0, relative).map((i) => i.kind)).toEqual(["artifact"]);
-  });
 });

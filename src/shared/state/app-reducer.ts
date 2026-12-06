@@ -14,6 +14,7 @@
  *  - Only `agent_settled` means "idle". `agent_end` closes one low-level run,
  *    but Pi may still retry, compact, or process queued messages.
  */
+import { CONTEXT_MESSAGE_TYPE } from "../folders.ts";
 import { parseImageRef } from "../images.ts";
 import type { ImageRef } from "../images.ts";
 import type { PiAssistantUpdate, PiEvent, PiMessage } from "../pi-records.ts";
@@ -49,6 +50,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, folders: action.folders };
     case "permission_setup":
       return { ...state, permissionSetup: action.setup };
+    case "queue_changed":
+      return { ...state, queue: action.queue, queuePaused: action.paused };
     case "pi_event":
       return reducePiEvent(state, action.event);
     case "session_usage":
@@ -170,7 +173,7 @@ function reducePiEvent(state: AppState, event: PiEvent): AppState {
     case "agent_end": // not "done" — see agent_settled
     case "turn_start":
     case "turn_end": // message_end already delivered the content
-    case "queue_update": // Phase 4: steering / follow-up queue
+    case "queue_update": // Pi's own queue, which we do not use: ours is `AppState.queue`, kept by the host
     case "entry_appended":
     case "summarization_retry_scheduled":
     case "summarization_retry_attempt_start":
@@ -216,7 +219,12 @@ function onMessageEnd(state: AppState, message: PiMessage): AppState {
     const final = userItem("", message);
     const index = findLastIndex(state.timeline, (it) => it.kind === "user" && it.ts !== undefined && it.ts === final.ts);
     if (index === -1) return pushItem(state, (id) => ({ ...final, id }));
-    return replaceAt(state, index, (it) => ({ ...final, id: it.id }));
+    // Keep a note already attached (it arrives after the prompt, so normally there is none yet).
+    return replaceAt(state, index, (it) => ({ ...final, id: it.id, ...(it.kind === "user" && it.note !== undefined ? { note: it.note } : {}) }));
+  }
+  if (message.role === "custom") {
+    const timeline = withContextNote(state.timeline, message);
+    return timeline === state.timeline ? state : { ...state, timeline };
   }
   if (message.role === "toolResult") {
     // Says the same as `tool_execution_end`. Applying both keeps the card right
@@ -290,11 +298,12 @@ function applyUpdate(blocks: Block[], update: PiAssistantUpdate): Block[] {
 
 function loadHistory(state: AppState, messages: PiMessage[], isStreaming: boolean): AppState {
   let nextId = state.nextId;
-  const timeline: TimelineItem[] = [];
+  let timeline: TimelineItem[] = [];
   const runs: ToolRun[] = [];
   for (const message of messages) {
     if (message.role === "user") timeline.push(userItem(`m${nextId++}`, message));
     else if (message.role === "assistant") timeline.push(finalAssistant(`m${nextId++}`, message));
+    else if (message.role === "custom") timeline = withContextNote(timeline, message);
     else if (message.role === "toolResult") {
       const run = toolRunFromMessage(message);
       if (run) runs.push(run);
@@ -315,6 +324,23 @@ function loadHistory(state: AppState, messages: PiMessage[], isStreaming: boolea
 // ---- converting Pi messages -----------------------------------------------
 // Message *content* is not covered by the boundary validator (it only checks
 // `role`), so these converters look before they leap.
+
+/**
+ * Pi Desk's context message (the note about added folders and memory, see `prompt-context.ts`) follows the
+ * prompt it was given with. It is drawn on that prompt, as labels, and not as a message of its own.
+ * Any other custom message, or one with no prompt before it, changes nothing.
+ */
+function withContextNote(timeline: TimelineItem[], message: PiMessage): TimelineItem[] {
+  const m = message as { customType?: unknown; content?: unknown };
+  if (m.customType !== CONTEXT_MESSAGE_TYPE) return timeline;
+  const note = typeof m.content === "string" ? m.content : textOfUserContent(m.content);
+  if (note === "") return timeline;
+  const index = findLastIndex(timeline, (it) => it.kind === "user");
+  if (index === -1) return timeline;
+  const prompt = timeline[index] as UserItem;
+  if (prompt.note === note) return timeline;
+  return [...timeline.slice(0, index), { ...prompt, note }, ...timeline.slice(index + 1)];
+}
 
 function userItem(id: string, message: PiMessage): UserItem {
   const content = (message as { content?: unknown }).content;

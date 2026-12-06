@@ -4,7 +4,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ALLOWED_TOOLS } from "../pi-extension/policy.ts";
+import { KB_ROOT_ENV } from "../pi-extension/kb-tools.ts";
+import { ALLOWED_TOOLS, KB_TOOLS } from "../pi-extension/policy.ts";
 
 export interface PiLaunch {
   command: string;
@@ -19,23 +20,41 @@ export interface PiLaunchOptions {
   resumeSessionFile?: string;
   /** With no file to resume: continue the project's most recent session (Pi's `--continue`) rather than start an empty one. */
   continueLast?: boolean;
+  /** The knowledge base. With it, Pi gets the two tools that look things up there (`kb_search`, `kb_read`). */
+  kbRoot?: string;
 }
 
 const PERMISSION_GATE = fileURLToPath(new URL("../pi-extension/permission-gate.ts", import.meta.url));
 
 /**
- * What stands between the model and your machine. Three independent layers:
+ * What Pi is allowed to load and offer. Four layers that narrow what the model
+ * can reach:
  *  1. `--tools` offers the model only the tools the policy knows; `--no-mcp`
  *     keeps MCP servers and their tools out entirely.
  *  2. `--no-extensions` loads no extension but ours. An extension runs with
  *     full rights inside Pi and could switch tools back on or answer for you,
  *     so none is loaded that this app did not put there.
- *  3. The permission gate (passed explicitly, which `--no-extensions` still
+ *  3. `--no-approve`: files a project folder brings for Pi (`.pi/settings.json`,
+ *     `.pi/SYSTEM.md`, project skills and prompts) are not loaded. In RPC mode
+ *     Pi cannot ask about project trust, so the decision is made here, every
+ *     time, instead of depending on what was once saved in `~/.pi/agent/trust.json`
+ *     (Pi's guidance for runs that cannot show its trust prompt). With Pi's
+ *     default settings this is what happened anyway. `--no-themes`: themes
+ *     colour Pi's terminal, which Pi Desk does not use.
+ *  4. The permission gate (passed explicitly, which `--no-extensions` still
  *     honours) checks every tool call before it runs: project folder only,
  *     and your permission before a file change or a command.
+ *
+ * What these are not: an operating-system boundary. Pi, the gate and the
+ * reading tools run with your user's rights, and a command you allow runs as
+ * you. Only a command run without asking ("auto-approve local") is put in
+ * macOS's sandbox, and that only takes the internet and a few files away (see
+ * `sandbox.ts`). Pi's own guidance is that real isolation comes from running
+ * Pi in a container, VM or separate account; this layering reduces what the
+ * model is offered, it does not make hostile code safe to run.
  */
-function safetyArgs(): string[] {
-  return ["--tools", ALLOWED_TOOLS.join(","), "--no-mcp", "--no-extensions", "--extension", PERMISSION_GATE];
+function safetyArgs(kb: boolean): string[] {
+  return ["--tools", [...ALLOWED_TOOLS, ...(kb ? KB_TOOLS : [])].join(","), "--no-mcp", "--no-extensions", "--no-approve", "--no-themes", "--extension", PERMISSION_GATE];
 }
 
 /** Path of the `pi` CLI inside the locally installed, version-pinned package. */
@@ -49,7 +68,8 @@ export function resolvePiCli(): string {
 }
 
 export function buildPiLaunch(options: PiLaunchOptions): PiLaunch {
-  const args = [resolvePiCli(), "--mode", "rpc", ...safetyArgs()];
+  const kb = options.kbRoot !== undefined && options.kbRoot !== "";
+  const args = [resolvePiCli(), "--mode", "rpc", ...safetyArgs(kb)];
   if (options.ephemeral) args.push("--no-session");
   else if (options.resumeSessionFile && existsSync(options.resumeSessionFile)) args.push("--session", options.resumeSessionFile);
   else if (options.continueLast) args.push("--continue");
@@ -59,7 +79,7 @@ export function buildPiLaunch(options: PiLaunchOptions): PiLaunch {
     args,
     // PI_OFFLINE stops Pi's startup calls to pi.dev (version check, model
     // catalog refresh). Model inference is then the only outbound traffic.
-    env: { ...process.env, PI_OFFLINE: "1" },
+    env: { ...process.env, PI_OFFLINE: "1", ...(kb ? { [KB_ROOT_ENV]: options.kbRoot } : {}) },
   };
 }
 

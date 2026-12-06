@@ -11,7 +11,7 @@ import { FileService } from "./file-service.ts";
 import { withoutNetwork } from "./no-network.ts";
 
 /** The questions about files and code. Questions about sessions and models go to the agent host. */
-export type ReaderQuery = Exclude<Query, { type: "sessions" | "models" | "overview" | "artifacts" | "artifact" | "explainer" | "folder_facts" | "memory_places" }>;
+export type ReaderQuery = Exclude<Query, { type: "sessions" | "models" | "overview" | "artifacts" | "artifact" | "explainer" | "folder_facts" | "memory_places" | "memory_file" }>;
 
 /** A reference list longer than this is cut: nobody reads that many, and each costs a line lookup. */
 export const MAX_REFERENCES = 300;

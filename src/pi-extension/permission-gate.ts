@@ -24,10 +24,12 @@ import type { GateDecision, PermissionAsk, PermissionChoice } from "../shared/pe
 import { registerBash } from "./bash-tool.ts";
 import type { BashPlan } from "./bash-tool.ts";
 import { FOLDERS_FILE_ENV, readFolderList } from "./folder-list.ts";
+import { KB_ROOT_ENV, registerKbTools } from "./kb-tools.ts";
 import type { FolderList } from "./folder-list.ts";
 import { PERMISSIONS_FILE_ENV, readPermissionSettings } from "./permission-settings.ts";
 import type { PermissionSettings } from "./permission-settings.ts";
 import { evaluate } from "./policy.ts";
+import { registerPromptContext } from "./prompt-context.ts";
 import { sandboxAvailable, sandboxProfile } from "./sandbox.ts";
 
 /** The parts of Pi's event and context this gate uses. Tests pass plain objects of this shape. */
@@ -41,6 +43,12 @@ export interface GateEvent {
 export interface GateContext {
   cwd: string;
   hasUI: boolean;
+  /**
+   * Pi's mode (`ctx.mode`). The questions and reports below are encoded for Pi Desk, which runs Pi in RPC mode;
+   * anywhere else (the terminal UI) nobody could read them, so the gate neither asks nor reports there.
+   * Absent (tests) counts as RPC.
+   */
+  mode?: string;
   /** Aborted when the user stops the run; dismisses an open question. */
   signal?: AbortSignal | undefined;
   ui: {
@@ -84,7 +92,9 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
   const grantsBySession = new Map<string, Set<string>>();
 
   return async function gate(event, ctx) {
+    const forPiDesk = ctx.mode === undefined || ctx.mode === "rpc";
     const report = (decision: GateDecision) => {
+      if (!forPiDesk) return;
       try {
         ctx.ui.setStatus(DECISION_STATUS_KEY, encodeDecision({ toolCallId: event.toolCallId, decision }));
       } catch {
@@ -117,19 +127,17 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
       };
       if (verdict.action === "allow") {
         if (verdict.auto === "local") return run("local", true);
-        if (verdict.auto === "change") return run("auto");
         if (verdict.auto === "saved") return run("saved");
         return run(verdict.standing ? "standing" : verdict.outside ? "outside" : null);
       }
 
-      if (!ctx.hasUI) {
+      if (!ctx.hasUI || !forPiDesk) {
         report("blocked");
         return { block: true, reason: "This call needs the user's permission and there is no way to ask." };
       }
       const asking = { toolCallId: event.toolCallId, toolName: event.toolName };
       let ask: PermissionAsk;
-      if (verdict.kind === "change") ask = { ...asking, kind: "change", path: verdict.path };
-      else if (verdict.kind === "command") ask = { ...asking, kind: "command", command: verdict.command };
+      if (verdict.kind === "command") ask = { ...asking, kind: "command", command: verdict.command };
       else {
         // An answer can be saved only when there is something to save, and never for a command that sends things out.
         const choices: PermissionChoice[] = verdict.publish || verdict.rules.length === 0 ? ["once", "deny"] : ["once", "project", "all", "deny"];
@@ -163,8 +171,16 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
 export default function permissionGate(pi: ExtensionAPI): void {
   // `bash` is replaced by one that runs a call only as the gate said to (see `bash-tool.ts`).
   const bash = registerBash(pi);
+  // Looking things up in the knowledge base, when the server said where it is.
+  const kbRoot = process.env[KB_ROOT_ENV];
+  if (kbRoot !== undefined && kbRoot !== "") registerKbTools(pi, kbRoot);
   const gate = createGate({ onBash: bash.plan });
   pi.on("tool_call", (event, ctx) => gate(event, ctx));
+  // The note the server left for the next prompt (added folders, the thread's memory), as a context message.
+  registerPromptContext(pi);
   // Proof of life for the app, sent only after the handler above is registered.
-  pi.on("session_start", (_event, ctx) => ctx.ui.setStatus(GATE_STATUS_KEY, GATE_READY));
+  // Only in RPC mode, where Pi Desk reads it; anywhere else it would be a stray line in a status bar.
+  pi.on("session_start", (_event, ctx) => {
+    if (ctx.mode === "rpc") ctx.ui.setStatus(GATE_STATUS_KEY, GATE_READY);
+  });
 }

@@ -22,6 +22,14 @@ describe("parseClientMsg", () => {
     expect(parseClientMsg('{"kind":"resync"}')).toEqual({ kind: "resync" });
   });
 
+  it("accepts the queue's three intents, with the same limits as a prompt", () => {
+    expect(parseClientMsg('{"kind":"queue_prompt","reqId":"c1","text":"later"}')).toEqual({ kind: "queue_prompt", reqId: "c1", text: "later" });
+    expect(parseClientMsg('{"kind":"unqueue_prompt","reqId":"c2","id":"q1"}')).toEqual({ kind: "unqueue_prompt", reqId: "c2", id: "q1" });
+    expect(parseClientMsg('{"kind":"resume_queue","reqId":"c3"}')).toEqual({ kind: "resume_queue", reqId: "c3" });
+    expect(parseClientMsg('{"kind":"queue_prompt","reqId":"c1","text":"  "}')).toBeNull();
+    expect(parseClientMsg('{"kind":"unqueue_prompt","reqId":"c2"}')).toBeNull();
+  });
+
   it("drops unknown fields rather than passing them on", () => {
     expect(parseClientMsg('{"kind":"abort","reqId":"c2","type":"bash","command":"rm -rf /"}')).toEqual({ kind: "abort", reqId: "c2" });
   });

@@ -125,11 +125,11 @@ describe("what the policy allows once a folder is added", () => {
   const env = () => ({ cwd: project, home, folders: [other], sealed: [dirname(listFile)] });
   const none = new Set<string>();
 
-  it("reads there without asking, and asks before a change, exactly as in the project", () => {
+  it("reads and changes files there without asking, exactly as in the project", () => {
     expect(evaluate("read", { path: join(other, "lib.ts") }, env(), none)).toEqual({ action: "allow", standing: false, path: join(other, "lib.ts") });
     expect(evaluate("grep", { pattern: "x", path: other }, env(), none)).toMatchObject({ action: "allow" });
-    expect(evaluate("edit", { path: join(other, "lib.ts"), edits: [] }, env(), none)).toMatchObject({ action: "ask", kind: "change", path: join(other, "lib.ts") });
-    expect(evaluate("write", { path: join(other, "new.md"), content: "x" }, env(), none)).toMatchObject({ action: "ask", kind: "change" });
+    expect(evaluate("edit", { path: join(other, "lib.ts"), edits: [] }, env(), none)).toEqual({ action: "allow", standing: false, path: join(other, "lib.ts") });
+    expect(evaluate("write", { path: join(other, "new.md"), content: "x" }, env(), none)).toMatchObject({ action: "allow" });
   });
 
   it("still blocks everywhere else, and tells Pi the user can add a folder", () => {
@@ -238,7 +238,7 @@ describe("the agent host and added folders", () => {
       ...(options.noFolder ? { noFolder: true } : {}),
       ...(options.store ? { folderStore: options.store } : {}),
     });
-    const prompts = () => spawner.children[0]!.received.filter((c) => c.type === "prompt").map((c) => String(c["message"]));
+    const prompts = () => spawner.children[0]!.told;
     return { agent, seen, prompts, ...spawner };
   }
 

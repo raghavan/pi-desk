@@ -17,7 +17,7 @@ import { parseQuery } from "./queries.ts";
 import type { Query } from "./queries.ts";
 import type { AppAction, AppState } from "./state/app-state.ts";
 
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 
 export type ServerMsg =
   | { kind: "snapshot"; protocol: number; seq: number; state: AppState }
@@ -41,6 +41,12 @@ export type ClientMsg =
    */
   | { kind: "prompt"; reqId: string; text: string; images?: string[] }
   | { kind: "abort"; reqId: string }
+  /** Like `prompt`, but kept until Pi finishes what it is doing. Refused when the queue is full. */
+  | { kind: "queue_prompt"; reqId: string; text: string; images?: string[] }
+  /** Take one message out of the queue. */
+  | { kind: "unqueue_prompt"; reqId: string; id: string }
+  /** Send the next queued message now, after the queue stopped (Pi must be idle). */
+  | { kind: "resume_queue"; reqId: string }
   | { kind: "restart_agent"; reqId: string }
   /** The user's answer to an open question from the permission gate. */
   | { kind: "permission"; reqId: string; requestId: string; choice: PermissionChoice }
@@ -127,14 +133,22 @@ export function parseClientMsg(raw: string): ClientMsg | null {
   const reqId = value["reqId"];
   if (typeof reqId !== "string" || reqId.length === 0 || reqId.length > 100) return null;
   switch (value["kind"]) {
-    case "prompt": {
+    case "unqueue_prompt": {
+      const id = shortString(value["id"], 40);
+      return id === null ? null : { kind: "unqueue_prompt", reqId, id };
+    }
+    case "resume_queue":
+      return { kind: "resume_queue", reqId };
+    case "prompt":
+    case "queue_prompt": {
+      const kind = value["kind"];
       const text = value["text"];
       if (typeof text !== "string" || text.length > MAX_PROMPT_CHARS) return null;
       const images = value["images"] ?? [];
       if (!Array.isArray(images) || images.length > MAX_IMAGES_PER_PROMPT || !images.every(isBlobId)) return null;
       if (new Set(images).size !== images.length) return null;
       if (text.trim() === "" && images.length === 0) return null;
-      return images.length > 0 ? { kind: "prompt", reqId, text, images } : { kind: "prompt", reqId, text };
+      return images.length > 0 ? { kind, reqId, text, images } : { kind, reqId, text };
     }
     case "abort":
       return { kind: "abort", reqId };

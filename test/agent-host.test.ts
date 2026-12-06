@@ -213,6 +213,124 @@ describe("AgentHost", () => {
     await host.stop();
     expect(host.getState().agent).toEqual({ phase: "stopped" });
   });
+  describe("queue", () => {
+    /** A Pi that also ends a run when told to: `finish(child)` settles it the way Pi does when it is done. */
+    const finish = (child: FakeChild, extra: Record<string, unknown> = {}) => {
+      child.emitRecord({ type: "message_end", message: assistantMessage("Hello", extra) });
+      child.emitRecord({ type: "agent_settled", aborted: false });
+    };
+    const prompts = (child: FakeChild) => child.received.filter((c) => c.type === "prompt").map((c) => c["message"]);
+    const working = async () => {
+      const made = makeHost();
+      await made.host.start();
+      await made.host.prompt("first");
+      await until(() => made.host.getState().run.phase === "running");
+      return made;
+    };
+
+    it("holds messages while Pi works and sends them one at a time, oldest first, as each run ends", async () => {
+      const { host, children } = await working();
+      const client = replica(host);
+      host.enqueue("second");
+      host.enqueue("third");
+      expect(host.getState().queue.map((m) => m.text)).toEqual(["second", "third"]);
+      expect(prompts(children[0]!)).toEqual(["first"]); // nothing reaches Pi while it works
+
+      finish(children[0]!);
+      await until(() => host.getState().run.phase === "running");
+      expect(prompts(children[0]!)).toEqual(["first", "second"]);
+      expect(host.getState().queue.map((m) => m.text)).toEqual(["third"]);
+
+      finish(children[0]!);
+      await until(() => prompts(children[0]!).length === 3);
+      expect(prompts(children[0]!)).toEqual(["first", "second", "third"]);
+      expect(host.getState().queue).toEqual([]);
+      expect(client.state()).toEqual(host.getState());
+    });
+
+    it("does not send a queued message into the gap between a prompt and the start of its run", async () => {
+      const { host, children } = makeHost((child) => {
+        healthy(child);
+        const usual = child.onCommand!;
+        // A Pi that takes the prompt and says nothing yet.
+        child.onCommand = (c: Command) => (c.type === "prompt" ? undefined : usual(c));
+      });
+      await host.start();
+      void host.prompt("first");
+      host.enqueue("second");
+      // A page that has not heard of the first one yet sends another as if Pi were idle: it waits too.
+      await host.send("third");
+      await flush();
+      expect(prompts(children[0]!)).toEqual(["first"]);
+      expect(host.getState()).toMatchObject({ queue: [{ text: "second" }, { text: "third" }], queuePaused: false });
+    });
+
+    it("takes three messages and refuses a fourth", async () => {
+      const { host } = await working();
+      for (const text of ["a", "b", "c"]) host.enqueue(text);
+      expect(() => host.enqueue("d")).toThrow(HostError);
+      expect(host.getState().queue.map((m) => m.text)).toEqual(["a", "b", "c"]);
+      // Room again once one is removed.
+      host.unqueue(host.getState().queue[1]!.id);
+      host.enqueue("d");
+      expect(host.getState().queue.map((m) => m.text)).toEqual(["a", "c", "d"]);
+      expect(() => host.unqueue("q999")).toThrow(HostError);
+    });
+
+    it("waits for you after Stop, and goes on when told to", async () => {
+      const { host, children } = await working();
+      host.enqueue("second");
+      await host.abort();
+      await flush();
+      expect(host.getState()).toMatchObject({ queuePaused: true, run: { phase: "idle" } });
+      expect(prompts(children[0]!)).toEqual(["first"]);
+
+      host.resumeQueue();
+      await until(() => host.getState().run.phase === "running");
+      expect(prompts(children[0]!)).toEqual(["first", "second"]);
+      expect(host.getState()).toMatchObject({ queue: [], queuePaused: false });
+    });
+
+    it("waits after a run that ended in an error; a later run that ends well sets it going again", async () => {
+      const { host, children } = await working();
+      host.enqueue("second");
+      finish(children[0]!, { stopReason: "error", errorMessage: "no credit" });
+      await flush();
+      expect(host.getState().queuePaused).toBe(true);
+      expect(prompts(children[0]!)).toEqual(["first"]);
+
+      await host.prompt("try again");
+      await until(() => host.getState().run.phase === "running");
+      finish(children[0]!);
+      await until(() => prompts(children[0]!).length === 3);
+      expect(prompts(children[0]!)).toEqual(["first", "try again", "second"]);
+    });
+
+    it("sends at once when Pi turns out to be idle, and refuses to resume while it works", async () => {
+      const { host, children } = makeHost();
+      await host.start();
+      host.enqueue("hello");
+      await until(() => host.getState().run.phase === "running");
+      expect(prompts(children[0]!)).toEqual(["hello"]);
+      expect(host.getState().queue).toEqual([]);
+      expect(() => host.resumeQueue()).toThrow(HostError);
+    });
+
+    it("keeps what is waiting when Pi dies, and does not send it to the new process unasked", async () => {
+      const { host, children } = await working();
+      host.enqueue("second");
+      children[0]!.exit(1, null);
+      await until(() => host.getState().agent.phase === "crashed");
+      await host.restart();
+      await flush();
+      expect(host.getState()).toMatchObject({ queuePaused: true, agent: { phase: "ready" } });
+      expect(prompts(children[1]!)).toEqual([]);
+      host.resumeQueue();
+      await until(() => prompts(children[1]!).length === 1);
+      expect(prompts(children[1]!)).toEqual(["second"]);
+    });
+  });
+
   describe("permission gate", () => {
     const ask = (id: string, payload: Record<string, unknown>) => ({
       type: "extension_ui_request",

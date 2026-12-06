@@ -10,29 +10,40 @@ import { parseViewing } from "../../shared/viewing.ts";
 import type { Connection } from "../net/connection.ts";
 import type { UiState } from "../state/ui-reducer.ts";
 import { groupModels, relativeTime, sessionTitle, usageSummary } from "../view-model/header.ts";
-import { folderLabel, tildePath } from "../view-model/hub.ts";
+import { folderLabel, threadWhere, tildePath } from "../view-model/hub.ts";
 import { plural } from "../view-model/tool-card.ts";
 
-type Open = "sessions" | "model" | "permissions" | null;
+type Open = "project" | "model" | null;
 
 /**
- * The folders added to this conversation, and the way to add one. In the Mac
- * app the button opens the Mac's folder dialog. In a browser there is no such
- * dialog to ask, so the button turns into a box for the folder's path.
+ * The folders of a conversation that is not in a hub: Pi's working folder,
+ * the ones added to it, and the way to add one. In the Mac app the button
+ * opens the Mac's folder dialog. In a browser there is no such dialog to ask,
+ * so the button turns into a box for the folder's path.
  */
-function Folders({ folders, dialog, connection }: { folders: string[]; dialog: boolean; connection: Connection }) {
+function Folders({ project, folders, dialog, connection }: { project: string | null; folders: string[]; dialog: boolean; connection: Connection }) {
   return (
-    <span className="folders">
+    <>
+      <p className="panel-heading">Folders</p>
+      {project !== null && (
+        <div className="folder-row" title={`${project}\nPi's working folder`}>
+          <span className="folder-row-name">{folderName(project)}</span>
+          <span className="panel-sub folder-row-path">{tildePath(project)}</span>
+        </div>
+      )}
       {folders.map((folder) => (
-        <span key={folder} className="folder-chip" title={folder}>
-          {folderName(folder)}
+        <div key={folder} className="folder-row" title={folder}>
+          <span className="folder-row-name">{folderName(folder)}</span>
+          <span className="panel-sub folder-row-path">{tildePath(folder)}</span>
           <button type="button" className="folder-remove" aria-label={`Remove ${folder} from this conversation`} title="Remove from this conversation" onClick={() => connection.removeFolder(folder)}>
             ×
           </button>
-        </span>
+        </div>
       ))}
-      <AddFolder dialog={dialog} connection={connection} />
-    </span>
+      <div className="folder-row">
+        <AddFolder dialog={dialog} connection={connection} />
+      </div>
+    </>
   );
 }
 
@@ -78,51 +89,54 @@ function AddFolder({ dialog, connection }: { dialog: boolean; connection: Connec
 }
 
 /**
- * The folders of a thread, each with what Pi may do there. Pi's working
- * folder comes first and is always writable. An added folder can be switched
- * between "read" and "write" at any time, also while Pi is working, and
- * removed. The knowledge base folders are shown and cannot be removed.
+ * The folders of a thread, listed in the project's panel. Pi reads and
+ * changes files in all of them without asking, so nothing is said about that.
+ * The exception is said: an added folder can be made "read only" at any time,
+ * also while Pi is working, and the project's notes in the knowledge base
+ * always are.
  */
 function ThreadFolders({ thread, dialog, connection }: { thread: ThreadInfo; dialog: boolean; connection: Connection }) {
   return (
-    <span className="folders">
+    <>
+      <p className="panel-heading">Folders</p>
       {thread.folders.map((folder) => {
         const label = folderLabel(folder);
         const where = `${tildePath(folder.path)}${folder.worktree ? `\nA worktree of ${tildePath(folder.worktree.repo)}` : ""}`;
-        if (folder.role === "notes" || folder.role === "work") {
-          return (
-            <span key={folder.path} className="folder-chip folder-chip-kb" title={`${where}\n${folder.role === "notes" ? "The project's notes in the knowledge base. Pi may read them." : "This thread's place in the knowledge base. Pi may save artifacts here."}`}>
-              {label} <span className="folder-access">{folder.access}</span>
-            </span>
-          );
-        }
+        const what = folder.role === "primary" ? "\nPi's working folder" : folder.role === "notes" ? "\nThe project's notes in the knowledge base. Pi may read them." : folder.role === "work" ? "\nThis thread's place in the knowledge base. Pi saves artifacts here." : "";
+        const readOnly = folder.access === "read";
         return (
-          <span key={folder.path} className={`folder-chip${folder.role === "primary" ? " folder-chip-primary" : ""}`} title={`${where}${folder.role === "primary" ? "\nPi's working folder" : ""}`}>
-            {label}
-            {folder.worktree && <span className="folder-branch">{folder.worktree.branch}</span>}
-            {folder.role === "primary" ? (
-              <span className="folder-access">write</span>
-            ) : (
+          <div key={folder.path} className="folder-row" title={`${where}${what}`}>
+            <span className="folder-row-name">
+              {label}
+              {folder.worktree && <span className="folder-branch">{folder.worktree.branch}</span>}
+            </span>
+            <span className="panel-sub folder-row-path">{tildePath(folder.path)}</span>
+            {folder.role === "notes" && <span className="folder-access on">read only</span>}
+            {folder.role === "extra" && (
               <>
                 <button
                   type="button"
-                  className="folder-access folder-access-button"
-                  aria-label={`${label}: Pi may ${folder.access === "write" ? "read and change" : "only read"} it. Switch to ${folder.access === "write" ? "read only" : "read and write"}.`}
-                  title={folder.access === "write" ? "Pi may change files here. Click to make it read only." : "Pi may only read here. Click to let it change files."}
-                  onClick={() => void connection.call({ kind: "set_folder_access", path: folder.path, access: folder.access === "write" ? "read" : "write" }).catch(() => undefined)}
+                  role="switch"
+                  aria-checked={readOnly}
+                  className={`folder-access folder-access-button${readOnly ? " on" : ""}`}
+                  aria-label={`${label}: read only`}
+                  title={readOnly ? "Pi may only read here. Click to let it change files." : "Pi may change files here. Click to make it read only."}
+                  onClick={() => void connection.call({ kind: "set_folder_access", path: folder.path, access: readOnly ? "write" : "read" }).catch(() => undefined)}
                 >
-                  {folder.access}
+                  read only
                 </button>
                 <button type="button" className="folder-remove" aria-label={`Remove ${label} from this thread`} title="Remove from this thread" onClick={() => connection.removeFolder(folder.path)}>
                   ×
                 </button>
               </>
             )}
-          </span>
+          </div>
         );
       })}
-      <AddFolder dialog={dialog} connection={connection} />
-    </span>
+      <div className="folder-row">
+        <AddFolder dialog={dialog} connection={connection} />
+      </div>
+    </>
   );
 }
 
@@ -163,7 +177,8 @@ function ThreadTitle({ thread, connection }: { thread: ThreadInfo; connection: C
   );
 }
 
-export type HubView = "conversation" | "overview" | "library";
+/** The open thread's conversation, its knowledge base, or the library: what every thread saved. */
+export type HubView = "conversation" | "library" | "everything";
 
 /** What the header shows when the server has workspaces and threads. */
 export interface HeaderChrome {
@@ -175,12 +190,15 @@ export interface HeaderChrome {
   onToggleSidebar: () => void;
 }
 
+/**
+ * The bar at the top: what you are working on, and what Pi is doing when it
+ * is not simply ready. The settings of a conversation are under the message
+ * box: see ComposerSettings.
+ */
 export function Header({ ui, connection, busy, chrome }: { ui: UiState; connection: Connection; busy: boolean; chrome?: HeaderChrome | undefined }) {
   const app = ui.app;
   const status = statusOf(ui);
-  const model = app?.session?.model;
-  const usage = usageSummary(app?.usage ?? null);
-  const [open, setOpen] = useState<Open>(null);
+  const [open, setOpen] = useState(false);
   const ready = ui.conn === "open" && app?.agent.phase === "ready";
 
   // What this session is about: its name, or the first thing you asked in it.
@@ -194,80 +212,105 @@ export function Header({ ui, connection, busy, chrome }: { ui: UiState; connecti
           <button type="button" className="header-button sidebar-toggle" aria-label={chrome.sidebarShown ? "Hide the sidebar" : "Show the sidebar"} aria-pressed={chrome.sidebarShown} title="Show or hide the sidebar (⌘⇧S)" onClick={chrome.onToggleSidebar}>
             ☰
           </button>
-          {!chrome.sidebarShown && <span className="brand">π desk</span>}
-          {chrome.thread && <span className="project">{chrome.hub.workspaces.find((w) => w.id === chrome.thread?.workspaceId)?.name ?? ""}</span>}
-          {chrome.thread && <ThreadTitle thread={chrome.thread} connection={connection} />}
-          {ready && chrome.thread && chrome.view !== "library" && <ThreadFolders thread={chrome.thread} dialog={chrome.hub.folderDialog} connection={connection} />}
-        </>
-      ) : (
-        <>
-          <span className="brand">π desk</span>
-          <span className="project" title={app?.project.noFolder ? "This conversation has no project folder. Add folders as you need them." : app?.project.cwd}>
-            {app ? (app.project.noFolder ? "no folder" : shortPath(app.project.cwd)) : ""}
-          </span>
-          {ready && app && <Folders folders={app.folders} dialog={app.project.folderDialog === true} connection={connection} />}
-          {ready && (
-            <Dropdown label={title === "" ? "new session" : title} title="Sessions of this project" className="session-button" open={open === "sessions"} onToggle={() => setOpen(open === "sessions" ? null : "sessions")} onClose={() => setOpen(null)}>
-              <SessionMenu connection={connection} busy={busy} onDone={() => setOpen(null)} />
-            </Dropdown>
+          {chrome.view === "everything" ? (
+            <span className="header-button thread-title library-title">Library</span>
+          ) : (
+            chrome.thread && <ThreadTitle thread={chrome.thread} connection={connection} />
           )}
         </>
+      ) : (
+        ready && (
+          <Dropdown label={title === "" ? "new session" : title} title="Sessions of this project" className="session-button" open={open} onToggle={() => setOpen(!open)} onClose={() => setOpen(false)}>
+            <SessionMenu connection={connection} busy={busy} onDone={() => setOpen(false)} />
+          </Dropdown>
+        )
       )}
       <span className="spacer" />
-      {chrome && (
+      {/* The tabs are the open thread's; the library belongs to no thread. */}
+      {chrome && chrome.view !== "everything" && (
         <span className="segmented view-tabs" role="group" aria-label="View">
           <button type="button" aria-pressed={chrome.view === "conversation"} className={chrome.view === "conversation" ? "current" : ""} onClick={() => chrome.onView("conversation")}>
             Conversation
           </button>
-          <button type="button" aria-pressed={chrome.view === "overview"} className={chrome.view === "overview" ? "current" : ""} disabled={!chrome.thread} onClick={() => chrome.onView("overview")}>
-            Overview
-          </button>
           <button type="button" aria-pressed={chrome.view === "library"} className={chrome.view === "library" ? "current" : ""} onClick={() => chrome.onView("library")}>
-            Knowledge base
+            Context
           </button>
         </span>
       )}
-      {usage.text !== "" && (
-        <span className={`usage${usage.percent !== null && usage.percent >= 80 ? " usage-high" : ""}`} title={usage.detail}>
-          {usage.text}
+      {status.tone !== "ok" && (
+        <span className={`status status-${status.tone}`} role="status">
+          <span className="dot" aria-hidden="true" />
+          {status.label}
         </span>
       )}
-      {ready && app && (
-        <Dropdown
-          label={MODE_LABEL[app.permissionSetup.mode]}
-          title="When Pi asks before it acts"
-          className={`mode mode-${app.permissionSetup.mode}`}
-          align="right"
-          open={open === "permissions"}
-          onToggle={() => setOpen(open === "permissions" ? null : "permissions")}
-          onClose={() => setOpen(null)}
-        >
-          <PermissionMenu setup={app.permissionSetup} connection={connection} />
-        </Dropdown>
-      )}
-      {model && ready && (
-        <Dropdown
-          label={`${model.name}${app?.session?.thinkingLevel && app.session.thinkingLevel !== "off" ? ` · ${app.session.thinkingLevel}` : ""}`}
-          title={`${model.provider}/${model.id} — choose the model and how much it thinks`}
-          className="model"
-          align="right"
-          open={open === "model"}
-          onToggle={() => setOpen(open === "model" ? null : "model")}
-          onClose={() => setOpen(null)}
-        >
-          <ModelMenu connection={connection} busy={busy} thinkingLevel={app?.session?.thinkingLevel ?? "off"} onDone={() => setOpen(null)} />
-        </Dropdown>
-      )}
-      <span className={`status status-${status.tone}`}>
-        <span className="dot" aria-hidden="true" />
-        {status.label}
-      </span>
     </header>
   );
 }
 
-/** A header button with a panel under it. Closes on Esc and on a click anywhere else. */
-function Dropdown(props: { label: string; title: string; className: string; align?: "right"; open: boolean; onToggle: () => void; onClose: () => void; children: ReactNode }) {
+/** From this much of the context window on, the row under the message box says how full it is. */
+const USAGE_SHOWN_FROM = 80;
+
+/**
+ * The settings of a conversation, in one quiet line under the message box:
+ * the project on the left, the model on the right. Each opens a panel. The
+ * project's has the folders Pi works in; the model's has the models, how much
+ * it thinks, and when Pi asks before it acts. How full the context is shows
+ * only when it is nearly full.
+ */
+export function ComposerSettings({ ui, connection, busy, chrome }: { ui: UiState; connection: Connection; busy: boolean; chrome?: HeaderChrome | undefined }) {
+  const app = ui.app;
+  const [open, setOpen] = useState<Open>(null);
+  if (ui.conn !== "open" || !app || app.agent.phase !== "ready") return null;
+  const model = app.session?.model;
+  const usage = usageSummary(app.usage ?? null);
+  const thinking = app.session?.thinkingLevel;
+  const thread = chrome?.thread ?? null;
+  const project = chrome ? (thread ? (chrome.hub.workspaces.find((workspace) => workspace.id === thread.workspaceId)?.name ?? threadWhere(thread)) : "") : app.project.noFolder ? "no folder" : folderName(app.project.cwd);
+  return (
+    <div className="composer-settings">
+      {project !== "" && (
+        <Dropdown label={project} title="The project, and the folders Pi works in" className="project" plain up open={open === "project"} onToggle={() => setOpen(open === "project" ? null : "project")} onClose={() => setOpen(null)}>
+          {thread ? (
+            <ThreadFolders thread={thread} dialog={chrome?.hub.folderDialog === true} connection={connection} />
+          ) : (
+            <Folders project={app.project.noFolder ? null : app.project.cwd} folders={app.folders} dialog={app.project.folderDialog === true} connection={connection} />
+          )}
+          <ReadAnywhere setup={app.permissionSetup} connection={connection} />
+        </Dropdown>
+      )}
+      <span className="spacer" />
+      {usage.percent !== null && usage.percent >= USAGE_SHOWN_FROM && (
+        <span className="usage usage-high" title={usage.detail}>
+          {Math.round(usage.percent)}% full
+        </span>
+      )}
+      {model && (
+        <Dropdown
+          label={model.name}
+          title={`${model.provider}/${model.id} — choose the model, how much it thinks, and when Pi asks`}
+          className="model"
+          plain
+          align="right"
+          up
+          open={open === "model"}
+          onToggle={() => setOpen(open === "model" ? null : "model")}
+          onClose={() => setOpen(null)}
+        >
+          <ModelMenu connection={connection} busy={busy} thinkingLevel={thinking ?? "off"} onDone={() => setOpen(null)} />
+          <PermissionMenu setup={app.permissionSetup} connection={connection} />
+          {usage.text !== "" && (
+            <p className="panel-note panel-usage" title={usage.detail}>
+              {usage.text}
+            </p>
+          )}
+        </Dropdown>
+      )}
+    </div>
+  );
+}
+
+/** A button with a panel under it, or over it with `up`. `plain` leaves the ▾ off. Closes on Esc and on a click anywhere else. */
+function Dropdown(props: { label: string; title: string; className: string; align?: "right"; up?: boolean; plain?: boolean; open: boolean; onToggle: () => void; onClose: () => void; children: ReactNode }) {
   const root = useRef<HTMLSpanElement>(null);
   const { open, onClose } = props;
   useEffect(() => {
@@ -291,9 +334,9 @@ function Dropdown(props: { label: string; title: string; className: string; alig
     <span className="dropdown" ref={root}>
       <button type="button" className={`header-button ${props.className}`} title={props.title} aria-haspopup="true" aria-expanded={open} onClick={props.onToggle}>
         <span className="header-button-label">{props.label}</span>
-        <span aria-hidden="true"> ▾</span>
+        {!props.plain && <span aria-hidden="true"> ▾</span>}
       </button>
-      {open && <div className={`panel${props.align === "right" ? " panel-right" : ""}`}>{props.children}</div>}
+      {open && <div className={`panel${props.align === "right" ? " panel-right" : ""}${props.up ? " panel-up" : ""}`}>{props.children}</div>}
     </span>
   );
 }
@@ -406,20 +449,20 @@ function ModelMenu({ connection, busy, thinkingLevel, onDone }: { connection: Co
   );
 }
 
-const MODE_LABEL: Record<PermissionMode, string> = { ask: "ask every time", "auto-local": "auto-approve local" };
-
 const MODES: ReadonlyArray<{ mode: PermissionMode; name: string; what: string }> = [
-  { mode: "ask", name: "Ask every time", what: "Every file change and every command waits for your answer." },
+  { mode: "ask", name: "Every command", what: "Each command waits for your answer." },
   {
     mode: "auto-local",
-    name: "Auto-approve local",
-    what: "File changes and commands run without asking. Commands run with the internet off; one that needs the internet waits for your answer.",
+    name: "Internet commands only",
+    what: "Other commands run without asking, with the internet off.",
   },
 ];
 
 /**
- * How this project asks, and what was saved. The mode can be changed while Pi
- * is working: the gate reads it before every tool call.
+ * When Pi asks before it acts, and what was saved. Reading and changing files
+ * in the thread's folders is never asked about, so the choice is about
+ * commands. It can be changed while Pi is working: the gate reads it before
+ * every tool call.
  */
 function PermissionMenu({ setup, connection }: { setup: PermissionSetup; connection: Connection }) {
   const saved: Array<{ scope: RuleScope; rule: string }> = [
@@ -427,8 +470,8 @@ function PermissionMenu({ setup, connection }: { setup: PermissionSetup; connect
     ...setup.globalRules.map((rule) => ({ scope: "all" as const, rule })),
   ];
   return (
-    <>
-      <p className="panel-heading">This project</p>
+    <div className="panel-section" role="group" aria-label="Pi asks before">
+      <p className="panel-heading">Pi asks before</p>
       {MODES.map(({ mode, name, what }) => (
         <button
           key={mode}
@@ -436,6 +479,7 @@ function PermissionMenu({ setup, connection }: { setup: PermissionSetup; connect
           className={`panel-row panel-wrap${setup.mode === mode ? " current" : ""}`}
           aria-pressed={setup.mode === mode}
           disabled={setup.mode === mode || (mode === "auto-local" && !setup.autoAvailable)}
+          title={mode === "auto-local" && !setup.autoAvailable ? "This needs macOS's sandbox, which is not available here." : undefined}
           onClick={() => connection.setPermissionMode(mode)}
         >
           <span className="panel-main">
@@ -445,13 +489,37 @@ function PermissionMenu({ setup, connection }: { setup: PermissionSetup; connect
           <span className="panel-sub">{what}</span>
         </button>
       ))}
-      {!setup.autoAvailable && <p className="panel-note">Auto-approve local needs macOS's sandbox, which is not available here.</p>}
       {setup.autoAvailable && setup.defaultMode !== setup.mode && (
         <button type="button" className="panel-row panel-default" onClick={() => connection.setPermissionMode(setup.mode, true)}>
-          Start new projects with "{MODE_LABEL[setup.mode]}" too
+          Start new projects this way too
         </button>
       )}
-      <p className="panel-heading">Reading</p>
+      {saved.length > 0 && (
+        <>
+          <p className="panel-heading">Always allowed to use the internet</p>
+          <div className="panel-list">
+            {saved.map(({ scope, rule }) => (
+              <div key={`${scope}:${rule}`} className="rule-row">
+                <code className="rule-text" title={describeRule(rule)}>
+                  {describeRule(rule)}
+                </code>
+                <span className="panel-sub">{scope === "project" ? "this project" : "all projects"}</span>
+                <button type="button" className="folder-remove" aria-label={`Stop always allowing ${describeRule(rule)}`} title="Stop always allowing this" onClick={() => connection.removePermissionRule(scope, rule)}>
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** "Read anywhere": whether the reading tools may leave the thread's folders. It sits with the folders, in the project's panel. */
+function ReadAnywhere({ setup, connection }: { setup: PermissionSetup; connection: Connection }) {
+  return (
+    <div className="panel-section">
       <button
         type="button"
         className={`panel-row panel-wrap${setup.readAnywhere ? " current" : ""}`}
@@ -464,27 +532,10 @@ function PermissionMenu({ setup, connection }: { setup: PermissionSetup; connect
           <span className="panel-sub"> · {setup.readAnywhere ? "on" : "off"}</span>
         </span>
         <span className="panel-sub">
-          {setup.readAnywhere
-            ? "Pi may read files outside this thread's folders without asking, in every thread. Places that hold keys and logins stay closed. It may change files only in the thread's folders."
-            : "Pi reads only in this thread's folders. Switch on to let it read any file on this Mac, except places that hold keys and logins."}
+          {setup.readAnywhere ? "Pi may read files outside these folders, in every thread. Places that hold keys and logins stay closed." : "Pi reads only in these folders."}
         </span>
       </button>
-      <p className="panel-heading">Always allowed to use the internet</p>
-      {saved.length === 0 && <p className="panel-note">Nothing saved. Answer "Always allow" when Pi asks about an internet command.</p>}
-      <div className="panel-list">
-        {saved.map(({ scope, rule }) => (
-          <div key={`${scope}:${rule}`} className="rule-row">
-            <code className="rule-text" title={describeRule(rule)}>
-              {describeRule(rule)}
-            </code>
-            <span className="panel-sub">{scope === "project" ? "this project" : "all projects"}</span>
-            <button type="button" className="folder-remove" aria-label={`Stop always allowing ${describeRule(rule)}`} title="Stop always allowing this" onClick={() => connection.removePermissionRule(scope, rule)}>
-              ×
-            </button>
-          </div>
-        ))}
-      </div>
-    </>
+    </div>
   );
 }
 
@@ -513,9 +564,4 @@ function statusOf(ui: UiState): { tone: "ok" | "busy" | "bad" | "muted"; label: 
     case "compacting":
       return { tone: "busy", label: "compacting" };
   }
-}
-
-function shortPath(path: string): string {
-  const parts = path.split("/").filter(Boolean);
-  return parts.length <= 2 ? path : `…/${parts.slice(-2).join("/")}`;
 }

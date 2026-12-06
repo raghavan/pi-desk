@@ -24,9 +24,10 @@ import type { PermissionSettings, SettingsChange } from "../pi-extension/permiss
 import { sandboxAvailable } from "../pi-extension/sandbox.ts";
 import { formatFolderNote, formatMemoryNote, parsePromptNotes } from "../shared/folders.ts";
 import type { MemoryPaths } from "../shared/folders.ts";
-import { initialAppState } from "../shared/state/app-state.ts";
+import { contextFileFor, writePromptContext } from "../pi-extension/prompt-context.ts";
+import { MAX_QUEUED, initialAppState } from "../shared/state/app-state.ts";
 import type { ModelsAnswer, SessionSummary } from "../shared/queries.ts";
-import type { AppAction, AppState, SessionInfo, SessionUsage } from "../shared/state/app-state.ts";
+import type { AppAction, AppState, QueuedMessage, SessionInfo, SessionUsage } from "../shared/state/app-state.ts";
 import type { PiLaunch } from "./pi-launch.ts";
 import { listStoredSessions } from "./session-list.ts";
 import type { StoredSession } from "./session-list.ts";
@@ -104,6 +105,10 @@ export class AgentHost {
   private memoryTold = "";
   /** The session the current list belongs to. */
   private foldersSession: string | null = null;
+  /** For the ids of queued messages. */
+  private nextQueued = 1;
+  /** A prompt is on its way to Pi and its run has not started yet: Pi is not idle, whatever `run` says. */
+  private awaitingRun = false;
 
   /** Image bytes, kept out of the state. The web server serves them and takes uploads into it. */
   readonly blobs: BlobStore;
@@ -238,19 +243,118 @@ export class AgentHost {
       if (!image) throw new HostError("An attached image is no longer available. Attach it again.");
       return { type: "image" as const, data: image.bytes.toString("base64"), mimeType: image.mimeType };
     });
-    // Pi cannot see the list of added folders. When it has changed since Pi was last told, the prompt says so first.
+    // Pi cannot see the list of added folders. When it has changed since Pi was last told, it is told with this prompt.
     const folders = JSON.stringify(this.state.folders);
     const tell = folders !== this.foldersTold && !(this.state.folders.length === 0 && this.foldersTold === "");
     // Nor what those folders are for. The ones that are its memory are named, after the list.
     const memory = this.options.memory?.() ?? {};
     const memoryKey = memory.work === undefined && memory.notes === undefined ? "" : JSON.stringify([memory.work ?? null, memory.notes ?? null]);
     const tellMemory = memoryKey !== this.memoryTold; // also when it had one and has none now
-    const noted = tellMemory ? formatMemoryNote(memory, text, true) : text;
-    const message = tell ? formatFolderNote(this.state.folders, noted) : noted;
+    const memoryNote = tellMemory ? formatMemoryNote(memory, "", true) : "";
+    const note = tell ? formatFolderNote(this.state.folders, memoryNote) : memoryNote;
+    // The note is not put into what you typed: it is left for the gate, which hands it to Pi as a context
+    // message when the run starts (`prompt-context.ts`). The prompt goes to Pi exactly as written. A note
+    // is always written, "" when there is nothing to say, so no older one can be handed over by mistake.
+    const contextFile = this.options.foldersFile === undefined ? undefined : contextFileFor(this.options.foldersFile);
+    const sessionId = this.state.session?.sessionId;
+    const canTell = contextFile !== undefined && sessionId !== undefined;
+    if (canTell) writePromptContext(contextFile, sessionId, note);
     // Pi itself rejects a prompt sent while it is streaming; we do not second-guess it here.
-    await pi.request({ type: "prompt", message, ...(images.length > 0 ? { images } : {}) });
+    const before = this.awaitingRun;
+    this.awaitingRun = true;
+    let started = true;
+    try {
+      const answer: { disposition?: string } | undefined = await pi.request({ type: "prompt", message: text, ...(images.length > 0 ? { images } : {}) });
+      // An extension took the prompt, or Pi kept it for later: no run of its own is coming.
+      if (answer?.disposition !== undefined && answer.disposition !== "started") {
+        this.awaitingRun = false;
+        started = false;
+      }
+    } catch (err) {
+      this.awaitingRun = before; // a refusal says nothing about a prompt sent earlier
+      throw err;
+    }
+    // Told only when a run started, which is when the gate hands the note over.
+    if (!canTell || !started) return;
     if (tell) this.foldersTold = folders;
     if (tellMemory) this.memoryTold = memoryKey;
+  }
+
+  // ---- the queue: messages written while Pi works -----------------------------
+  //
+  // Kept here and not in Pi's own follow-up queue, so that one message can be
+  // taken out again, images go along, and each is sent as an ordinary prompt
+  // (with the folder note it may need). The next one goes out when Pi finishes
+  // a run on its own. After Stop, or a failure, the queue waits for the user.
+
+  /**
+   * What the page sends as a message. The page may be a moment behind: if Pi is
+   * working after all, or a prompt is on its way to it, the message is queued
+   * rather than refused by Pi.
+   */
+  async send(text: string, imageRefs: readonly string[] = []): Promise<void> {
+    if (this.awaitingRun || this.state.run.phase !== "idle") return this.enqueue(text, imageRefs);
+    await this.prompt(text, imageRefs);
+  }
+
+  /** Keep a message for later. If Pi is in fact idle (the page was a moment behind), it is sent at once. */
+  enqueue(text: string, imageRefs: readonly string[] = []): void {
+    this.readyPi();
+    if (this.state.queue.length >= MAX_QUEUED) throw new HostError(`${MAX_QUEUED} messages are already waiting. Remove one, or wait until Pi has taken the next.`);
+    const images = imageRefs.map((ref) => {
+      const image = this.blobs.get(ref);
+      if (!image) throw new HostError("An attached image is no longer available. Attach it again.");
+      return { ref, mimeType: image.mimeType, bytes: image.bytes.length };
+    });
+    const queued: QueuedMessage = { id: `q${this.nextQueued++}`, text, ...(images.length > 0 ? { images } : {}) };
+    this.setQueue([...this.state.queue, queued], this.state.queuePaused);
+    if (!this.state.queuePaused) this.sendNextQueued();
+  }
+
+  unqueue(id: string): void {
+    if (!this.state.queue.some((m) => m.id === id)) throw new HostError("That message is no longer waiting: Pi has taken it.");
+    this.setQueue(
+      this.state.queue.filter((m) => m.id !== id),
+      this.state.queuePaused,
+    );
+  }
+
+  /** Go on after the queue stopped: send the next message now. */
+  resumeQueue(): void {
+    this.idlePi();
+    this.setQueue(this.state.queue, false);
+    this.sendNextQueued();
+  }
+
+  private setQueue(queue: QueuedMessage[], paused: boolean): void {
+    paused = paused && queue.length > 0; // an empty queue is not waiting for anybody
+    if (queue === this.state.queue && paused === this.state.queuePaused) return;
+    this.dispatch({ type: "queue_changed", queue, paused });
+  }
+
+  /** Send the oldest queued message, if Pi is idle and nothing is on its way already. */
+  private sendNextQueued(): void {
+    const next = this.state.queue[0];
+    if (next === undefined || this.awaitingRun || this.state.queuePaused) return;
+    if (!this.pi?.isRunning || this.state.agent.phase !== "ready" || this.state.run.phase !== "idle") return;
+    this.setQueue(this.state.queue.slice(1), false);
+    this.prompt(next.text, next.images?.map((image) => image.ref) ?? []).catch(
+      (err: unknown) => {
+        // Not sent: it goes back to the front, and the queue waits for the user.
+        this.setQueue([next, ...this.state.queue].slice(0, MAX_QUEUED), true);
+        this.dispatch({ type: "notice", level: "error", text: `A queued message could not be sent: ${err instanceof Error ? err.message : String(err)}` });
+      },
+    );
+  }
+
+  /** A run ended. Pi finished on its own: the next message goes. Stopped, or ended in an error: the queue waits. */
+  private afterRun(aborted: boolean): void {
+    if (this.state.queue.length === 0) return;
+    const last = this.state.timeline.findLast((item) => item.kind === "assistant");
+    const failed = last?.kind === "assistant" && last.status === "error";
+    if (aborted || failed) return this.setQueue(this.state.queue, true);
+    this.setQueue(this.state.queue, false); // a run that ended well sets a stopped queue going again
+    this.sendNextQueued();
   }
 
   async abort(): Promise<void> {
@@ -492,6 +596,7 @@ export class AgentHost {
 
   /** The session in Pi changed (switched, or a new one): load its messages and everything shown about it. */
   private async reload(pi: PiProcess): Promise<void> {
+    this.setQueue([], false); // what was waiting was meant for the conversation that is left
     const rpcState = await pi.request({ type: "get_state" });
     const { messages } = await pi.request({ type: "get_messages" });
     this.dispatch({ type: "history_loaded", messages: this.blobs.externalize(messages), isStreaming: rpcState.isStreaming });
@@ -532,6 +637,8 @@ export class AgentHost {
   private async stopProcess(): Promise<void> {
     const pi = this.pi;
     this.pi = null;
+    this.awaitingRun = false;
+    this.setQueue(this.state.queue, true); // nothing is sent to a new process unasked
     this.generation++; // its exit is expected: do not report it as a crash
     if (pi?.isRunning) await pi.stop();
   }
@@ -543,6 +650,8 @@ export class AgentHost {
         this.dispatch({ type: "pi_event", event: this.blobs.externalize(record.event) });
         // After each model turn and at the end of a run, the figures have moved.
         if (record.event.type === "turn_end" || record.event.type === "agent_settled") void this.refreshUsage();
+        if (record.event.type === "agent_start" || record.event.type === "agent_settled") this.awaitingRun = false;
+        if (record.event.type === "agent_settled") this.afterRun(record.event.aborted);
         return;
       case "unknown":
         this.dispatch({ type: "pi_unknown", eventType: record.type });
@@ -619,6 +728,8 @@ export class AgentHost {
 
   private onExit(info: PiExitInfo): void {
     this.pi = null;
+    this.awaitingRun = false;
+    this.setQueue(this.state.queue, true);
     const how = info.spawnError ?? (info.signal ? `killed by ${info.signal}` : `exited with code ${info.code}`);
     this.dispatch({
       type: "agent_status",

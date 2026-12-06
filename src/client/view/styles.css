@@ -1480,6 +1480,81 @@ button.icon:focus-visible,
   outline-offset: 1px;
 }
 
+/* Messages waiting for Pi to finish, above the message box: a line of status, then one box for each message. */
+.queue {
+  margin: 0 0 0.5rem;
+  font-size: 12px;
+}
+
+.queue-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0 0.15rem 0.3rem;
+  color: var(--muted);
+}
+
+.queue-label {
+  flex: none;
+  color: var(--accent);
+}
+
+.queue.paused .queue-label,
+.queue.paused .queue-state {
+  color: var(--warn);
+}
+
+.queue-state {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+}
+
+.queue-resume {
+  flex: none;
+}
+
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.queued {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 2rem;
+  padding: 0.1rem 0.3rem 0.1rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.queue.paused .queued {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+}
+
+.queued-index,
+.queued-images {
+  flex: none;
+  color: var(--faint);
+}
+
+.queued-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .attach-note {
   margin: 0 0 0.5rem;
   color: var(--warn);
@@ -1694,9 +1769,41 @@ button.icon:focus-visible,
   flex-wrap: wrap;
 }
 
+/* The sidebar has one button, in its own top row, to dock or hide it. Hidden, it comes back when the pointer is at
+   the left edge. Where there is no pointer to hover with (a narrow window), the header keeps a button for it. */
 .sidebar-toggle {
+  display: none;
   flex: none;
   min-width: 1.9rem;
+  justify-content: center;
+}
+
+.app-hub {
+  position: relative;
+}
+
+.sidebar-peek {
+  position: absolute;
+  z-index: 18;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  width: 10px;
+}
+
+.sidebar-peek.open {
+  width: auto;
+}
+
+.sidebar-peek .sidebar {
+  position: static;
+  box-shadow: 6px 0 24px rgb(0 0 0 / 0.35);
+}
+
+.side-dock {
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
 }
 
@@ -1704,6 +1811,13 @@ button.icon:focus-visible,
   flex: 0 1 auto;
   color: var(--text);
   font-weight: 600;
+}
+
+/* The library's name in the header: a label, not a control. */
+.header-button.library-title,
+.header-button.library-title:hover {
+  border-color: transparent;
+  cursor: default;
 }
 
 .sidebar {
@@ -2044,7 +2158,6 @@ button.icon:focus-visible,
 .segmented button:focus-visible,
 .filter:focus-visible,
 .artifact-card:focus-visible,
-.switcher-row:focus-visible,
 .explainer-play:focus-visible,
 .explainer-scenes button:focus-visible,
 .dialog-add:focus-visible,
@@ -2133,6 +2246,16 @@ button.icon:focus-visible,
   margin-right: 0.35rem;
 }
 
+/* "read only" on a folder: faint while Pi may change files there, lit when it may not. */
+.folder-access.on {
+  color: var(--accent);
+}
+
+.folder-access-button:not(.on) {
+  background: none;
+  color: var(--faint);
+}
+
 .folder-access-button {
   cursor: pointer;
 }
@@ -2189,16 +2312,6 @@ button.icon:focus-visible,
 .link-button:disabled {
   color: var(--faint);
   cursor: default;
-}
-
-.thread-actions {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  gap: 0.2rem 1rem;
-  padding-top: 0.35rem;
-  padding-bottom: 0.1rem;
-  font-size: 12px;
 }
 
 .accent {
@@ -2403,145 +2516,62 @@ button.icon:focus-visible,
   padding: 0;
 }
 
-/* ---- jump anywhere --------------------------------------------------------------- */
+/* ---- knowledge base: one thread ---------------------------------------------------- */
 
-.switcher {
-  width: min(42rem, 92%);
-}
-
-.switcher-list {
-  max-height: 56vh;
-  padding: 0.3rem;
-  overflow-y: auto;
-}
-
-.switcher-heading {
-  margin: 0;
-  padding: 0.45rem 0.6rem 0.1rem;
-  color: var(--muted);
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
-}
-
-.switcher-row {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  width: 100%;
-  min-height: 2.6rem;
-  padding: 0.2rem 0.6rem;
-  border: 0;
-  border-radius: 4px;
-  background: none;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.switcher-row.chosen {
-  background: var(--surface-2);
-}
-
-.switcher-glyph {
-  flex: none;
-  width: 7px;
-  color: var(--accent);
-  text-align: center;
-}
-
-.switcher-row .dot {
-  flex: none;
-}
-
-.switcher-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.switcher-title,
-.switcher-sub {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.switcher-sub {
-  color: var(--muted);
-  font-size: 11.5px;
-}
-
-.switcher-hints {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.2rem 1rem;
-  margin: 0;
-  padding: 0.4rem 0.9rem;
-  border-top: 1px solid var(--border);
-  color: var(--muted);
-  font-size: 11.5px;
-}
-
-/* ---- overview --------------------------------------------------------------------- */
-
-.overview,
 .library {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
 }
 
-.overview {
-  padding: 1.1rem 1.5rem 1.5rem;
-}
-
-.overview-head {
+.library-head {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 0.7rem;
-  margin-bottom: 0.9rem;
 }
 
-.overview-title {
+.library-title {
   flex: 1 1 22rem;
   min-width: 0;
 }
 
-.overview-title h1 {
+.library-title h1 {
   margin: 0;
   font-size: 18px;
   overflow-wrap: anywhere;
 }
 
-.overview-title p {
+.library-title p {
   margin: 0;
 }
 
-.overview-body {
+/* What Pi is working from, beside what the thread has saved. */
+.library-context {
+  display: flex;
+  flex: 1 1 19rem;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-width: 0;
+  max-width: 24rem;
+}
+
+/* Type filters in a row, over the artifacts of one thread. */
+.library-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 1.2rem;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 12.5px;
 }
 
-.overview-main {
-  display: flex;
-  flex: 999 1 30rem;
-  flex-direction: column;
-  gap: 0.7rem;
-  min-width: 0;
+.library-bar .library-search {
+  flex: 0 1 14rem;
+  width: auto;
+  margin: 0 0.4rem 0 0;
 }
 
-.overview-side {
-  display: flex;
-  flex: 1 1 22rem;
-  flex-direction: column;
-  gap: 0.7rem;
-  min-width: 0;
-}
-
-.overview-section-head {
+.library-section-head {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -2550,7 +2580,7 @@ button.icon:focus-visible,
   font-size: 12px;
 }
 
-.overview-section-head h2,
+.library-section-head h2,
 .library-group-head h2 {
   margin: 0;
   color: var(--muted);
@@ -2890,6 +2920,28 @@ button.icon:focus-visible,
   overflow: auto;
 }
 
+.artifact-source {
+  display: block;
+  margin: 0 0 0.4rem auto;
+  font-size: 11.5px;
+}
+
+/* A page artifact: a frame laid out at a page's width and shown at the size there is room for. */
+.artifact-page {
+  height: calc(100vh - 15rem);
+  min-height: 18rem;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
+
+.artifact-page iframe {
+  display: block;
+  border: 0;
+  transform-origin: 0 0;
+}
+
 .artifact-body .card-flush,
 .artifact-body .explainer {
   border: 1px solid var(--border);
@@ -2988,6 +3040,10 @@ button.icon:focus-visible,
 }
 
 @media (max-width: 760px) {
+  .sidebar-toggle {
+    display: inline-flex;
+  }
+
   .sidebar {
     position: absolute;
     z-index: 18;
@@ -3051,6 +3107,7 @@ button.icon:focus-visible,
 }
 
 .dock {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -3062,6 +3119,7 @@ button.icon:focus-visible,
 .dock-docked {
   flex: none;
   width: min(30rem, 42%);
+  max-width: max(0px, calc(100% - 24rem));
   border-left: 1px solid var(--border);
 }
 
@@ -3073,6 +3131,7 @@ button.icon:focus-visible,
   right: 0.75rem;
   bottom: 0.75rem;
   width: min(30rem, calc(100% - 1.5rem));
+  max-width: calc(100% - 1.5rem);
   border: 1px solid var(--accent);
   border-radius: 10px;
   box-shadow:
@@ -3081,6 +3140,31 @@ button.icon:focus-visible,
     0 18px 48px rgb(0 0 0 / 0.45);
   overflow: hidden;
   animation: dock-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.dock-resize {
+  position: absolute;
+  z-index: 2;
+  inset: 0 auto 0 0;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.dock-resize:hover,
+.dock-resize:focus-visible {
+  background: var(--accent);
+  opacity: 0.65;
+  outline: none;
+}
+
+/* Keep embedded artifact pages from swallowing the pointer during a drag. */
+.dock-resize-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  cursor: col-resize;
+  user-select: none;
 }
 
 @keyframes dock-in {
@@ -3134,48 +3218,7 @@ button.icon:focus-visible,
   color: var(--text);
 }
 
-.dock-strip {
-  display: flex;
-  flex: none;
-  gap: 0.35rem;
-  padding: 0.5rem 0.6rem;
-  border-bottom: 1px solid var(--border);
-  overflow-x: auto;
-}
-
-.dock-chip {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 0.35rem;
-  max-width: 13rem;
-  min-height: 1.75rem;
-  padding: 0 0.55rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-  cursor: pointer;
-}
-
-.dock-chip.current {
-  border-color: var(--accent);
-  background: var(--surface-2);
-}
-
-.dock-chip-glyph {
-  color: var(--accent);
-}
-
-.dock-chip-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dock-chip-new,
+.artifact-new,
 .dock-tab-new {
   flex: none;
   padding: 0 0.3rem;
@@ -3189,12 +3232,40 @@ button.icon:focus-visible,
 .dock-view {
   flex: 1;
   min-height: 0;
-  padding: 0.6rem 0.8rem 0.9rem;
+  padding: 0.75rem var(--dock-gutter) 1.25rem;
   overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.dock-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 1.6rem;
+  margin: 0 0 0.6rem -0.4rem;
+  padding: 0 0.4rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.dock-back:hover {
+  color: var(--accent);
+}
+
+.dock-view-title {
+  margin: 0 0 0.15rem;
+  font-size: 14px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
 }
 
 .dock-meta {
-  margin: 0 0 0.5rem;
+  margin: 0 0 0.75rem;
   color: var(--muted);
   font-size: 11.5px;
 }
@@ -3213,6 +3284,113 @@ button.icon:focus-visible,
   border: 1px solid var(--border);
   border-radius: 6px;
   overflow: hidden;
+}
+
+/* The list: the explainer as the one large card, then cards under what they hold. Sized by the panel's own width,
+   which is dragged, not by the window's. */
+.dock {
+  --dock-gutter: 1rem;
+  container: dock / inline-size;
+}
+
+.dock-scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1.25rem;
+  min-height: 0;
+  padding: 1rem var(--dock-gutter) 1.5rem;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.dock-hero {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.dock-hero .explainer {
+  border: 0;
+  border-radius: 0;
+}
+
+.dock-hero .explainer-video {
+  aspect-ratio: 16 / 9;
+  max-height: 60vh;
+}
+
+.dock-hero .explainer-scenes {
+  grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr));
+}
+
+.dock .content-group + .content-group {
+  margin-top: 1.25rem;
+}
+
+.dock .artifact-grid {
+  grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr));
+  gap: 0.6rem;
+}
+
+/* A thumbnail keeps its shape as the cards grow and shrink with the panel. */
+.dock .artifact-thumb {
+  height: auto;
+  aspect-ratio: 16 / 10;
+}
+
+.dock .artifact-thumb img {
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.artifact-new {
+  margin-right: 0.35rem;
+  vertical-align: 1px;
+}
+
+/* Narrow: two cards across, closer together. */
+@container dock (max-width: 21rem) {
+  .dock-scroll {
+    gap: 1rem;
+    padding: 0.75rem 0.75rem 1.25rem;
+  }
+
+  .dock-view {
+    padding-inline: 0.75rem;
+  }
+
+  .dock .artifact-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+
+  .dock .explainer-stage {
+    min-height: 10rem;
+  }
+}
+
+/* Wide: larger cards and more air, as in the knowledge base. */
+@container dock (min-width: 38rem) {
+  .dock-scroll {
+    gap: 1.5rem;
+    padding: 1.25rem 1.5rem 2rem;
+  }
+
+  .dock-view {
+    padding: 1rem 1.5rem 1.5rem;
+  }
+
+  .dock .artifact-grid {
+    grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+    gap: 0.75rem;
+  }
+
+  .dock .explainer-stage {
+    min-height: 18rem;
+  }
 }
 
 /* How long it stays when nobody touches it: a line that runs out along the bottom. */
@@ -3267,7 +3445,7 @@ button.icon:focus-visible,
 }
 
 .dock-button:focus-visible,
-.dock-chip:focus-visible,
+.dock-back:focus-visible,
 .dock-tab:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -3294,11 +3472,570 @@ button.icon:focus-visible,
   flex-shrink: 1;
 }
 
-.dock-strip {
+.library-name {
+  margin: 0;
+  padding: 0 0.5rem;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.library-name-note {
+  margin: 0.15rem 0 0.6rem;
+  padding: 0 0.5rem;
+}
+
+/* A thread's group in the library: its name, then its artifacts under their types. */
+.library-group + .library-group {
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--border);
+}
+
+.library-group .content-heading {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* Types sit side by side while there is room: a thread with one document and one picture is one row, not two. */
+.library-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 1.6rem;
+}
+
+.library-types .content-group {
+  min-width: 0;
+  margin-top: 0;
+}
+
+.library-types .artifact-grid {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.library-types .artifact-card {
+  width: 11rem;
+  max-width: 100%;
+}
+
+.side-library {
+  margin-top: 0.35rem;
+}
+
+/* ---- the conversation's settings, under the message box -------------------------------- */
+
+.composer-settings {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  margin-top: 0.45rem;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.composer-settings .folders {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+}
+
+/* A very long folder or branch name gives way instead of pushing the row out of the column. */
+.composer-settings .folder-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.composer-settings .folder-branch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-settings .header-button {
+  max-width: 14rem;
+}
+
+/* The project and the model: plain words until pointed at. */
+.composer-settings .project {
+  margin-left: -0.5rem;
+}
+
+.composer-settings .model {
+  margin-right: -0.5rem;
+}
+
+/* A folder in the project's panel: its name, where it is, and what can be done with it. */
+.folder-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.2rem 0.75rem;
+  white-space: nowrap;
+}
+
+.folder-row-name {
+  flex: none;
+  color: var(--text);
+}
+
+.folder-row-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.folder-row .folder-access {
+  flex: none;
+  margin-left: 0;
+}
+
+.folder-row .folder-add {
+  margin: 0.15rem 0 0.25rem;
+}
+
+.panel-section {
+  border-top: 1px solid var(--border);
+}
+
+.panel-usage {
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+}
+
+/* A panel that opens over its button: the row is at the foot of the window. */
+.panel-up {
+  top: auto;
+  bottom: calc(100% + 0.35rem);
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+/* ---- artifacts by content type ---------------------------------------------------------- */
+
+.content-group + .content-group {
+  margin-top: 1.1rem;
+}
+
+.content-heading {
+  margin: 0 0 0.45rem;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.content-heading .panel-sub {
+  margin-left: 0.3rem;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.artifact-audio {
+  display: block;
+  width: 100%;
+  margin: 1rem 0;
+}
+
+/* A video's card shows a frame of it, or an explainer's first picture, with a play mark over it. */
+.artifact-thumb {
+  position: relative;
+}
+
+.artifact-frame {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000;
+  pointer-events: none;
+}
+
+.artifact-play {
+  position: absolute;
+  right: 0.35rem;
+  bottom: 0.35rem;
+  display: grid;
+  place-items: center;
+  width: 1.4rem;
+  height: 1.4rem;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.6);
+  color: #fff;
+  font-size: 9px;
+}
+
+/* ---- the sidebar's right edge can be dragged ------------------------------------------- */
+
+.sidebar {
+  position: relative;
+}
+
+.sidebar-resize {
+  position: absolute;
+  z-index: 2;
+  inset: 0 0 0 auto;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar-resize:hover,
+.sidebar-resize:focus-visible {
+  background: var(--accent);
+  opacity: 0.65;
+  outline: none;
+}
+
+/* On a narrow window the sidebar lies over the conversation at its own width. */
+@media (max-width: 760px) {
+  .sidebar {
+    position: absolute;
+  }
+
+  .sidebar-resize {
+    display: none;
+  }
+}
+
+/* ---- context: the list on the left, what is chosen in it beside it --------------------- */
+
+.ctx {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(17rem, 22rem) minmax(0, 1fr);
+  min-height: 0;
+  container: ctx / inline-size;
+}
+
+.ctx-side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-width: 0;
+  padding: 1.1rem 1rem 1.5rem 1.5rem;
+  overflow-y: auto;
   scrollbar-width: thin;
 }
 
-.library-scope {
-  align-self: flex-start;
-  margin-bottom: 0.5rem;
+.ctx-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  min-width: 0;
+  padding: 1.1rem 1.5rem 2rem 1rem;
+  overflow-y: auto;
+}
+
+/* What is opened reads as a page: no wider than a line can be read at. */
+.ctx-detail > * {
+  width: 100%;
+  max-width: 58rem;
+}
+
+/* A line of the list that opens something: the whole line is the button. */
+.ctx-head,
+.ctx-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+  width: calc(100% + 0.8rem);
+  margin: 0 -0.4rem;
+  padding: 0.3rem 0.4rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ctx-head {
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.6rem;
+}
+
+.ctx-head h2 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.ctx-row + .ctx-row {
+  box-shadow: 0 -1px 0 var(--border);
+}
+
+.ctx-row-folder {
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.ctx-row-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.ctx-row-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ctx-row-side {
+  flex: none;
+  white-space: nowrap;
+}
+
+.ctx-head:hover,
+.ctx-row:hover,
+.ctx-item-button:hover {
+  background: var(--surface-2);
+}
+
+.ctx-head[aria-current],
+.ctx-row[aria-current] {
+  background: var(--surface-2);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.ctx-head:focus-visible,
+.ctx-row:focus-visible,
+.ctx-item-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ctx-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.ctx-detail-head h1 {
+  margin: 0;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.ctx-detail-head p {
+  margin: 0.15rem 0 0;
+  font-size: 12.5px;
+}
+
+.ctx-path {
+  margin: -0.6rem 0 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.ctx-text,
+.ctx-foot {
+  margin: 0;
+  max-width: 44rem;
+  line-height: 1.55;
+}
+
+.ctx-foot {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.ctx-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin: 0.5rem 0 -0.4rem;
+  font-size: 13px;
+}
+
+.ctx-heading .panel-sub {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.ctx-bar-large {
+  height: 14px;
+  margin: 0;
+  border-radius: 4px;
+}
+
+.ctx-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12.5px;
+  overflow: hidden;
+}
+
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.55rem 0.85rem;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+
+.ctx-item + .ctx-item,
+.ctx-more {
+  border-top: 1px solid var(--border);
+}
+
+.ctx-item-button {
+  cursor: pointer;
+}
+
+.ctx-item-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.ctx-item-title,
+.ctx-item-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ctx-item-share,
+.ctx-item-figure {
+  flex: none;
+  min-width: 3rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* How this line compares with the largest in its list. */
+.ctx-meter {
+  height: 3px;
+  margin-top: 0.2rem;
+  border-radius: 2px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.ctx-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.7;
+}
+
+.ctx-more {
+  padding: 0.5rem 0.85rem;
+  text-align: left;
+}
+
+.ctx-mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.ctx-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.4rem 1.25rem;
+  margin: 0;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12.5px;
+}
+
+.ctx-facts dt {
+  color: var(--muted);
+}
+
+.ctx-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ctx-files {
+  margin: 0;
+  padding: 0.6rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.7;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.ctx-document {
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.ctx-source {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+/* Narrow: the list first, what is opened under it, and the page scrolls as one. */
+@media (max-width: 900px) {
+  .ctx {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .ctx-side,
+  .ctx-detail {
+    flex: none;
+    padding: 1rem;
+    overflow: visible;
+  }
+
+  .ctx-side {
+    padding-bottom: 0;
+  }
+}
+
+.dock-hero > .explainer-video {
+  display: block;
+  width: 100%;
+  background: #000;
+}
+
+.dock-hero-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0.55rem 0.75rem 0.6rem;
+}
+
+.dock-hero-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.dock-hero-caption .dock-meta {
+  margin: 0;
 }

@@ -5,26 +5,28 @@
  * whole policy can be tested without Pi or a model.
  *
  * The rules
- *  1. Only the tools in `TOOL_RULES` may run at all.
+ *  1. Only the tools in `TOOL_RULES` may run at all, and the two that read
+ *     the knowledge base (`KB_TOOLS`), which confine themselves.
  *  2. A tool that takes a path may only touch paths inside the project folder,
  *     after following symlinks. This is a fixed rule: the user is not asked.
- *  3. Reading inside the project needs no permission.
+ *  3. Reading and changing files inside the project needs no permission. A
+ *     folder added for reading only is the exception: a change there is
+ *     refused, and the user is not asked.
  *  3a. With "read anywhere" on (`env.readAnywhere`), rule 2 holds for changes
  *      only. The reading tools may then go anywhere on this Mac except the
  *      places that hold secrets (`secrets.ts`) and Pi Desk's own sealed
  *      folders. The folders of the thread stay what they were for everything
  *      else: where Pi works, and the only places it may change.
- *  4. Changing a file (`write`, `edit`) and running a command (`bash`) need the
- *     user's permission, unless a standing grant from this session covers it.
+ *  4. Running a command (`bash`) needs the user's permission, unless a
+ *     standing grant from this session covers it.
  *
  * What rule 2 cannot do: confine `bash`. A shell command can name any file in
  * ways no parser of ours would catch, so `bash` is never auto-approved by
  * shape — the user sees the whole command and answers.
  *
- * "Auto-approve local" mode (`env.auto`) replaces rule 4 with a different
- * line: what stays on this Mac runs without asking, what reaches the internet
- * is asked about.
- *  4a. A file change inside the project runs without asking.
+ * "Ask before the internet only" mode (`env.auto`) replaces rule 4 with a
+ * different line: what stays on this Mac runs without asking, what reaches the
+ * internet is asked about.
  *  4b. A command that does not look like it needs the internet runs without
  *      asking, with the internet switched off (`sandbox.ts`). The sandbox, not
  *      the reading of the command, is what keeps it local.
@@ -71,12 +73,16 @@ const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
 /** The tools Pi is started with. Anything else is refused by rule 1. */
 export const ALLOWED_TOOLS: readonly string[] = Object.keys(TOOL_RULES);
 
+/**
+ * The tools that look things up in the knowledge base (`kb-tools.ts`), offered when the server has one.
+ * They take no path that could point elsewhere and change nothing, so they run without a question.
+ */
+export const KB_TOOLS: readonly string[] = ["kb_search", "kb_read"];
+
 /** A standing permission for the rest of the session. */
 export type Grant =
-  /** Any `write` or `edit` inside the project. */
-  | "change"
   /** One exact shell command, character for character. */
-  | `command:${string}`;
+  `command:${string}`;
 
 export type Verdict =
   | {
@@ -88,13 +94,11 @@ export type Verdict =
       /** A read outside the thread's folders, allowed because "read anywhere" is on. */
       outside?: true;
       /**
-       * Set in "auto-approve local" mode, where the mode is why the call may run:
-       * `change` a file change, `local` a command to run with the internet off,
-       * `saved` an internet command the user said to always allow.
+       * Set in "ask before the internet only" mode, where the mode is why the call may run:
+       * `local` a command to run with the internet off, `saved` an internet command the user said to always allow.
        */
-      auto?: "change" | "local" | "saved";
+      auto?: "local" | "saved";
     }
-  | { action: "ask"; kind: "change"; grant: Grant; path: string }
   | { action: "ask"; kind: "command"; grant: Grant; command: string }
   /** `publish`, `names`, `rules`: see `Reach` in `internet.ts`. No answer to this becomes a session grant. */
   | { action: "ask"; kind: "internet"; command: string; publish: boolean; names: string[]; rules: string[] }
@@ -113,11 +117,12 @@ export interface PolicyEnv {
   sealed?: readonly string[];
   /** "Read anywhere" is on: the reading tools may leave the thread's folders, except for places that hold secrets. */
   readAnywhere?: boolean;
-  /** Present when "auto-approve local" is on. `saved`: the internet commands the user said to always allow. */
+  /** Present when "ask before the internet only" is on. `saved`: the internet commands the user said to always allow. */
   auto?: { saved: ReadonlySet<string> };
 }
 
 export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grants: ReadonlySet<string>): Verdict {
+  if (KB_TOOLS.includes(toolName)) return { action: "allow", standing: false };
   const rule = Object.hasOwn(TOOL_RULES, toolName) ? TOOL_RULES[toolName] : undefined;
   if (!rule) return block(`The "${toolName}" tool is not enabled. Tools that may run: ${ALLOWED_TOOLS.join(", ")}.`);
   const args = isRecord(input) ? input : {};
@@ -157,8 +162,7 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
       if (closed !== null) {
         return block(`"${path}" is in ${closed}, which the user added to this conversation for reading only. The user was not asked; do not retry with another spelling of the path, and do not make the change with a shell command instead. If the work needs a change there, tell the user: they can allow changes to that folder in Pi Desk.`);
       }
-      if (env.auto) return { action: "allow", standing: false, auto: "change", path };
-      return grants.has("change") ? { action: "allow", standing: true, path } : { action: "ask", kind: "change", grant: "change", path };
+      return { action: "allow", standing: false, path };
     }
     case "command": {
       const command = args["command"];

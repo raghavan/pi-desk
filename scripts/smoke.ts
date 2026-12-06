@@ -180,23 +180,15 @@ try {
   };
   const hello = join(projectDir, "hello.txt");
 
+  // A file change in the project is not asked about: any question here is answered "deny", and the file must appear all the same.
   answer = () => "deny";
   let questions = asked.length;
   await ask("Use the write tool to create hello.txt containing exactly the two characters: hi");
-  const deniedWrite = runsOf("write").at(-1);
+  const write = runsOf("write").at(-1);
   check(
-    "a file write is held for an answer, and 'deny' means no file",
-    asked.length === questions + 1 && asked.at(-1)?.kind === "change" && asked.at(-1)?.path?.endsWith("/hello.txt") === true && deniedWrite?.permission === "denied" && !existsSync(hello),
-    `asked about ${asked.at(-1)?.path?.split("/").at(-1)}, tool ${deniedWrite?.status}/${deniedWrite?.permission}, file exists: ${existsSync(hello)}`,
-  );
-
-  answer = () => "once";
-  questions = asked.length;
-  await ask("I have changed my mind. Use the write tool now to create hello.txt containing exactly the two characters: hi");
-  check(
-    "'allow once' lets exactly that write happen",
-    asked.length === questions + 1 && runsOf("write").at(-1)?.permission === "once" && existsSync(hello) && readFileSync(hello, "utf8").trim() === "hi",
-    `file contents: ${existsSync(hello) ? JSON.stringify(readFileSync(hello, "utf8")) : "(no file)"}`,
+    "a file write in the project runs without a question",
+    asked.length === questions && write?.status === "done" && write.permission === undefined && existsSync(hello) && readFileSync(hello, "utf8").trim() === "hi",
+    `${asked.length - questions} question(s), tool ${write?.status}/${write?.permission}, file contents: ${existsSync(hello) ? JSON.stringify(readFileSync(hello, "utf8")) : "(no file)"}`,
   );
 
   questions = asked.length;
@@ -219,16 +211,14 @@ try {
     `asked: ${JSON.stringify(asked.slice(questions).map((r) => r.command))}, output ${JSON.stringify(echo?.output.trim())}`,
   );
 
-  answer = () => "session";
+  answer = () => "deny"; // nothing here should be asked
   questions = asked.length;
   await ask("Use the edit tool to change hi to hello in hello.txt.");
-  const afterEdit = asked.length;
-  answer = () => "deny"; // if the gate asks again, the grant did not hold
   await ask("Use the write tool to create second.txt containing exactly: ok");
   const second = join(projectDir, "second.txt");
   check(
-    "'allow for the session' covers the next file change without asking",
-    afterEdit === questions + 1 && asked.length === afterEdit && runsOf("edit").at(-1)?.permission === "session" && runsOf("write").at(-1)?.permission === "standing" && existsSync(second) && readFileSync(hello, "utf8").trim() === "hello",
+    "an edit and a second write run without a question too",
+    asked.length === questions && runsOf("edit").at(-1)?.permission === undefined && existsSync(second) && readFileSync(hello, "utf8").trim() === "hello",
     `${asked.length - questions} question(s) for two changes; hello.txt = ${JSON.stringify(readFileSync(hello, "utf8").trim())}; second.txt exists: ${existsSync(second)}`,
   );
 

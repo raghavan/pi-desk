@@ -61,7 +61,7 @@ export function Timeline(props: TimelineProps) {
   return (
     <div className="timeline" ref={scroller}>
       <div className="column" role="log" aria-live="polite">
-        {loaded && items.length === 0 && <p className="empty">{noFolder ? "Ask Pi anything to begin. Add a folder from the header when Pi should work with files." : "Ask Pi something about this project to begin."}</p>}
+        {loaded && items.length === 0 && <p className="empty">{noFolder ? "Ask Pi anything to begin. Add a folder under the message box when Pi should work with files." : "Ask Pi something about this project to begin."}</p>}
         {items.map((item) => (
           <Item key={item.id} item={item} tools={tools} permissions={permissions} cwd={cwd} live={busy && item.id === lastId} onPermission={onPermission} onOpenFile={onOpenFile} fileIndex={fileIndex} />
         ))}
@@ -98,7 +98,7 @@ const Item = memo(function Item({ item, tools, permissions, onPermission, onOpen
           <span className="gutter" aria-hidden="true">
             &gt;
           </span>
-          <UserBody text={item.text} images={item.images} onOpenFile={onOpenFile} />
+          <UserBody text={item.text} note={item.note} images={item.images} onOpenFile={onOpenFile} />
         </div>
       );
     case "assistant":
@@ -138,9 +138,10 @@ function Lightbox({ image, onClose }: { image: ImageRef; onClose: () => void }) 
   );
 }
 
-function UserBody({ text, images, onOpenFile }: { text: string; images: ImageRef[] | undefined; onOpenFile: OnOpenFile }) {
-  // The server may have put lines about added folders and the thread's memory in front; they are drawn as labels, like the viewing header.
-  const note = parsePromptNotes(text);
+function UserBody({ text, note: given, images, onOpenFile }: { text: string; note: string | undefined; images: ImageRef[] | undefined; onOpenFile: OnOpenFile }) {
+  // What Pi was told about added folders and the thread's memory is drawn as labels, like the viewing header.
+  // It comes with the prompt as a context message of its own (`given`); in older sessions it is in front of the text.
+  const note = parsePromptNotes(given === undefined ? text : `${given}\n\n${text}`);
   const { viewing, message } = parseViewing(note.message);
   const [enlarged, setEnlarged] = useState<ImageRef | null>(null);
   return (

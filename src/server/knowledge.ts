@@ -22,7 +22,7 @@
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, relative, sep } from "node:path";
-import { isKbProject, isKbTopic, parseExplainerScript } from "../shared/hub.ts";
+import { artifactContentOf, isKbProject, isKbTopic, parseExplainerScript } from "../shared/hub.ts";
 import type { ArtifactInfo, ArtifactKind, ExplainerScript, MemoryPlaces } from "../shared/hub.ts";
 
 export const MAX_ARTIFACT_TEXT_BYTES = 512 * 1024;
@@ -31,10 +31,18 @@ const MAX_WORK_DIRS = 2000;
 const MAX_DEPTH = 3;
 
 const IMAGE = new Set([".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp"]);
-const TEXT = new Set([".txt", ".json", ".html", ".css", ".js", ".ts", ".yaml", ".yml", ".mmd"]);
+/** Files that are read as text: code, data, plain text, a page's source, a diagram written as text. */
+const isText = (ext: string): boolean => {
+  const content = artifactContentOf(ext);
+  return content === "code" || content === "data" || ext === ".txt" || ext === ".mmd" || ext === KB_PAGE;
+};
+
+/** The one kind of file the `/kb/` route sends as a page that may run its own scripts (see `serveKbFile`). */
+export const KB_PAGE = ".html";
 
 /** What the `/kb/` route may send, and as what. Anything else is refused. */
 export const KB_MIME: Readonly<Record<string, string>> = {
+  [KB_PAGE]: "text/html; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -103,7 +111,7 @@ export function readArtifactText(kbRoot: string, path: string): { path: string; 
   const file = kbFile(kbRoot, path);
   if (file === null) throw new Error("That file is not in the knowledge base.");
   const ext = extname(file).toLowerCase();
-  if (ext !== ".md" && !TEXT.has(ext)) throw new Error("That file is not text.");
+  if (ext !== ".md" && !isText(ext)) throw new Error("That file is not text.");
   const size = statSync(file).size;
   if (size > MAX_ARTIFACT_TEXT_BYTES) throw new Error(`That file is larger than ${Math.round(MAX_ARTIFACT_TEXT_BYTES / 1024)} KB.`);
   return { path: file, text: readFileSync(file, "utf8") };
@@ -176,7 +184,7 @@ function walk(dir: string, depth: number, out: string[]): void {
     if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name.toLowerCase() === "traces" || entry.name === "node_modules" || entry.name === "audio" || depth >= MAX_DEPTH) continue; // "audio": the explainer's spoken lines, hundreds of files that are no artifacts
+      if (entry.name.toLowerCase() === "traces" || entry.name === "node_modules" || (entry.name === "audio" && basename(dir) === "explainer") || depth >= MAX_DEPTH) continue; // "explainer/audio": the spoken lines, hundreds of files that are no artifacts
       walk(path, depth + 1, out);
     } else if (entry.isFile()) out.push(path);
   }
@@ -197,9 +205,22 @@ function classify(root: string, dir: string, file: string, project: string, topi
   if (rel.startsWith("explainer/")) {
     if (rel !== "explainer/script.json") return null; // pictures, sound and video belong to the script
     const script = readScript(file);
-    return { ...base, kind: "explainer", view: "explainer", title: script ? script.title : "Explainer", detail: script ? `${script.scenes.length} ${script.scenes.length === 1 ? "scene" : "scenes"}` : "cannot be read" };
+    const thumb = explainerThumb(file, script);
+    if (thumb !== undefined) Object.assign(base, { thumb: relative(root, thumb).split(sep).join("/") });
+    // An explainer counts as changed when its finished video was rendered, if that came after the script.
+    if (thumb?.toLowerCase().endsWith(".mp4")) {
+      try {
+        const rendered = lstatSync(thumb).mtime.toISOString();
+        if (rendered > base.modified) base.modified = rendered;
+      } catch {
+        // gone since the listing: the script's time stands
+      }
+    }
+    return { ...base, kind: "explainer", content: "video", view: "explainer", title: script ? script.title : "Explainer", detail: script ? `${script.scenes.length} ${script.scenes.length === 1 ? "scene" : "scenes"}` : "cannot be read" };
   }
   const kind: ArtifactKind = rel.startsWith("diagrams/") ? "diagram" : rel.startsWith("snapshots/") ? "snapshot" : rel === "problems.md" || rel === "problems-and-solutions.md" ? "problems" : "note";
+  const content = artifactContentOf(ext);
+  if (content === undefined) return null;
   if (ext === ".md") {
     const head = readHead(file, kind === "problems" ? 64 * 1024 : 2048);
     const heading = /^#\s+(.+)$/m.exec(head)?.[1]?.trim();
@@ -207,13 +228,42 @@ function classify(root: string, dir: string, file: string, project: string, topi
     if (kind === "problems") {
       const solved = (head.match(/^\s*[-*] \[[xX]\]/gm) ?? []).length;
       const open = (head.match(/^\s*[-*] \[ \]/gm) ?? []).length;
-      return { ...base, kind, view: "markdown", title: heading ?? "Problems and solutions", detail: `${solved} solved · ${open} open` };
+      return { ...base, kind, content, view: "markdown", title: heading ?? "Problems and solutions", detail: `${solved} solved · ${open} open` };
     }
-    return { ...base, kind, view: "markdown", title };
+    return { ...base, kind, content, view: "markdown", title };
   }
-  if (IMAGE.has(ext)) return { ...base, kind, view: "image", title: pretty(name) };
-  if (TEXT.has(ext) && stat.size <= MAX_ARTIFACT_TEXT_BYTES) return { ...base, kind, view: "text", title: basename(file) };
+  if (IMAGE.has(ext)) return { ...base, kind, content, view: "image", title: pretty(name) };
+  if (ext === KB_PAGE) return { ...base, kind, content, view: "html", title: htmlTitle(readHead(file, 4096)) ?? basename(file) };
+  // A video or a sound file is played from the `/kb/` route, so only the kinds that route sends are listed.
+  if ((content === "video" || content === "audio") && KB_MIME[ext] !== undefined) return { ...base, kind, content, view: content, title: pretty(name), ...(content === "video" ? { thumb: base.rel } : {}) };
+  if (isText(ext) && stat.size <= MAX_ARTIFACT_TEXT_BYTES) return { ...base, kind, content, view: "text", title: basename(file) };
   return null;
+}
+
+/** What an explainer is shown by in a list: its finished video when there is one, else the first scene picture that is there. */
+function explainerThumb(scriptFile: string, script: ExplainerScript | null): string | undefined {
+  const dir = join(scriptFile, "..");
+  const plain = (path: string): boolean => {
+    try {
+      return lstatSync(path).isFile(); // not a link
+    } catch {
+      return false;
+    }
+  };
+  try {
+    const video = readdirSync(dir).sort().find((name) => name.toLowerCase().endsWith(".mp4") && !name.startsWith("."));
+    if (video !== undefined && plain(join(dir, video))) return join(dir, video);
+  } catch {
+    // no listing: no video
+  }
+  for (const scene of script?.scenes ?? []) if (scene.image !== undefined && plain(join(dir, scene.image))) return join(dir, scene.image);
+  return undefined;
+}
+
+/** What a page calls itself in `<title>`, when it does. */
+function htmlTitle(head: string): string | undefined {
+  const title = /<title[^>]*>([^<]{1,200})<\/title>/i.exec(head)?.[1]?.replace(/\s+/g, " ").trim();
+  return title === undefined || title === "" ? undefined : title.replace(/&amp;/g, "&").replace(/&middot;/g, "·");
 }
 
 /** "data-flow" → "Data flow". */

@@ -46,7 +46,7 @@ const idle = (h: AgentHost) => h.getState().run.phase === "idle";
 const finished = (h: AgentHost, tools: number) => idle(h) && toolRuns(h).length === tools && h.getState().timeline.at(-1)?.kind === "assistant";
 
 describe("the recorded demo, through the real host and transport", () => {
-  it("plays a whole run when every question is answered 'once': five tool calls, five questions", async () => {
+  it("plays a whole run when every question is answered 'once': five tool calls, a question for each command", async () => {
     const h = startDemo("0");
     const asked = answerWith(h, () => "once");
     await h.start();
@@ -58,15 +58,15 @@ describe("the recorded demo, through the real host and transport", () => {
 
     const s = h.getState();
     expect(s.timeline[0]).toMatchObject({ kind: "user", text: "show me the tool cards" });
-    expect(asked.map((a) => `${a.toolName}:${a.kind}`)).toEqual(["edit:change", "bash:command", "bash:command", "edit:change", "write:change"]);
-    expect(asked[1]!.command).toContain("seq 1 30");
-    expect(asked[0]!.path).toBe("/tmp/project/greet.js");
+    expect(asked.map((a) => `${a.toolName}:${a.kind}`)).toEqual(["bash:command", "bash:command"]);
+    expect(asked[0]!.command).toContain("seq 1 30");
+    // File changes ran without a question, so nobody decided anything about them.
     expect(toolRuns(h).map((t) => `${t.name}:${t.status}:${t.permission}`)).toEqual([
-      "edit:done:once",
+      "edit:done:undefined",
       "bash:done:once",
       "bash:error:once",
-      "edit:error:once",
-      "write:done:once",
+      "edit:error:undefined",
+      "write:done:undefined",
     ]);
     expect(s.permissions).toEqual([]);
     expect(s.timeline.at(-1)).toMatchObject({ kind: "assistant", status: "complete" });
@@ -82,13 +82,14 @@ describe("the recorded demo, through the real host and transport", () => {
     await new Promise((r) => setTimeout(r, 150)); // plenty of time for a replay at full speed
     const s = h.getState();
     expect(s.run.phase).toBe("running");
-    expect(toolRuns(h)).toHaveLength(1);
-    expect(toolRuns(h)[0]).toMatchObject({ name: "edit", status: "running", output: "" });
-    expect(toolRuns(h)[0]!.patch).toBeUndefined(); // nothing was applied
+    expect(toolRuns(h)).toHaveLength(2);
+    expect(toolRuns(h)[0]).toMatchObject({ name: "edit", status: "done" }); // the edit before it was not asked about
+    expect(toolRuns(h)[0]!.patch).toContain("@@");
+    expect(toolRuns(h)[1]).toMatchObject({ name: "bash", status: "running", output: "" }); // nothing ran
 
     h.answerPermission(s.permissions[0]!.requestId, "once");
-    await until(() => toolRuns(h)[0]?.status === "done");
-    expect(toolRuns(h)[0]!.patch).toContain("@@");
+    await until(() => toolRuns(h)[1]?.status === "done");
+    expect(toolRuns(h)[1]!.output).toContain("check 1 of 30");
   });
 
   it("a denied call does not run: no output, no patch, and the run carries on", async () => {
@@ -100,31 +101,31 @@ describe("the recorded demo, through the real host and transport", () => {
 
     const runs = toolRuns(h);
     expect(runs.map((t) => `${t.name}:${t.status}:${t.permission}`)).toEqual([
-      "edit:done:once",
+      "edit:done:undefined",
       "bash:error:denied",
       "bash:error:denied",
-      "edit:error:once",
-      "write:done:once",
+      "edit:error:undefined",
+      "write:done:undefined",
     ]);
     expect(runs[1]!.output).toBe("The user denied permission for this call.");
     expect(runs[1]!.output).not.toContain("check 1 of 30");
     expect(runs[1]!.exitCode).toBeUndefined();
   });
 
-  it("'allow for the session' is asked once per kind of grant, then applies without asking", async () => {
+  it("'allow for the session' is asked once per command, then applies without asking", async () => {
     const h = startDemo("0");
     const asked = answerWith(h, () => "session");
     await h.start();
     await h.prompt("one");
     await until(() => finished(h, 5));
-    // Three questions, not five: the second edit and the write ride on the first answer.
-    expect(asked.map((a) => a.toolName)).toEqual(["edit", "bash", "bash"]);
-    expect(toolRuns(h).map((t) => t.permission)).toEqual(["session", "session", "session", "standing", "standing"]);
+    // Two questions: one for each command. The edits and the write are not asked about.
+    expect(asked.map((a) => a.toolName)).toEqual(["bash", "bash"]);
+    expect(toolRuns(h).map((t) => t.permission)).toEqual([undefined, "session", "session", undefined, undefined]);
 
     await h.prompt("two");
     await until(() => finished(h, 10));
-    expect(asked).toHaveLength(3); // the same commands again: nothing new to ask
-    expect(toolRuns(h).slice(5).map((t) => t.permission)).toEqual(["standing", "standing", "standing", "standing", "standing"]);
+    expect(asked).toHaveLength(2); // the same commands again: nothing new to ask
+    expect(toolRuns(h).slice(5).map((t) => t.permission)).toEqual([undefined, "standing", "standing", undefined, undefined]);
 
     const s = h.getState();
     expect(s.timeline.filter((it) => it.kind === "user").map((it) => it.text)).toEqual(["one", "two"]);
@@ -144,9 +145,9 @@ describe("the recorded demo, through the real host and transport", () => {
     const s = h.getState();
     expect(s.run).toEqual({ phase: "idle", lastAborted: true });
     expect(s.permissions).toEqual([]);
-    expect(toolRuns(h)).toHaveLength(1);
-    expect(toolRuns(h)[0]).toMatchObject({ name: "edit", status: "interrupted", output: "" });
-    expect(toolRuns(h)[0]!.permission).toBeUndefined();
+    expect(toolRuns(h)).toHaveLength(2);
+    expect(toolRuns(h)[1]).toMatchObject({ name: "bash", status: "interrupted", output: "" });
+    expect(toolRuns(h)[1]!.permission).toBeUndefined();
   });
 
   it("stops mid-command: the tool that was running is shown as interrupted, with the output it had", async () => {

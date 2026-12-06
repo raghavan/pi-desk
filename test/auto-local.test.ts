@@ -164,7 +164,7 @@ describe("policy, auto-approve local", () => {
   const auto = (saved: string[] = []) => ({ cwd: project, auto: { saved: new Set(saved) } });
 
   it("lets file changes in the project through without asking, and still refuses paths outside it", () => {
-    expect(evaluate("write", { path: "src/a.ts" }, auto(), none)).toEqual({ action: "allow", standing: false, auto: "change", path: join(project, "src/a.ts") });
+    expect(evaluate("write", { path: "src/a.ts" }, auto(), none)).toEqual({ action: "allow", standing: false, path: join(project, "src/a.ts") });
     expect(evaluate("edit", { path: join(base, "elsewhere.txt") }, auto(), none)).toMatchObject({ action: "block" });
     expect(evaluate("write", { path: join(state, "permissions.json") }, { ...auto(), folders: [base], sealed: [state] }, none)).toMatchObject({ action: "block" });
   });
@@ -177,7 +177,7 @@ describe("policy, auto-approve local", () => {
     const file = permissionsFileIn(settingsDir);
     const env = { cwd: conversation, auto: { saved: new Set<string>() }, sealed: [dirname(file)] };
     expect(dirname(file)).not.toBe(settingsDir);
-    expect(evaluate("write", { path: "notes.md" }, env, none)).toMatchObject({ action: "allow", auto: "change" });
+    expect(evaluate("write", { path: "notes.md" }, env, none)).toMatchObject({ action: "allow" });
     expect(evaluate("read", { path: "notes.md" }, env, none)).toMatchObject({ action: "allow" });
     expect(evaluate("write", { path: file }, { ...env, folders: [settingsDir] }, none)).toMatchObject({ action: "block" });
   });
@@ -243,7 +243,7 @@ describe("permission gate, auto-approve local", () => {
     const bash = await h.run("bash", { command: "npm test" });
     expect(bash.result).toBeUndefined();
     expect(h.asked).toEqual([]);
-    expect(h.decisions()).toEqual(["auto", "local"]);
+    expect(h.decisions()).toEqual(["local"]);
     const profile = h.plans.get(bash.id)?.profile;
     expect(profile).toContain("(deny network*)");
     // Pi Desk's own settings cannot be written by a command nobody was asked about.
@@ -281,12 +281,12 @@ describe("permission gate, auto-approve local", () => {
     expect(h.decisions()).toEqual(["saved", "denied"]);
   });
 
-  it("asks every time, as before, in the other mode, and where there is no sandbox", async () => {
-    for (const h of [gateHarness({ mode: "ask" }, ["once", "once"]), gateHarness({ mode: "auto-local" }, ["once", "once"], false)]) {
+  it("asks before every command in the other mode, and where there is no sandbox; a file change is not asked about", async () => {
+    for (const h of [gateHarness({ mode: "ask" }, ["once"]), gateHarness({ mode: "auto-local" }, ["once"], false)]) {
       await h.run("write", { path: "src/a.ts", content: "x" });
       const bash = await h.run("bash", { command: "npm test" });
-      expect(h.asked.map((a) => a.options)).toEqual([["once", "session", "deny"], ["once", "session", "deny"]]);
-      expect(h.asks().map((a) => a?.kind)).toEqual(["change", "command"]);
+      expect(h.asked.map((a) => a.options)).toEqual([["once", "session", "deny"]]);
+      expect(h.asks().map((a) => a?.kind)).toEqual(["command"]);
       // A command the user allowed runs as Pi runs it.
       expect(h.plans.get(bash.id)).toEqual({ profile: null });
     }
@@ -592,7 +592,7 @@ describe("internet questions on the wire and on the card", () => {
 
   it("records on the card why a call ran without a question", () => {
     expect(permissionRemark("local")).toBe("Ran without asking, with the internet off.");
-    expect(permissionRemark("auto")).toContain("auto-approve local is on");
+    expect(permissionRemark("auto")).toBe("Changed without asking.");
     expect(permissionRemark("saved")).toContain("an answer you saved");
     expect(permissionRemark("project")).toContain("this project");
     expect(permissionRemark("all")).toContain("all projects");

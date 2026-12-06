@@ -196,7 +196,7 @@ async function addFolderFromDialog(purpose?: string): Promise<void> {
     const forWorkspace = purpose?.startsWith("workspace:") === true;
     const newWorkspace = purpose === "new-workspace";
     const result = await dialog.showOpenDialog(win, {
-      title: newWorkspace ? "New workspace" : forWorkspace ? "Add a folder to this workspace" : "Add a folder to this conversation",
+      title: newWorkspace ? "New project" : forWorkspace ? "Link a folder to this project" : "Add a folder to this conversation",
       message: newWorkspace
         ? "Choose the first folder of the workspace. The workspace is named after it; you can rename it and add more folders."
         : forWorkspace
@@ -374,7 +374,7 @@ async function start(): Promise<void> {
     if (checking) await finishSelfCheck(opened);
   } else {
     // Opened without a project (from the Dock or Finder): go straight to a conversation.
-    // No dialog. A folder can be added at any point, from the header or the File menu.
+    // No dialog. A folder can be added at any point, from under the message box or the File menu.
     const opened = await openProject(homeBase(), true);
     if (checking) await finishSelfCheck(opened);
   }

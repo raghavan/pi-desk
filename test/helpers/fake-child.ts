@@ -3,7 +3,10 @@
  * Lets transport and host tests run offline, fast and deterministically.
  */
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
+import { FOLDERS_FILE_ENV } from "../../src/pi-extension/folder-list.ts";
+import { contextFileFor } from "../../src/pi-extension/prompt-context.ts";
 import { createJsonlFramer } from "../../src/server/transport/jsonl.ts";
 import type { ChildLike, SpawnFn } from "../../src/server/transport/pi-process.ts";
 
@@ -16,6 +19,14 @@ export class FakeChild extends EventEmitter implements ChildLike {
   /** Every command the code under test wrote to stdin, in order. */
   readonly received: Command[] = [];
   readonly signals: string[] = [];
+  /**
+   * Each prompt as Pi's model would get it: the note the server left for the gate's context hook
+   * (`prompt-context.ts`) and then what was typed, written the way older sessions kept it
+   * (note, blank line, message), so `parsePromptNotes` reads both. Plain text when there was no note.
+   */
+  readonly told: string[] = [];
+  /** Where the server leaves that note; set from the environment Pi was started with. */
+  contextFile: string | undefined;
   /** Called for each command; tests set this to script replies. */
   onCommand: (command: Command) => void = () => {};
   /** When true (default), closing stdin makes the process exit, like Pi does. */
@@ -30,6 +41,7 @@ export class FakeChild extends EventEmitter implements ChildLike {
       onLine: (line) => {
         const command = JSON.parse(line) as Command;
         this.received.push(command);
+        if (command.type === "prompt") this.told.push(this.asTold(String(command["message"])));
         this.onCommand(command);
       },
     });
@@ -37,6 +49,16 @@ export class FakeChild extends EventEmitter implements ChildLike {
     this.stdin.on("end", () => {
       if (this.exitOnStdinEnd) this.exit(0, null);
     });
+  }
+
+  private asTold(message: string): string {
+    if (this.contextFile === undefined) return message;
+    try {
+      const note = (JSON.parse(readFileSync(this.contextFile, "utf8")) as { text?: unknown }).text;
+      return typeof note === "string" && note !== "" ? (message === "" ? note : `${note}\n\n${message}`) : message;
+    } catch {
+      return message;
+    }
   }
 
   /** Write one record to stdout as Pi would. */
@@ -83,6 +105,8 @@ export function fakeSpawner(configure: (child: FakeChild, index: number) => void
   const calls: Array<{ command: string; args: readonly string[]; cwd: string; env: NodeJS.ProcessEnv }> = [];
   const spawn: SpawnFn = (command, args, options) => {
     const child = new FakeChild();
+    const folders = options.env[FOLDERS_FILE_ENV];
+    if (folders !== undefined && folders !== "") child.contextFile = contextFileFor(folders);
     configure(child, children.length);
     children.push(child);
     calls.push({ command, args, cwd: options.cwd, env: options.env });

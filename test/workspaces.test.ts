@@ -220,14 +220,14 @@ describe("a folder added for reading only", () => {
   });
 
   it("does not close a folder for writing that lies inside it", () => {
-    expect(evaluate("write", { path: join(work, "problems.md"), content: "x" }, env, none)).toMatchObject({ action: "ask", kind: "change" });
-    expect(evaluate("write", { path: join(work, "new", "deep", "file.md"), content: "x" }, env, none)).toMatchObject({ action: "ask" });
+    expect(evaluate("write", { path: join(work, "problems.md"), content: "x" }, env, none)).toMatchObject({ action: "allow" });
+    expect(evaluate("write", { path: join(work, "new", "deep", "file.md"), content: "x" }, env, none)).toMatchObject({ action: "allow" });
   });
 
   it("leaves the project folder and ordinary added folders writable", () => {
-    expect(evaluate("write", { path: "a.ts", content: "x" }, env, none)).toMatchObject({ action: "ask" });
+    expect(evaluate("write", { path: "a.ts", content: "x" }, env, none)).toMatchObject({ action: "allow" });
     const other = dir("other");
-    expect(evaluate("write", { path: join(other, "a.ts"), content: "x" }, { ...env, folders: [notes, other] }, none)).toMatchObject({ action: "ask" });
+    expect(evaluate("write", { path: join(other, "a.ts"), content: "x" }, { ...env, folders: [notes, other] }, none)).toMatchObject({ action: "allow" });
   });
 
   it("is judged by where the path really is, not by its spelling", () => {
@@ -351,8 +351,44 @@ describe("the knowledge base", () => {
     expect(byRel["problems.md"]).toMatchObject({ kind: "problems", detail: "2 solved · 1 open" });
     expect(byRel["snapshots/2026-12-05-1120.md"]).toMatchObject({ kind: "snapshot", title: "Snapshot: Offline" });
     expect(byRel["README.md"]).toMatchObject({ kind: "note", title: "README (offline-sync)" });
-    expect(byRel["mocks/screen.html"]).toMatchObject({ kind: "note", view: "text" });
+    expect(byRel["mocks/screen.html"]).toMatchObject({ kind: "note", view: "html" });
     for (const artifact of found) expect(artifact).toMatchObject({ project: "reader", topic: "offline-sync" });
+  });
+
+  it("says what each artifact holds, and lists video, sound, code and data files too", () => {
+    file(join(work, "explainer", "audio", "s1.1.wav"), "RIFF");
+    file(join(work, "explainer", "explainer.mp4"), "video");
+    file(join(work, "demo", "walkthrough.mp4"), "video");
+    file(join(work, "audio", "voice-memo.m4a"), "sound");
+    file(join(work, "scripts", "migrate.py"), "print(1)");
+    file(join(work, "data", "rides.csv"), "a,b");
+    file(join(work, "bundle.zip"), "PK");
+    const found = listArtifacts(kb, { project: "reader", topic: "offline-sync" });
+    const content = Object.fromEntries(found.map((a) => [a.rel.replace("projects/reader/work/offline-sync/", ""), `${a.content}/${a.view}`]));
+    expect(content).toEqual({
+      "explainer/script.json": "video/explainer", // its sound and its finished video belong to it
+      "demo/walkthrough.mp4": "video/video",
+      "audio/voice-memo.m4a": "audio/audio",
+      "diagrams/data-flow.svg": "image/image",
+      "mocks/screen.html": "page/html",
+      "README.md": "document/markdown",
+      "diagrams/data-flow.md": "document/markdown",
+      "problems.md": "document/markdown",
+      "snapshots/2026-12-05-1120.md": "document/markdown",
+      "scripts/migrate.py": "code/text",
+      "data/rides.csv": "data/text",
+    });
+    expect(readArtifactText(kb, join(work, "scripts", "migrate.py")).text).toBe("print(1)");
+    // A video is shown by a frame of itself; an explainer by its finished video.
+    const thumb = Object.fromEntries(found.filter((a) => a.thumb !== undefined).map((a) => [a.rel.replace("projects/reader/work/offline-sync/", ""), a.thumb?.replace("projects/reader/work/offline-sync/", "")]));
+    expect(thumb).toEqual({ "explainer/script.json": "explainer/explainer.mp4", "demo/walkthrough.mp4": "demo/walkthrough.mp4" });
+  });
+
+  it("shows an explainer that has no finished video by its first scene's picture", () => {
+    file(join(work, "explainer", "script.json"), JSON.stringify({ title: "Offline", scenes: [{ id: "one", title: "One", image: "missing.svg", beats: [{ text: "A." }] }, { id: "two", title: "Two", image: "two.svg", beats: [{ text: "B." }] }] }));
+    file(join(work, "explainer", "two.svg"), "<svg/>");
+    const explainer = listArtifacts(kb, { project: "reader", topic: "offline-sync" }).find((a) => a.kind === "explainer");
+    expect(explainer?.thumb).toBe("projects/reader/work/offline-sync/explainer/two.svg");
   });
 
   it("lists every project's work folders, and survives a knowledge base that is not there", () => {
@@ -711,6 +747,14 @@ describe("the hub: starting", () => {
     r.sessions.set(project, [stored("/sessions/a.jsonl", "Earlier", "2026-12-01T10:00:00Z")]);
     const fresh = await r.hub.init({ projectDir: project, noFolder: false, fresh: true });
     expect(r.hub.state().threads.find((t) => t.id === fresh)?.title).toBe(DEFAULT_THREAD_TITLE);
+    // Started without a folder, it reopens the most recent conversation that was used, in whichever project.
+    const earlier = r.hub.state().threads.find((t) => t.title === "Earlier")!.id;
+    expect(await r.hub.init({ projectDir: join(base, "state", "conversations"), noFolder: true, fresh: false })).toBe(earlier);
+    await r.hub.stop();
+  });
+
+  it("starts a thread without a folder when there is no conversation yet", async () => {
+    const r = rig();
     const none = await r.hub.init({ projectDir: join(base, "state", "conversations"), noFolder: true, fresh: false });
     const state = r.hub.state();
     expect(state.threads.find((t) => t.id === none)).toMatchObject({ workspaceId: NO_FOLDER_WORKSPACE, folders: [] });
@@ -1153,7 +1197,7 @@ describe("the hub: folders of a running thread", () => {
     const list = readFolderList(r.specs[0]!.foldersFile, "new0", home);
     expect(list).toMatchObject({ folders: [notes, work], readOnly: [notes] });
     const env: PolicyEnv = { cwd: a, home, folders: list.folders, readOnly: list.readOnly ?? [] };
-    expect(evaluate("write", { path: join(work, "problems.md"), content: "x" }, env, new Set())).toMatchObject({ action: "ask" });
+    expect(evaluate("write", { path: join(work, "problems.md"), content: "x" }, env, new Set())).toMatchObject({ action: "allow" });
     expect(evaluate("write", { path: join(notes, "CONTEXT.md"), content: "x" }, env, new Set())).toMatchObject({ action: "block" });
     expect(evaluate("write", { path: join(notes, "work", "another-thread", "x.md"), content: "x" }, env, new Set())).toMatchObject({ action: "block" });
     expect(r.hub.state().threads[0]?.folders.map((f) => [f.role, f.access])).toEqual([["primary", "write"], ["notes", "read"], ["work", "write"]]);
@@ -1188,7 +1232,7 @@ describe("the hub: a work folder that appears while Pi runs", () => {
     r.hub.syncFolders(id); // what the web server does before passing a prompt on
     expect(gate()).toMatchObject({ folders: [notes, work], readOnly: [notes] });
     const env: PolicyEnv = { cwd: a, home, folders: gate().folders, readOnly: gate().readOnly ?? [] };
-    expect(evaluate("edit", { path: join(work, "problems.md") }, env, new Set())).toMatchObject({ action: "ask" });
+    expect(evaluate("edit", { path: join(work, "problems.md") }, env, new Set())).toMatchObject({ action: "allow" });
     // Nothing changed: Pi is not told about its folders again for nothing.
     const told = host.getState().folders;
     r.hub.syncFolders(id);
@@ -1424,7 +1468,7 @@ describe("a page and the hub", () => {
     const topic = r.hub.state().threads[0]!.memory.topic!;
     const own = join(r.kb, "projects", "reader", "work", topic);
     expect(existsSync(own)).toBe(true);
-    expect(String(r.children[0]!.received.find((c) => c.type === "prompt")?.["message"])).toContain(`Keep notes, specs and other artifacts of this work in ${JSON.stringify(own)}`);
+    expect(String(r.children[0]!.told[0])).toContain(`Keep notes, specs and other artifacts of this work in ${JSON.stringify(own)}`);
 
     expect(await ask({ kind: "set_thread_memory", memory: { project: "feeds", topic: "sync-design" } })).toMatchObject({ ok: true });
     expect(r.hub.state().threads[0]?.memory).toEqual({ project: "feeds", topic: "sync-design" });
@@ -1449,6 +1493,15 @@ describe("a page and the hub", () => {
     expect(svg.headers["content-type"]).toBe("image/svg+xml");
     expect(String(svg.headers["content-security-policy"])).toContain("sandbox"); // opened directly, its script does not run
     expect(svg.headers["x-content-type-options"]).toBe("nosniff");
+    // A page is the one kind that may run, in an origin of its own, and it may load nothing.
+    file(join(work, "mocks", "screen.html"), "<title>Mock</title><script>document.title = 1</script>");
+    const page = await get("/kb/projects/a/work/t/mocks/screen.html");
+    expect(page).toMatchObject({ status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+    const pageCsp = String(page.headers["content-security-policy"]);
+    expect(pageCsp).toContain("default-src 'none'");
+    expect(pageCsp).toContain("sandbox allow-scripts");
+    expect(pageCsp).not.toMatch(/allow-same-origin|connect-src|https?:/);
+    expect(String(svg.headers["content-security-policy"])).not.toContain("allow-scripts");
     expect(await get("/kb/projects/a/work/t/explainer/final.mp4", { Range: "bytes=2-5" })).toMatchObject({ status: 206, body: "2345", headers: { "content-range": "bytes 2-5/10" } });
     expect(await get("/kb/projects/a/work/t/explainer/final.mp4", { Range: "bytes=7-" })).toMatchObject({ status: 206, body: "789" });
     expect(await get("/kb/projects/a/work/t/explainer/final.mp4", { Range: "bytes=-3" })).toMatchObject({ status: 206, body: "789" });
@@ -1637,7 +1690,7 @@ describe("found by review", () => {
 
 describe("a thread's memory", () => {
   const memoryOf = (r: Rig, id: string) => r.hub.state().threads.find((t) => t.id === id)?.memory;
-  const prompts = (r: Rig, child = 0) => r.children[child]!.received.filter((c) => c.type === "prompt").map((c) => String(c["message"]));
+  const prompts = (r: Rig, child = 0) => r.children[child]!.told;
 
   it("is named to Pi in front of a prompt, and read back out of the message", () => {
     const memory = { work: '/kb/projects/a "b"/work/t', notes: "/kb/projects/a" };
@@ -1886,7 +1939,7 @@ describe("found by the second review", () => {
     const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
     const host = r.hub.enter(id);
     await ready(r, id);
-    const prompts = () => r.children[0]!.received.filter((c) => c.type === "prompt").map((c) => String(c["message"]));
+    const prompts = () => r.children[0]!.told;
     const say = async (text: string) => {
       r.hub.prepareForPrompt(id);
       await host.prompt(text);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NO_FOLDER_WORKSPACE } from "../../shared/hub.ts";
 import type { HubState, ThreadInfo, WorkspaceInfo } from "../../shared/hub.ts";
 import type { Connection } from "../net/connection.ts";
@@ -12,13 +12,29 @@ export interface SidebarProps {
   /** Workspaces whose whole list of threads is shown. */
   expanded: ReadonlySet<string>;
   onToggleExpanded: (workspaceId: string) => void;
-  libraryOpen: boolean;
-  onHide: () => void;
+  /** Docked beside the conversation, or shown over it for as long as the pointer is on it. */
+  docked: boolean;
+  /** Dock it, or hide it. */
+  onToggleDock: () => void;
   onOpenThread: (threadId: string) => void;
   onNewThread: (workspaceId?: string) => void;
-  onJump: () => void;
+  /** Is the library (what every thread saved) the view shown? */
+  libraryOpen: boolean;
   onLibrary: () => void;
 }
+
+const WIDTH_KEY = "pi-desk.sidebar-width";
+const MIN_WIDTH = 200;
+const MAX_WIDTH = 560;
+
+const rememberedWidth = (): number | undefined => {
+  try {
+    const width = Number(localStorage.getItem(WIDTH_KEY));
+    return Number.isFinite(width) && width >= MIN_WIDTH && width <= MAX_WIDTH ? width : undefined;
+  } catch {
+    return undefined; // no storage here: the default width
+  }
+};
 
 /**
  * Every workspace and its threads. A thread's dot says what its Pi is doing,
@@ -30,25 +46,73 @@ export function Sidebar(props: SidebarProps) {
   const groups = sidebarGroups(hub);
   const numbered = numberedThreads(hub, props.expanded, current);
   const now = Date.now();
+  // Its right edge can be dragged; the width is kept for this and later sessions. Double-click puts the default back.
+  const nav = useRef<HTMLElement>(null);
+  const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
+  const [width, setWidth] = useState(rememberedWidth);
+  const [resizing, setResizing] = useState(false);
+  const resize = (next: number | undefined) => {
+    const width = next === undefined ? undefined : Math.round(Math.min(MAX_WIDTH, Math.max(0, window.innerWidth - 320), Math.max(MIN_WIDTH, next)));
+    setWidth(width);
+    try {
+      if (width === undefined) localStorage.removeItem(WIDTH_KEY);
+      else localStorage.setItem(WIDTH_KEY, String(width));
+    } catch {
+      // not remembered, then
+    }
+  };
+  const endDrag = () => {
+    drag.current = null;
+    setResizing(false);
+  };
   return (
-    <nav className="sidebar" aria-label="Workspaces and threads">
+    <nav ref={nav} className="sidebar" style={width === undefined ? undefined : { width }} aria-label="Projects and threads">
+      <div
+        className="sidebar-resize"
+        role="separator"
+        aria-label="Resize the sidebar"
+        aria-orientation="vertical"
+        aria-valuetext={width === undefined ? "Default width" : `${width} pixels`}
+        tabIndex={0}
+        title="Drag to resize; double-click to reset"
+        onDoubleClick={() => resize(undefined)}
+        onPointerDown={(event) => {
+          if (event.button !== 0 || !nav.current) return;
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { pointerId: event.pointerId, x: event.clientX, width: nav.current.getBoundingClientRect().width };
+          setResizing(true);
+        }}
+        onPointerMove={(event) => {
+          const start = drag.current;
+          if (start?.pointerId === event.pointerId) resize(start.width + event.clientX - start.x);
+        }}
+        onPointerUp={(event) => {
+          if (drag.current?.pointerId !== event.pointerId) return;
+          event.currentTarget.releasePointerCapture(event.pointerId);
+          endDrag();
+        }}
+        onLostPointerCapture={endDrag}
+        onPointerCancel={endDrag}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          resize((nav.current?.getBoundingClientRect().width ?? 280) + (event.key === "ArrowRight" ? 32 : -32));
+        }}
+      />
+      {resizing && <div className="dock-resize-shield" />}
       <div className="sidebar-top">
         <span className="brand">π desk</span>
         <span className="spacer" />
-        <button type="button" className="side-icon" title="Hide the sidebar (⇧⌘S)" aria-label="Hide the sidebar" onClick={props.onHide}>
-          ×
+        <button type="button" className="side-icon side-dock" title={props.docked ? "Hide the sidebar (⇧⌘S). Point at the left edge to see it again." : "Keep the sidebar open (⇧⌘S)"} aria-label={props.docked ? "Hide the sidebar" : "Keep the sidebar open"} aria-pressed={props.docked} onClick={props.onToggleDock}>
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <rect x="1.5" y="2.5" width="4.5" height="11" rx="2" fill="currentColor" opacity={props.docked ? 0.85 : 0.3} />
+          </svg>
         </button>
       </div>
-      <button type="button" className="side-action" onClick={props.onJump}>
-        <span>Jump to…</span>
-        <kbd>⌘K</kbd>
-      </button>
-      <button type="button" className="side-action" onClick={() => props.onNewThread()}>
-        <span>+ New thread</span>
-        <kbd>⌘N</kbd>
-      </button>
       <div className="sidebar-list">
-        {groups.length === 0 && <p className="side-note">No workspace yet. Make one below, or open a folder with File → Open Folder.</p>}
+        {groups.length === 0 && <p className="side-note">No project yet. Make one below, or open a folder with File → Open Folder.</p>}
         {groups.map((group) => (
           <Workspace
             key={group.workspace.id}
@@ -69,9 +133,9 @@ export function Sidebar(props: SidebarProps) {
         ))}
       </div>
       <NewWorkspace hub={hub} connection={connection} />
-      <button type="button" className={`side-action${props.libraryOpen ? " current" : ""}`} aria-pressed={props.libraryOpen} onClick={props.onLibrary}>
-        <span>Knowledge base</span>
-        <kbd>⌘B</kbd>
+      <button type="button" className={`side-action side-library${props.libraryOpen ? " current" : ""}`} aria-pressed={props.libraryOpen} title="Everything your threads have saved to the knowledge base, thread by thread and by type" onClick={props.onLibrary}>
+        <span>Library</span>
+        <kbd>⇧⌘B</kbd>
       </button>
     </nav>
   );
@@ -129,14 +193,14 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
               setRenaming(null);
             }}
           >
-            <input autoFocus value={renaming} aria-label="Workspace name" maxLength={120} onChange={(event) => setRenaming(event.target.value)} onBlur={() => setRenaming(null)} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), setRenaming(null))} />
+            <input autoFocus value={renaming} aria-label="Project name" maxLength={120} onChange={(event) => setRenaming(event.target.value)} onBlur={() => setRenaming(null)} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), setRenaming(null))} />
           </form>
         )}
         <button type="button" className="side-icon" title={`New thread in ${workspace.name}`} aria-label={`New thread in ${workspace.name}`} onClick={onNewThread}>
           +
         </button>
         {!fixed && (
-          <button type="button" className="side-icon" title="Rename, add a folder, remove" aria-label={`More for ${workspace.name}`} aria-expanded={menu} onClick={() => setMenu(!menu)}>
+          <button type="button" className="side-icon" title="Rename, link a folder, remove" aria-label={`More for ${workspace.name}`} aria-expanded={menu} onClick={() => setMenu(!menu)}>
             ⋯
           </button>
         )}
@@ -160,7 +224,7 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
               else setAdding("");
             }}
           >
-            Add a folder…
+            Link a folder…
           </button>
           <button
             type="button"
@@ -182,7 +246,7 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
             setAdding(null);
           }}
         >
-          <input autoFocus value={adding} placeholder="/full/path/to/a/folder" aria-label={`Folder to add to ${workspace.name}`} onChange={(event) => setAdding(event.target.value)} onBlur={() => setAdding(null)} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), setAdding(null))} />
+          <input autoFocus value={adding} placeholder="/full/path/to/a/folder" aria-label={`Folder to link to ${workspace.name}`} onChange={(event) => setAdding(event.target.value)} onBlur={() => setAdding(null)} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), setAdding(null))} />
         </form>
       )}
       {threads.length === 0 && <p className="side-note">No thread yet.</p>}
@@ -256,7 +320,7 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
   );
 }
 
-/** In the app: the folder dialog, and the workspace is named after the folder. In a browser: a name and a path. */
+/** A new project. In the app: the folder dialog, and the project is named after the folder. In a browser: a name and a path. */
 function NewWorkspace({ hub, connection }: { hub: HubState; connection: Connection }) {
   const [typing, setTyping] = useState(false);
   const [name, setName] = useState("");
@@ -268,8 +332,8 @@ function NewWorkspace({ hub, connection }: { hub: HubState; connection: Connecti
   };
   if (!typing) {
     return (
-      <button type="button" className="side-action side-quiet" title="A workspace is a project: a name and the folders (repositories) its threads may use." onClick={() => (hub.folderDialog ? void connection.call({ kind: "choose_workspace_folder" }).catch(() => undefined) : setTyping(true))}>
-        <span>+ New workspace</span>
+      <button type="button" className="side-action side-quiet" title="A project is a name and the folders linked to it. Every thread in it works in those folders." onClick={() => (hub.folderDialog ? void connection.call({ kind: "choose_workspace_folder" }).catch(() => undefined) : setTyping(true))}>
+        <span>+ New project</span>
       </button>
     );
   }
@@ -283,8 +347,8 @@ function NewWorkspace({ hub, connection }: { hub: HubState; connection: Connecti
       }}
       onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), close())}
     >
-      <input autoFocus value={name} placeholder="Workspace name" aria-label="Workspace name" maxLength={120} onChange={(event) => setName(event.target.value)} />
-      <input value={path} placeholder="/full/path/to/its/first/folder" aria-label="First folder of the workspace" onChange={(event) => setPath(event.target.value)} />
+      <input autoFocus value={name} placeholder="Project name" aria-label="Project name" maxLength={120} onChange={(event) => setName(event.target.value)} />
+      <input value={path} placeholder="/full/path/to/its/first/folder" aria-label="First folder of the project" onChange={(event) => setPath(event.target.value)} />
       <span className="side-form-buttons">
         <button type="submit" className="btn btn-send" disabled={name.trim() === ""}>
           Create
