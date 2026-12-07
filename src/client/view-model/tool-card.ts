@@ -88,6 +88,15 @@ export function permissionPrompt(request: PermissionRequest): PermissionPrompt {
       }),
     };
   }
+  if (request.kind === "folder") {
+    const reading = request.access !== "write";
+    return {
+      question: reading ? "Pi wants to read in a folder this thread cannot use yet:" : "Pi wants to change files in a folder this thread cannot use yet:",
+      subject: request.path ?? "",
+      note: `It asked for ${request.file ?? "a file there"}. The folder joins this thread ${reading ? "to read only" : "with read and write access"}; remove it, or change what Pi may do there, under Folders in play.`,
+      choices: choices({ session: reading ? "Add folder to this thread (read only)" : "Add folder to this thread", deny: "Deny" }),
+    };
+  }
   if (request.kind === "command") {
     return {
       question: "Pi wants to run this command:",
@@ -127,6 +136,8 @@ export function permissionRemark(decision: GateDecision | undefined): string {
       return "Changed without asking.";
     case "local":
       return "Ran without asking, with the internet off.";
+    case "folder":
+      return "You added the folder this needed to the thread.";
     case "saved":
       return "Ran with the internet without asking, under an answer you saved.";
     case "outside":

@@ -31,6 +31,7 @@ import { artifactPrompt } from "../src/shared/artifact-prompts.ts";
 import { formatFolderNote, formatMemoryNote, parseMemoryNote, parsePromptNotes } from "../src/shared/folders.ts";
 import { DEFAULT_THREAD_TITLE, NO_FOLDER_WORKSPACE, defaultMemoryProject, reviewQueue, isBranchName, parseExplainerScript, readingSeconds, slugify, titleFromMessage } from "../src/shared/hub.ts";
 import type { HubState } from "../src/shared/hub.ts";
+import { encodeAsk } from "../src/shared/permission-wire.ts";
 import { PROTOCOL_VERSION, parseClientMsg, parseServerMsg } from "../src/shared/protocol.ts";
 import type { ServerMsg } from "../src/shared/protocol.ts";
 import { parseQuery } from "../src/shared/queries.ts";
@@ -683,6 +684,7 @@ function rig(options: { maxLive?: number; grace?: number; legacy?: Record<string
         foldersFile: spec.foldersFile,
         folderStore: spec.folderStore,
         readOnlyFolders: spec.readOnlyFolders,
+        grantFolder: spec.grantFolder,
         onFolders: spec.onFolders,
         memory: spec.memory,
         spawn: spawner.spawn,
@@ -1263,6 +1265,41 @@ describe("the hub: New project from the folder dialog", () => {
 });
 
 describe("the hub: folders of a running thread", () => {
+  it("adds the folder a question asked for before the gate hears yes, with only the access it asked for", async () => {
+    const r = rig();
+    const a = dir("a");
+    const lib = dir("lib");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    const home = dir("home");
+    const child = r.children[0]!;
+    const title = encodeAsk({ toolCallId: "c1", toolName: "read", kind: "folder", path: lib, file: join(lib, "x.md"), access: "read", choices: ["session", "deny"] });
+    child.emitRecord({ type: "extension_ui_request", id: "q1", method: "select", title, options: ["session", "deny"] });
+    await until(() => host.getState().permissions.length === 1);
+    expect(() => host.answerPermission("q1", "once")).toThrow(/not one of the answers/);
+    host.answerPermission("q1", "session");
+    // By the time the answer is on its way, the gate's file has the folder, read only.
+    expect(readFolderList(r.specs[0]!.foldersFile, "new0", home)).toMatchObject({ folders: [lib], readOnly: [lib] });
+    await until(() => child.received.some((c) => c.type === "extension_ui_response"));
+    expect(child.received.filter((c) => c.type === "extension_ui_response")).toEqual([{ type: "extension_ui_response", id: "q1", value: "session" }]);
+    expect(r.hub.state().threads[0]?.folders).toContainEqual({ path: lib, role: "extra", access: "read" });
+
+    // Asked again for writing, the same folder is widened, not added twice.
+    r.hub.grantFolder(id, lib, "write");
+    expect(readFolderList(r.specs[0]!.foldersFile, "new0", home)).toMatchObject({ folders: [lib], readOnly: [] });
+    // Removed under Folders in play: gone from the thread and the gate, files untouched.
+    r.hub.removeFolder(id, lib);
+    expect(readFolderList(r.specs[0]!.foldersFile, "new0", home).folders).toEqual([]);
+    expect(existsSync(lib)).toBe(true);
+
+    // Never the knowledge base, never inside the working folder, never the home folder.
+    expect(() => r.hub.grantFolder(id, r.kb, "write")).toThrow(/knowledge base/);
+    expect(() => r.hub.grantFolder(id, dir("a", "sub"), "write")).toThrow(/inside the thread's working folder/);
+    expect(() => r.hub.grantFolder(id, "/", "read")).toThrow();
+    await r.hub.stop();
+  });
+
   it("keeps a folder added in the header with the thread, and lets it be closed for writing while Pi runs", async () => {
     const r = rig();
     const a = dir("a");

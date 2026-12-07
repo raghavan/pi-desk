@@ -140,7 +140,7 @@ describe("the switch", () => {
     expect(await call("t2", join(elsewhere, "plan.md"))).toBeUndefined();
     expect(await call("t3", join(home, ".ssh", "id_ed25519"))).toMatchObject({ block: true });
     expect(await call("t4", "src/a.ts")).toBeUndefined();
-    expect(said.map((text) => decodeDecision(text)).map((d) => `${d?.toolCallId}:${d?.decision}`)).toEqual(["t1:blocked", "t2:outside", "t3:blocked"]); // a read inside needs no remark
+    expect(said.map((text) => decodeDecision(text)).map((d) => `${d?.toolCallId}:${d?.decision}`)).toEqual(["t1:denied", "t2:outside", "t3:blocked"]); // t1: its folder was offered and the question dismissed; a read inside needs no remark
   });
 });
 

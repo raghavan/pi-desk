@@ -143,8 +143,9 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
         <div className="card">
           <div className="card-head">
             <h2>Folders in play</h2>
+            <AddFolder dialog={hub.folderDialog} connection={connection} onAdded={load} />
           </div>
-          {overview?.folders.length === 0 && <p className="panel-sub">This thread has no folder. Add one under the message box, in the conversation.</p>}
+          {overview?.folders.length === 0 && <p className="panel-sub">This thread has no folder yet. Add one with + folder.</p>}
           {overview?.folders.map((entry) => (
             <button key={entry.path} type="button" className="ctx-row ctx-row-folder" {...pick({ kind: "folder", path: entry.path })}>
               <span className="ctx-row-line">
@@ -209,6 +210,45 @@ function ContextDetails({ overlay, open, onClose, children }: { overlay: boolean
         {children}
       </div>
     </div>, document.body,
+  );
+}
+
+/**
+ * "+ folder": in the app, the Mac's folder dialog (the page never names the folder itself); in the browser form,
+ * which has no dialog, a path typed here. The folder joins the thread shown, with read and write access.
+ */
+function AddFolder({ dialog, connection, onAdded }: { dialog: boolean; connection: Connection; onAdded: () => void }) {
+  const [typing, setTyping] = useState(false);
+  const [path, setPath] = useState("");
+  const [error, setError] = useState("");
+  const fail = (err: Error) => setError(err.message);
+  if (!typing) {
+    return (
+      <span className="folder-add-wrap">
+        <button type="button" className="link-button" title="Let Pi work in another folder in this thread. Folders can be added and removed at any time." onClick={() => (dialog ? connection.call({ kind: "choose_folder" }).catch(fail) : setTyping(true))}>
+          + folder
+        </button>
+        {error !== "" && <span className="panel-error" role="alert"> {error}</span>}
+      </span>
+    );
+  }
+  return (
+    <form
+      className="folder-add-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        connection.call({ kind: "add_folder", path: path.trim() }).then(() => {
+          setTyping(false);
+          setPath("");
+          setError("");
+          onAdded();
+        }, fail);
+      }}
+    >
+      <input autoFocus aria-label="Folder path" placeholder="/full/path/to/folder" value={path} onChange={(event) => setPath(event.target.value)} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), setTyping(false))} />
+      <button type="submit" className="btn btn-quiet" disabled={path.trim() === ""}>Add</button>
+      {error !== "" && <span className="panel-error" role="alert">{error}</span>}
+    </form>
   );
 }
 
@@ -473,12 +513,28 @@ function FolderDetail({ folder, overview, hub, thread, connection, onOpenArtifac
 
   const inKb = folder.role === "notes" || folder.role === "work";
   const notes = overview.memory.filter((file) => file.how === "available");
+  const [folderError, setFolderError] = useState("");
+  const change = (msg: { kind: "set_folder_access"; path: string; access: "read" | "write" } | { kind: "remove_folder"; path: string }) =>
+    connection.call(msg).then(() => {
+      setFolderError("");
+      onChanged();
+    }, (err: Error) => setFolderError(err.message));
   const now = Date.now();
   const files = folder.changedFiles ?? [];
 
   return (
     <>
       <DetailHead title={folder.name} sub={ROLE_ABOUT[folder.role]}>
+        {folder.role === "extra" && (
+          <span className="folder-actions">
+            <button type="button" className="btn btn-quiet" onClick={() => change({ kind: "set_folder_access", path: folder.path, access: folder.access === "write" ? "read" : "write" })}>
+              {folder.access === "write" ? "Make read only" : "Allow changes"}
+            </button>
+            <button type="button" className="btn btn-quiet" title="Take the folder off this thread. Nothing in it is deleted." onClick={() => change({ kind: "remove_folder", path: folder.path })}>
+              Remove from thread
+            </button>
+          </span>
+        )}
         {folder.role === "work" && memory === null && (
           <button type="button" className="btn btn-quiet" onClick={changeMemory} title="Keep this thread's notes, artifacts and snapshots in another project or work folder of the knowledge base">
             Change…
@@ -493,6 +549,12 @@ function FolderDetail({ folder, overview, hub, thread, connection, onOpenArtifac
         </dd>
         <dt>Pi may</dt>
         <dd>{folder.access === "write" ? "read and write here" : "read here, not write"}</dd>
+        {folderError !== "" && (
+          <>
+            <dt>Problem</dt>
+            <dd className="panel-error" role="alert">{folderError}</dd>
+          </>
+        )}
         {folder.branch !== undefined && (
           <>
             <dt>Branch</dt>

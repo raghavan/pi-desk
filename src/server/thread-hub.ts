@@ -71,6 +71,8 @@ export interface HostSpec {
   folderStore: { load(sessionId: string): string[]; save(sessionId: string, folders: readonly string[]): void };
   /** Which of these folders (real paths) Pi may only read. */
   readOnlyFolders: (folders: readonly string[]) => readonly string[];
+  /** The user approved the gate's question to add a folder: see `ThreadHub.grantFolder`. */
+  grantFolder: (path: string, access: FolderAccess) => void;
   onFolders: (folders: readonly string[]) => void;
   /** The thread's places in the knowledge base, as they are now: what Pi is told its memory is. */
   memory: () => MemoryPaths;
@@ -445,6 +447,7 @@ export class ThreadHub {
       // The thread, not the session, owns the list: whichever session the thread has gets the thread's folders.
       folderStore: { load: () => this.hostFolders(threadId), save: (_session, folders) => this.onHostFolders(threadId, folders) },
       readOnlyFolders: (folders) => this.readOnlyFolders(threadId, folders),
+      grantFolder: (path, access) => this.grantFolder(threadId, path, access),
       onFolders: (folders) => reader?.setFolders(folders),
       memory: () => this.memoryPaths(threadId),
       sessionFile: () => this.data.threads.find((t) => t.id === threadId)?.sessionFile,
@@ -686,6 +689,39 @@ export class ThreadHub {
     const wanted = this.hostFolders(threadId);
     const has = host.getState().folders;
     if (wanted.length !== has.length || wanted.some((folder) => !has.includes(folder))) host.reloadFolders();
+  }
+
+  /**
+   * The user answered yes to the gate's question: let the thread use `path` with `access`. A folder the thread
+   * already has keeps the wider access of the two. Its running Pi's list is brought up to date before this returns,
+   * so the gate, judging the same call again, sees the folder.
+   */
+  grantFolder(threadId: string, path: string, access: FolderAccess): void {
+    this.refresh();
+    const thread = this.thread(threadId);
+    const folder = this.checkedFolder(path);
+    const kbRoot = real(this.options.kbRoot);
+    if (folder === kbRoot || folder.startsWith(kbRoot + sep) || kbRoot.startsWith(folder + sep)) throw new HostError("The knowledge base is given to a thread through its memory, not as a folder.");
+    if (thread.cwd !== "" && (folder === thread.cwd || folder.startsWith(thread.cwd + sep))) throw new HostError("That folder is inside the thread's working folder, which Pi can already use.");
+    const known = thread.extras.find((extra) => ThreadHub.realFolder(extra.path) === folder);
+    if (!known && thread.extras.length >= MAX_THREAD_FOLDERS) throw new HostError(`A thread can have at most ${MAX_THREAD_FOLDERS} folders. Remove one under Folders in play first.`);
+    this.update(threadId, (t) => {
+      const extra = t.extras.find((e) => ThreadHub.realFolder(e.path) === folder);
+      if (extra) {
+        if (access === "write") extra.access = "write";
+      } else t.extras.push({ path: folder, access });
+    });
+    this.fileUnderFolder(threadId);
+    this.live.get(threadId)?.host.reloadFolders();
+  }
+
+  /** Take an added folder off the thread. Its files are not touched. */
+  removeFolder(threadId: string, path: string): void {
+    const thread = this.thread(threadId);
+    const named = (extra: StoredFolder) => extra.path === path || ThreadHub.realFolder(extra.path) === path;
+    if (!thread.extras.some(named)) throw new HostError("That folder is not one of the thread's added folders.");
+    this.update(threadId, (t) => void (t.extras = t.extras.filter((extra) => !named(extra))));
+    this.live.get(threadId)?.host.reloadFolders();
   }
 
   setFolderAccess(threadId: string, path: string, access: FolderAccess): void {

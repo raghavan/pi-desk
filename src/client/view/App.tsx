@@ -483,7 +483,8 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
         event.preventDefault();
         const offered = question.choices ?? DEFAULT_CHOICES;
         const lasting = offered.find((choice) => choice === "session" || choice === "project");
-        const choice = event.key !== "Enter" ? "deny" : event.shiftKey ? lasting : "once";
+        // A question with no "once" (adding a folder) takes its one yes on ⌘↵ too.
+        const choice = event.key !== "Enter" ? "deny" : event.shiftKey || !offered.includes("once") ? lasting : "once";
         if (choice !== undefined) connection.answerPermission(question.requestId, choice);
       } else if (command && !event.shiftKey && event.key.toLowerCase() === "j" && chrome?.thread) {
         event.preventDefault();

@@ -62,6 +62,12 @@ export interface AgentHostOptions {
    * Given the list (real paths) so that the answer can be "all but the ones I know to be writable". Default: none.
    */
   readOnlyFolders?: (folders: readonly string[]) => readonly string[];
+  /**
+   * The user approved a folder question from the gate: give the conversation `path` with `access`, and have the
+   * gate's file say so before this returns. Throws when the folder cannot be added. Without it the folder is added
+   * as an ordinary added folder (`addFolder`), which knows no read-only.
+   */
+  grantFolder?: (path: string, access: "read" | "write") => void;
   /** Told the new list whenever it changes (the reader lists the folders' files). */
   onFolders?: (folders: readonly string[]) => void;
   /**
@@ -448,6 +454,12 @@ export class AgentHost {
     if (choice === "project" || choice === "all") {
       // Saved before the gate hears the answer, so the gate's next reading of the file already has it.
       this.changePermissions({ type: "add_rules", scope: choice, rules: open.rules ?? [] });
+    }
+    if (open.kind === "folder" && choice === "session" && open.path !== undefined) {
+      // Added before the gate hears the answer: it judges the call again on the list as it is then.
+      // A folder that cannot be added throws here, and the question stays open with the reason shown.
+      if (this.options.grantFolder) this.options.grantFolder(open.path, open.access ?? "read");
+      else this.addFolder(open.path);
     }
     pi.sendUiResponse({ type: "extension_ui_response", id: requestId, value: choice });
     this.dispatch({ type: "permission_closed", requestId });

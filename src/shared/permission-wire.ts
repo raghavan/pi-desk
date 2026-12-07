@@ -49,8 +49,10 @@ export type RuleScope = "project" | "all";
 /**
  * `change`: write or edit a file in the project. `command`: run a shell command.
  * `internet`: run a shell command that reaches the internet, in "auto-approve local" mode.
+ * `folder`: let the thread use one more folder, because a file tool needs a place outside its folders.
+ *   The answer `session` adds `path` to the thread with `access`; nothing else is granted.
  */
-export type PermissionKind = "change" | "command" | "internet";
+export type PermissionKind = "change" | "command" | "internet" | "folder";
 
 /**
  * A question from the gate. `path` and `command` are exactly what will run if
@@ -73,6 +75,10 @@ export interface PermissionAsk {
   names?: string[];
   /** Kind "internet": what a `project` or `all` answer saves (see `internet.ts`). */
   rules?: string[];
+  /** Kind "folder": the file the tool wanted, inside `path`. */
+  file?: string;
+  /** Kind "folder": what the folder is added for: `read` for a reading tool, `write` for a change. */
+  access?: "read" | "write";
 }
 
 const ASK_PREFIX = "pi-desk/ask/1 ";
@@ -95,6 +101,11 @@ export function decodeAsk(title: unknown): PermissionAsk | null {
     choices = { choices: [...new Set(given)] };
   }
   if (kind === "change" && typeof path === "string" && path !== "") return { toolCallId, toolName, kind, path, ...choices };
+  if (kind === "folder" && typeof path === "string" && path.startsWith("/") && typeof value["file"] === "string" && (value["access"] === "read" || value["access"] === "write")) {
+    // Only "add the folder" or "no": a folder question never grants anything else.
+    if (choices.choices !== undefined && choices.choices.some((choice) => choice !== "session" && choice !== "deny")) return null;
+    return { toolCallId, toolName, kind, path, file: value["file"], access: value["access"], choices: ["session", "deny"] };
+  }
   if (kind === "command" && typeof command === "string" && command !== "") return { toolCallId, toolName, kind, command, ...choices };
   if (kind === "internet" && typeof command === "string" && command !== "") {
     const names = stringList(value["names"]);
@@ -131,11 +142,13 @@ export type GateDecision =
   | "saved"
   /** A read outside the thread's folders, allowed because "read anywhere" is on. */
   | "outside"
+  /** The user added the folder this call needed to the thread, and the call then ran. */
+  | "folder"
   | "denied"
   /** Refused by a fixed rule (outside the project, tool not enabled); the user was not asked. */
   | "blocked";
 
-const DECISIONS: readonly GateDecision[] = ["once", "session", "standing", "project", "all", "auto", "local", "saved", "outside", "denied", "blocked"];
+const DECISIONS: readonly GateDecision[] = ["once", "session", "standing", "project", "all", "auto", "local", "saved", "outside", "folder", "denied", "blocked"];
 
 /** The `setStatus` key the gate reports decisions under. */
 export const DECISION_STATUS_KEY = "pi-desk/decision";

@@ -36,7 +36,7 @@
  *      that asks for it, is put to the user, unless an answer they saved
  *      covers it. It then runs as it would have before, with the internet.
  */
-import { existsSync, lstatSync, realpathSync as realpathAsWritten } from "node:fs";
+import { existsSync, lstatSync, realpathSync as realpathAsWritten, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -104,7 +104,11 @@ export type Verdict =
   | { action: "ask"; kind: "command"; grant: Grant; command: string }
   /** `publish`, `names`, `rules`: see `Reach` in `internet.ts`. No answer to this becomes a session grant. */
   | { action: "ask"; kind: "internet"; command: string; publish: boolean; names: string[]; rules: string[] }
-  | { action: "block"; reason: string };
+  /**
+   * `folder`: the call was refused only because its path is outside the thread's folders, and this folder (a real
+   * path) could be added to the thread to let it run. The gate may put that to the user; see `suggestFolder`.
+   */
+  | { action: "block"; reason: string; folder?: { path: string; file: string; access: "read" | "write" } };
 
 export interface PolicyEnv {
   /** The project folder. */
@@ -145,7 +149,11 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
         if (!far.ok) return block(far.reason);
         path = far.path;
         outside = true;
-      } else return block(outsideReason(checked.shown, env));
+      } else {
+        const folder = suggestFolder(checked.shown, env);
+        const reason = outsideReason(checked.shown, env);
+        return folder === null ? block(reason) : { action: "block", reason, folder: { path: folder, file: checked.shown, access: rule.class === "read" ? "read" : "write" } };
+      }
     }
   }
   for (const name of rule.globs ?? []) {
@@ -285,6 +293,49 @@ function resolveOutside(raw: string, env: PolicyEnv, search: boolean): { ok: tru
   if (secret !== null) return closed(secret);
   if (search && containsSecrets(real, home)) return closed("a search of that folder would read into places that hold keys and logins; search a folder inside it instead");
   return { ok: true, path: absolute };
+}
+
+/**
+ * The folder to offer when a file tool is refused only because `target` (where it leads) is outside the thread's
+ * folders: the repository the target is in, else the deepest folder of it that exists. Null when there is nothing
+ * safe to offer: the home folder or a folder holding it, a place that holds secrets or has one inside it, Pi Desk's
+ * sealed folders or one holding them, or a target whose location cannot be made out.
+ */
+export function suggestFolder(target: string, env: PolicyEnv): string | null {
+  const home = realOrSelf(env.home ?? homedir());
+  let dir: string;
+  try {
+    const real = target.includes("\0") || !isAbsolute(target) ? null : realLocation(resolve(target));
+    if (real === null) return null;
+    dir = real;
+    while (!isDirectory(dir)) {
+      const parent = dirname(dir);
+      if (parent === dir) return null;
+      dir = parent;
+    }
+  } catch {
+    return null;
+  }
+  // The repository the target is in: that is the unit a thread works in. Never the home folder or above it.
+  for (let up = dir; up !== dirname(up) && !within(home, up); up = dirname(up)) {
+    if (existsSync(join(up, ".git"))) {
+      dir = up;
+      break;
+    }
+  }
+  if (within(home, dir)) return null;
+  const sealed = (env.sealed ?? []).map(realOrSelf);
+  if (sealed.some((place) => within(dir, place) || within(place, dir))) return null;
+  if (secretReason(dir, home) !== null || containsSecrets(dir, home)) return null;
+  return dir;
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 const UNICODE_SPACES = /[  -   　]/g;

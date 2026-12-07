@@ -419,10 +419,12 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
       }
       case "add_folder":
         if (chooseFolder) throw new Error("Use the Add folder button: the app asks which folder.");
-        context.agent().addFolder(msg.path);
+        if (hub) needHub().grantFolder(hubAndThread(context).threadId, msg.path, "write");
+        else context.agent().addFolder(msg.path);
         break;
       case "remove_folder":
-        context.agent().removeFolder(msg.path);
+        if (hub) needHub().removeFolder(hubAndThread(context).threadId, msg.path);
+        else context.agent().removeFolder(msg.path);
         break;
       case "set_permission_mode":
         context.agent().setPermissionMode(msg.mode, msg.asDefault === true);

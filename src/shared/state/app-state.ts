@@ -136,6 +136,9 @@ export interface PermissionRequest {
   publish?: boolean;
   names?: string[];
   rules?: string[];
+  /** Kind "folder": the file the tool wanted, and what the folder (`path`) would be added for. */
+  file?: string;
+  access?: "read" | "write";
 }
 
 /** How permissions are set up for this project: the mode, and the internet commands the user said to always allow. */

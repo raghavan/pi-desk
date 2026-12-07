@@ -107,11 +107,32 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
       let grants = grantsBySession.get(sessionId);
       if (!grants) grantsBySession.set(sessionId, (grants = new Set()));
 
-      const added = foldersFor(sessionId);
-      const { settings, sealed: settingsSealed } = settingsFor(ctx.cwd);
-      const sealed = [...added.sealed, ...settingsSealed];
-      const auto = settings.mode === "auto-local" && canSandbox ? { auto: { saved: new Set([...settings.projectRules, ...settings.globalRules]) } } : {};
-      const verdict = evaluate(event.toolName, event.input, { cwd: ctx.cwd, folders: added.folders, readOnly: added.readOnly ?? [], sealed, readAnywhere: settings.readAnywhere, ...auto }, grants);
+      // Read afresh each time: after the user adds a folder the same call is judged again on the new list.
+      const judge = () => {
+        const added = foldersFor(sessionId);
+        const { settings, sealed: settingsSealed } = settingsFor(ctx.cwd);
+        const sealed = [...added.sealed, ...settingsSealed];
+        const auto = settings.mode === "auto-local" && canSandbox ? { auto: { saved: new Set([...settings.projectRules, ...settings.globalRules]) } } : {};
+        return { sealed, verdict: evaluate(event.toolName, event.input, { cwd: ctx.cwd, folders: added.folders, readOnly: added.readOnly ?? [], sealed, readAnywhere: settings.readAnywhere, ...auto }, grants) };
+      };
+      let { sealed, verdict } = judge();
+      let folderAdded = false;
+      if (verdict.action === "block" && verdict.folder !== undefined && ctx.hasUI && forPiDesk) {
+        // Refused only for being outside the thread's folders: offer the one folder that would let it run.
+        const { path, file, access } = verdict.folder;
+        const ask: PermissionAsk = { toolCallId: event.toolCallId, toolName: event.toolName, kind: "folder", path, file, access, choices: ["session", "deny"] };
+        const answer = await ctx.ui.select(encodeAsk(ask), ["session", "deny"], ctx.signal ? { signal: ctx.signal } : {});
+        if (answer === "session") {
+          // The server added the folder before it passed the answer on.
+          ({ sealed, verdict } = judge());
+          folderAdded = verdict.action !== "block";
+        } else if (answer === undefined && ctx.signal?.aborted) {
+          return { block: true, reason: "The run was stopped before the user answered." };
+        } else {
+          report("denied");
+          return { block: true, reason: `The user did not add ${path} to this thread. ${DENIED}` };
+        }
+      }
       if (verdict.action === "block") {
         report("blocked");
         return { block: true, reason: verdict.reason };
@@ -129,7 +150,7 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
       if (verdict.action === "allow") {
         if (verdict.auto === "local") return run("local", true);
         if (verdict.auto === "saved") return run("saved");
-        return run(verdict.standing ? "standing" : verdict.outside ? "outside" : null);
+        return run(verdict.standing ? "standing" : verdict.outside ? "outside" : folderAdded ? "folder" : null);
       }
 
       if (!ctx.hasUI || !forPiDesk) {
