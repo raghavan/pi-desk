@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { ArtifactInfo, ContextPart, HubState, MemoryFile, MemoryPlaces, OverviewAnswer, OverviewFolder, ThreadInfo } from "../../shared/hub.ts";
 import type { AppState } from "../../shared/state/app-state.ts";
 import type { Connection } from "../net/connection.ts";
@@ -29,6 +30,8 @@ type Selection = { kind: "context" } | { kind: "part"; label: string } | { kind:
 const same = (a: Selection | null, b: Selection): boolean => a !== null && a.kind === b.kind && ("label" in a ? a.label === (b as typeof a).label : "path" in a ? a.path === (b as typeof a).path : true);
 
 export interface ContextProps {
+  /** Dock rows open their details in a centered pane, not inside the narrow column. */
+  overlayDetails?: boolean;
   hub: HubState;
   thread: ThreadInfo;
   connection: Connection;
@@ -52,7 +55,7 @@ export interface ContextProps {
  * What the thread has saved is not here: that is the artifacts panel, beside
  * the conversation.
  */
-export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifact }: ContextProps) {
+export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifact, overlayDetails = false }: ContextProps) {
   const [overview, setOverview] = useState<OverviewAnswer | null>(null);
   const [error, setError] = useState("");
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -157,7 +160,9 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
         <p className="card-note">{tildePath(hub.kbRoot)} · on this Mac only</p>
       </aside>
 
+      <ContextDetails overlay={overlayDetails} open={selection !== null} onClose={() => setSelection(null)}>
       <section className="ctx-detail" aria-live="polite">
+        {overlayDetails && file && <button type="button" className="dock-back" onClick={() => { openInReader({ path: file.path }); setSelection(null); }}>Open in code reader</button>}
         {error !== "" && <p className="panel-note panel-error">{error}</p>}
         {overview === null ? (
           error === "" && selection !== null && <p className="reader-note">Reading the thread…</p>
@@ -171,7 +176,39 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
           <WholeDetail overview={overview} usedText={usedText} scale={scale} onOpenPart={(label) => setSelection({ kind: "part", label })} />
         ) : null}
       </section>
+      </ContextDetails>
     </div>
+  );
+}
+
+function ContextDetails({ overlay, open, onClose, children }: { overlay: boolean; open: boolean; onClose: () => void; children: React.ReactNode }) {
+  const pane = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!overlay || !open) return;
+    const previous = document.activeElement;
+    pane.current?.focus();
+    return () => { if (previous instanceof HTMLElement) previous.focus(); };
+  }, [overlay, open]);
+  if (!overlay) return children;
+  if (!open) return null;
+  return createPortal(
+    <div className="quick-open context-detail-overlay" role="dialog" aria-modal="true" aria-label="Context details"
+      onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") { event.stopPropagation(); onClose(); }
+        if (event.key === "Tab") {
+          const controls = pane.current?.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, [tabindex="0"]');
+          const first = controls?.[0];
+          const last = controls?.[controls.length - 1];
+          if (event.shiftKey && (document.activeElement === first || document.activeElement === pane.current)) { event.preventDefault(); last?.focus(); }
+          else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+        }
+      }}>
+      <div className="context-detail-pane" ref={pane} tabIndex={-1}>
+        <div className="dock-bar"><h2>Context details</h2><span className="spacer" /><button type="button" className="dock-button" onClick={onClose} aria-label="Close context details">×</button></div>
+        {children}
+      </div>
+    </div>, document.body,
   );
 }
 

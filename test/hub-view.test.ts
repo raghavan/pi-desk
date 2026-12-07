@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { freshArtifacts, leadVideo, libraryCounts, libraryGroups, numberedThreads, sidebarGroups, threadWhere, visibleThreads } from "../src/client/view-model/hub.ts";
+import { freshArtifacts, leadVideo, libraryCounts, libraryGroups, nextSidebarThread, numberedThreads, sidebarGroups, threadWhere, visibleThreads } from "../src/client/view-model/hub.ts";
 import { artifactContentOf, artifactsByContent } from "../src/shared/hub.ts";
 import type { ArtifactInfo, HubState, ThreadInfo } from "../src/shared/hub.ts";
 
@@ -55,6 +55,16 @@ describe("the artifacts panel: what counts as new", () => {
 });
 
 describe("the sidebar", () => {
+  it("advances through visible threads across projects and wraps, without the nine-shortcut limit", () => {
+    const state = hub([...Array.from({ length: 12 }, (_, i) => thread(`a${i}`, "a")), thread("b", "b")]);
+    expect(nextSidebarThread(state, new Set(), "a5")?.id).toBe("b");
+    expect(nextSidebarThread(state, new Set(), "a11")?.id).toBe("b");
+    expect(nextSidebarThread(state, new Set(["a"]), "a9")?.id).toBe("a10");
+    expect(nextSidebarThread(state, new Set(), "b")?.id).toBe("a0");
+    expect(nextSidebarThread(state, new Set(), null)).toBeUndefined();
+    expect(nextSidebarThread(hub([thread("only", "a")]), new Set(), "only")).toBeUndefined();
+  });
+
   it("draws every project, one with no thread yet included (last), so its + can start the first thread", () => {
     expect(sidebarGroups(hub([])).map((g) => [g.workspace.id, g.threads.length])).toEqual([["a", 0], ["b", 0]]);
     expect(sidebarGroups(hub([thread("1", "b")])).map((g) => [g.workspace.id, g.threads.length])).toEqual([["b", 1], ["a", 0]]);

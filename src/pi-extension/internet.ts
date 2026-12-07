@@ -14,7 +14,13 @@
  *  - "publish": can send the user's work or data out (`git push`,
  *    `npm publish`, `ssh`, `curl -d`). Asked every time; nothing is saved.
  *
- * Pure functions, no I/O.
+ * A command of either kind is first looked at for signs that it can do its
+ * work on this Mac (`staysOnThisMac`): `npx vitest` where `vitest` is
+ * installed in the project, `curl localhost:3000`, `npm ci --offline`. Such a
+ * command is local: it runs with the internet off and the user is not asked.
+ * If the signs were wrong it fails there, and the model is told how to ask.
+ *
+ * Pure functions, no I/O: what is installed is asked of the caller (`Local`).
  */
 
 /** Put in front of a command, this asks for the internet: the user is then asked. */
@@ -33,6 +39,12 @@ export type Reach =
       /** The command carried the marker: the model asked for the internet itself. */
       requested: boolean;
     };
+
+/** What the reading may ask about this Mac. With nothing given, nothing is taken to be installed. */
+export interface Local {
+  /** Is a program of this name installed in the project (`node_modules/.bin`)? */
+  hasBin?: (name: string) => boolean;
+}
 
 type Kind = "local" | "download" | "publish";
 interface Part {
@@ -83,9 +95,9 @@ const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
 /** Segments that are harmless beside an internet command covered by a saved rule. */
 const HARMLESS = new Set(["cd", "pushd", "popd", "true", ":"]);
 
-export function classifyCommand(command: string): Reach {
+export function classifyCommand(command: string, local: Local = {}): Reach {
   const requested = hasMarker(command);
-  const parts = partsOf(command).filter((part) => part.kind !== "local");
+  const parts = partsOf(command, local).filter((part) => part.kind !== "local");
   if (parts.length === 0 && !requested) return { internet: false };
   const publish = parts.some((part) => part.kind === "publish");
   const names = unique(parts.map((part) => part.name));
@@ -140,15 +152,15 @@ function hasMarker(command: string): boolean {
 
 // ---- reading a command line ----------------------------------------------------
 
-function partsOf(command: string, depth = 0): Part[] {
+function partsOf(command: string, local: Local, depth = 0): Part[] {
   const parts: Part[] = [];
   for (const words of splitSegments(command)) {
     const program = programOf(words);
     if (program === null) continue;
     // `bash -c "…"`: what matters is the command inside.
     const inner = SHELLS.has(program.name) ? program.args[program.args.indexOf("-c") + 1] : undefined;
-    if (inner !== undefined && program.args.includes("-c") && depth < 3) parts.push(...partsOf(inner, depth + 1));
-    else parts.push(classifyWords(program.name, program.args));
+    if (inner !== undefined && program.args.includes("-c") && depth < 3) parts.push(...partsOf(inner, local, depth + 1));
+    else parts.push(classifyWords(program.name, program.args, local));
   }
   // Commands inside `$(…)` and backticks were read as part of a word above. Look again
   // without regard to quotes, so `echo "$(curl …)"` is still seen. This can also see a
@@ -156,7 +168,7 @@ function partsOf(command: string, depth = 0): Part[] {
   if (depth === 0 && hasSubstitution(command)) {
     for (const piece of command.split(/\$\(|[`;&|\n(){}]/)) {
       const program = programOf(piece.trim().split(/\s+/).filter((word) => word !== ""));
-      if (program !== null) parts.push(classifyWords(program.name, program.args));
+      if (program !== null) parts.push(classifyWords(program.name, program.args, local));
     }
   }
   return parts;
@@ -237,7 +249,52 @@ function baseName(word: string): string {
   return word.slice(word.lastIndexOf("/") + 1);
 }
 
-function classifyWords(program: string, args: readonly string[]): Part {
+function classifyWords(program: string, args: readonly string[], local: Local = {}): Part {
+  const part = reachOf(program, args);
+  return part.kind !== "local" && staysOnThisMac(program, args, local, part.kind) ? { kind: "local", name: part.name } : part;
+}
+
+/** Other names for this machine, as a URL or a bare host. `localhost.example.com` and `localhost@example.com` are not. */
+const THIS_MAC = /^(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#]|$)/i;
+
+/**
+ * Can this internet command do its work without the internet, by what is written and what is installed?
+ * A yes only chooses the sandbox over a question, so a wrong yes costs a failed command, as everywhere here.
+ */
+function staysOnThisMac(program: string, args: readonly string[], local: Local, kind: Kind): boolean {
+  // `curl localhost:3000`: every address named is this machine.
+  if (program === "curl" || program === "wget") return args.some((arg) => THIS_MAC.test(arg)) && !args.some((arg) => arg.includes("://") && !THIS_MAC.test(arg));
+  // `npx vitest`, `npm exec vitest`: runs what is installed in the project, and fetches only what is not.
+  const runs = runnerArgs(program, args);
+  if (runs !== null) {
+    let i = 0;
+    for (; i < runs.length; i++) {
+      const arg = runs[i] as string;
+      if (arg === "--") {
+        i++;
+        break;
+      }
+      if (!arg.startsWith("-")) break;
+      if (arg === "--no-install" || arg === "--no" || arg === "--offline") return true; // told not to fetch
+      if (/^(-p|--package|-c|--call)(=|$)/.test(arg)) return false; // the program is not the first word
+    }
+    // A plain name only: a version (`vitest@4`), a scope or a path may be something else than what is installed.
+    const name = runs[i];
+    return name !== undefined && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && local.hasBin?.(name) === true;
+  }
+  // `npm ci --offline`, `pip install --no-index`: told to use only what is on this Mac.
+  return kind === "download" && Object.hasOwn(SUBCOMMANDS, program) && (args.includes("--offline") || ((program === "pip" || program === "pip3") && args.includes("--no-index")));
+}
+
+/** What follows `npx`, `npm exec` and the like: the program to run and its arguments. Null for other commands. */
+function runnerArgs(program: string, args: readonly string[]): readonly string[] | null {
+  if (program === "npx" || program === "pnpx" || program === "bunx") return args;
+  const at = args.findIndex((arg) => !arg.startsWith("-"));
+  const sub = args[at];
+  return (program === "npm" && (sub === "exec" || sub === "x")) || (program === "bun" && sub === "x") ? args.slice(at + 1) : null;
+}
+
+function reachOf(program: string, args: readonly string[]): Part {
   if (PUBLISH_PROGRAMS.has(program)) return { kind: "publish", name: program };
   if (DOWNLOAD_PROGRAMS.has(program)) return { kind: "download", name: program };
   switch (program) {
@@ -257,7 +314,7 @@ function classifyWords(program: string, args: readonly string[]): Part {
     case "python3": {
       // `python -m pip install …` is pip.
       const at = args.indexOf("-m");
-      return at !== -1 && args[at + 1] === "pip" ? classifyWords("pip", args.slice(at + 2)) : { kind: "local", name: program };
+      return at !== -1 && args[at + 1] === "pip" ? reachOf("pip", args.slice(at + 2)) : { kind: "local", name: program };
     }
     case "yarn":
       // Plain `yarn` installs.

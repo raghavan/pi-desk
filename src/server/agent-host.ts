@@ -12,6 +12,7 @@
  * `dispatch`, and Node's single thread gives us what `synchronized` would.
  */
 import { BlobStore } from "./blob-store.ts";
+import { MODEL_CHANGED_STATUS } from "../shared/model-fallback.ts";
 import { DECISION_STATUS_KEY, DEFAULT_CHOICES, GATE_READY, GATE_STATUS_KEY, decodeAsk, decodeDecision } from "../shared/permission-wire.ts";
 import type { PermissionChoice, PermissionMode, RuleScope } from "../shared/permission-wire.ts";
 import type { PiRecord, RpcExtensionUIRequest, RpcSessionState } from "../shared/pi-records.ts";
@@ -687,6 +688,8 @@ export class AgentHost {
         if (request.statusKey === GATE_STATUS_KEY && request.statusText === GATE_READY) {
           this.gateSeen = true;
           for (const wake of this.gateWaiters.splice(0)) wake();
+        } else if (request.statusKey === MODEL_CHANGED_STATUS) {
+          void this.refreshSession(pi).catch(() => { /* Best effort; next session refresh also updates the picker. */ });
         } else if (request.statusKey === DECISION_STATUS_KEY) {
           const report = decodeDecision(request.statusText);
           if (report) this.dispatch({ type: "tool_permission", toolCallId: report.toolCallId, decision: report.decision });

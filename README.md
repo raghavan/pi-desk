@@ -179,7 +179,7 @@ The settings of a conversation are in a row under the message box:
 
 | Part | What it does |
 |---|---|
-| Project name | Click for the thread's folders, **+ folder**, and "Read anywhere". See [Projects and threads](#projects-and-threads) |
+| Project name | A label for the folder Pi works in. Click it for "Read anywhere": what Pi may read. A conversation with no working folder also lists its added folders and **+ folder** there. See [Projects and threads](#projects-and-threads) |
 | `84% full` | Shown only once the model's context window is 80% full. Hover for the breakdown |
 | Model name | Click to choose another model, how much it thinks, and when Pi asks before it acts; also to see or remove the internet commands you said to always allow. The foot of the panel says how full the context is and the tokens used this session. See [What the agent may do](#what-the-agent-may-do) |
 
@@ -244,8 +244,8 @@ A conversation does not need a folder to start, and can take more than one.
 |---|---|
 | Open the app from the Dock or Finder, or run `pi-desk` in your home folder | A conversation opens at once. It asks for no folder |
 | Run `pi-desk` inside a project | The conversation has that project as its folder, as before |
-| Click the project's name under the message box and press **+ folder**, or **File → Add Folder to Conversation… (⇧⌘O)** | The Mac's folder dialog opens. The folder you choose is added to the conversation |
-| Press the × on a folder under the message box | The folder is removed |
+| **File → Add Folder to Conversation… (⇧⌘O)**, or, in a conversation with no working folder, click its name under the message box and press **+ folder** | The Mac's folder dialog opens. The folder you choose is added to the conversation |
+| In a conversation with no working folder, press the × on a folder under the message box | The folder is removed |
 
 Folders can be added and removed at any point, also while Pi is working: the change counts from Pi's next step.
 
@@ -375,6 +375,7 @@ In that table Pi asks before **every command**, which is how every project start
 |---|---|
 | Reads, and file changes in the project and added folders | Run without asking |
 | A command that does not look like it needs the internet | Runs without asking, **with the internet switched off**. It can still reach `localhost` |
+| An internet command that can do its work on this Mac: `npx vitest` when `vitest` is installed in the project, `curl localhost:3000`, `npm ci --offline` | Runs without asking, with the internet switched off, like any local command |
 | A command that fetches (`npm install`, `git pull`, `curl <url>`) | Asks first. You can answer "always" for that program and subcommand, in this project or in all projects |
 | A command that can send things out (`git push`, `npm publish`, `ssh`, `curl -d`, most of `gh`) | Asks every time. Nothing can be saved for it |
 | A command Pi found it needs the internet for | Pi runs it again with `PI_DESK_INTERNET=1` in front, which asks you. "Always" covers that exact command |

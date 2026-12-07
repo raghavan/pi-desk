@@ -99,6 +99,13 @@ export function numberedThreads(hub: HubState, expanded: ReadonlySet<string>, cu
     .slice(0, 9);
 }
 
+/** After archiving, move down the drawn sidebar, wrapping at the end. */
+export function nextSidebarThread(hub: HubState, expanded: ReadonlySet<string>, current: string | null): ThreadInfo | undefined {
+  const drawn = sidebarGroups(hub).flatMap((group) => visibleThreads(group, expanded.has(group.workspace.id), current));
+  const index = drawn.findIndex((thread) => thread.id === current);
+  return index < 0 || drawn.length < 2 ? undefined : drawn[(index + 1) % drawn.length];
+}
+
 /** The first few threads of a workspace, and always the one that is open. */
 export function visibleThreads(group: SidebarGroup, expanded: boolean, current: string | null): ThreadInfo[] {
   if (expanded || group.threads.length <= THREADS_SHOWN) return group.threads;

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { describeRule } from "../../pi-extension/internet.ts";
 import { folderName, parsePromptNotes } from "../../shared/folders.ts";
+import { primaryFolder } from "../../shared/hub.ts";
 import type { HubState, ThreadInfo } from "../../shared/hub.ts";
 import type { PermissionMode, RuleScope } from "../../shared/permission-wire.ts";
 import type { PermissionSetup } from "../../shared/state/app-state.ts";
@@ -186,6 +187,8 @@ export interface HeaderChrome {
   thread: ThreadInfo | null;
   view: HubView;
   onView: (view: HubView) => void;
+  contextShown: boolean;
+  onToggleContext: () => void;
   sidebarShown: boolean;
   onToggleSidebar: () => void;
 }
@@ -226,22 +229,33 @@ export function Header({ ui, connection, busy, chrome }: { ui: UiState; connecti
         )
       )}
       <span className="spacer" />
-      {/* The tabs are the open thread's; the library belongs to no thread. */}
-      {chrome && chrome.view !== "everything" && (
-        <span className="segmented view-tabs" role="group" aria-label="View">
-          <button type="button" aria-pressed={chrome.view === "conversation"} className={chrome.view === "conversation" ? "current" : ""} onClick={() => chrome.onView("conversation")}>
-            Conversation
-          </button>
-          <button type="button" aria-pressed={chrome.view === "library"} className={chrome.view === "library" ? "current" : ""} onClick={() => chrome.onView("library")}>
-            Context
-          </button>
-        </span>
-      )}
       {status.tone !== "ok" && (
         <span className={`status status-${status.tone}`} role="status">
           <span className="dot" aria-hidden="true" />
           {status.label}
         </span>
+      )}
+      {/* The conversation is the thread's view; Dev Tools (its context, memory
+          and artifacts) opens from the right end. The library belongs to no thread. */}
+      {chrome && chrome.view !== "everything" && (
+        <button
+          type="button"
+          className="header-button devtools-toggle"
+          aria-pressed={chrome.contextShown}
+          aria-label={chrome.contextShown ? "Close Dev Tools" : "Open Dev Tools"}
+          title={chrome.contextShown ? "Hide Dev Tools (⌘B)" : "Show Dev Tools: context, memory and token usage (⌘B)"}
+          onClick={chrome.onToggleContext}
+        >
+          {chrome.contextShown && <span className="devtools-label">Dev Tools</span>}
+          <svg className="devtools-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+            <circle cx="3" cy="4" r="1.3" />
+            <circle cx="3" cy="8" r="1.3" />
+            <circle cx="3" cy="12" r="1.3" />
+            <rect x="6" y="3.25" width="8" height="1.5" rx="0.75" />
+            <rect x="6" y="7.25" width="8" height="1.5" rx="0.75" />
+            <rect x="6" y="11.25" width="8" height="1.5" rx="0.75" />
+          </svg>
+        </button>
       )}
     </header>
   );
@@ -253,9 +267,11 @@ const USAGE_SHOWN_FROM = 80;
 /**
  * The settings of a conversation, in one quiet line under the message box:
  * the project on the left, the model on the right. Each opens a panel. The
- * project's has the folders Pi works in; the model's has the models, how much
- * it thinks, and when Pi asks before it acts. How full the context is shows
- * only when it is nearly full.
+ * project's name is a label for the folder Pi works in, and its panel says
+ * only what Pi may read. A conversation with no working folder has nothing to
+ * label, so its panel also lists the folders added to it and the way to add
+ * one. The model's panel has the models, how much it thinks, and when Pi asks
+ * before it acts. How full the context is shows only when it is nearly full.
  */
 export function ComposerSettings({ ui, connection, busy, chrome }: { ui: UiState; connection: Connection; busy: boolean; chrome?: HeaderChrome | undefined }) {
   const app = ui.app;
@@ -266,11 +282,12 @@ export function ComposerSettings({ ui, connection, busy, chrome }: { ui: UiState
   const thinking = app.session?.thinkingLevel;
   const thread = chrome?.thread ?? null;
   const project = chrome ? (thread ? (chrome.hub.workspaces.find((workspace) => workspace.id === thread.workspaceId)?.name ?? threadWhere(thread)) : "") : app.project.noFolder ? "no folder" : folderName(app.project.cwd);
+  const hasWorkingFolder = thread ? primaryFolder(thread) !== undefined : !app.project.noFolder;
   return (
     <div className="composer-settings">
       {project !== "" && (
-        <Dropdown label={project} title="The project, and the folders Pi works in" className="project" plain up open={open === "project"} onToggle={() => setOpen(open === "project" ? null : "project")} onClose={() => setOpen(null)}>
-          {thread ? (
+        <Dropdown label={project} title={hasWorkingFolder ? "The folder Pi works in. Click for what Pi may read." : "The folders Pi works in, and what it may read"} className="project" plain up open={open === "project"} onToggle={() => setOpen(open === "project" ? null : "project")} onClose={() => setOpen(null)}>
+          {hasWorkingFolder ? null : thread ? (
             <ThreadFolders thread={thread} dialog={chrome?.hub.folderDialog === true} connection={connection} />
           ) : (
             <Folders project={app.project.noFolder ? null : app.project.cwd} folders={app.folders} dialog={app.project.folderDialog === true} connection={connection} />
@@ -516,7 +533,7 @@ function PermissionMenu({ setup, connection }: { setup: PermissionSetup; connect
   );
 }
 
-/** "Read anywhere": whether the reading tools may leave the thread's folders. It sits with the folders, in the project's panel. */
+/** "Read anywhere": whether the reading tools may leave the thread's folders. It is what the project's panel shows. */
 function ReadAnywhere({ setup, connection }: { setup: PermissionSetup; connection: Connection }) {
   return (
     <div className="panel-section">
@@ -532,7 +549,7 @@ function ReadAnywhere({ setup, connection }: { setup: PermissionSetup; connectio
           <span className="panel-sub"> · {setup.readAnywhere ? "on" : "off"}</span>
         </span>
         <span className="panel-sub">
-          {setup.readAnywhere ? "Pi may read files outside these folders, in every thread. Places that hold keys and logins stay closed." : "Pi reads only in these folders."}
+          {setup.readAnywhere ? "Pi may read files outside its folders, in every thread. Places that hold keys and logins stay closed." : "Pi reads only in its folders."}
         </span>
       </button>
     </div>

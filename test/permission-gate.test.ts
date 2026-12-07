@@ -177,7 +177,7 @@ describe("permission gate", () => {
     } as never);
     // `bash` is replaced by Pi Desk's own, which runs a call only as the gate said to.
     expect(tools).toEqual(["bash"]);
-    expect([...handlers.keys()].sort()).toEqual(["before_agent_start", "session_start", "tool_call", "tool_result"]);
+    expect([...handlers.keys()].sort()).toEqual(["agent_before_settle", "before_agent_start", "session_start", "tool_call", "tool_result"]);
     const statuses: unknown[] = [];
     handlers.get("session_start")!({}, { mode: "rpc", ui: { setStatus: (...args: unknown[]) => statuses.push(args) } });
     expect(statuses).toEqual([["pi-desk/gate", "ready/1"]]);

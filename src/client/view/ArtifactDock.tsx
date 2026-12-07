@@ -192,9 +192,12 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal }: Artif
       />
       {resizing && <div className="dock-resize-shield" />}
       <div className="dock-bar">
-        <h2>
-          ARTIFACTS <span className="dock-count">{list.length}</span>
-        </h2>
+        <div className="dock-heading">
+          <h2>
+            Artifacts <span className="dock-count">{list.length}</span>
+          </h2>
+          <p className="dock-sub">Explainers, diagrams and files Pi saved in this thread</p>
+        </div>
         <span className="spacer" />
         <button type="button" className="dock-button" onClick={() => setShown("hidden")} aria-label="Hide the artifacts panel" title="Hide (⌘J)">
           ×

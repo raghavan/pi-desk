@@ -29,12 +29,14 @@
  * internet is asked about.
  *  4b. A command that does not look like it needs the internet runs without
  *      asking, with the internet switched off (`sandbox.ts`). The sandbox, not
- *      the reading of the command, is what keeps it local.
+ *      the reading of the command, is what keeps it local. So does an internet
+ *      command that can do its work here: `npx` of a program installed in the
+ *      project, `curl localhost`, anything told `--offline`.
  *  4c. A command that does look like it needs the internet (`internet.ts`), or
  *      that asks for it, is put to the user, unless an answer they saved
  *      covers it. It then runs as it would have before, with the internet.
  */
-import { lstatSync, realpathSync as realpathAsWritten } from "node:fs";
+import { existsSync, lstatSync, realpathSync as realpathAsWritten } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -168,7 +170,7 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
       const command = args["command"];
       if (typeof command !== "string" || command.trim() === "") return block("The command is empty.");
       if (env.auto) {
-        const reach = classifyCommand(command);
+        const reach = classifyCommand(command, { hasBin: (name) => hasLocalBin(name, env.cwd) });
         if (!reach.internet) return { action: "allow", standing: false, auto: "local" };
         if (coveredBySaved(command, env.auto.saved)) return { action: "allow", standing: false, auto: "saved" };
         return { action: "ask", kind: "internet", command, publish: reach.publish, names: reach.names, rules: reach.rules };
@@ -176,6 +178,16 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
       const grant: Grant = `command:${command}`;
       return grants.has(grant) ? { action: "allow", standing: true } : { action: "ask", kind: "command", grant, command };
     }
+  }
+}
+
+/** Is `name` a program installed in the project: in `node_modules/.bin` of the working folder or of a folder above it? */
+function hasLocalBin(name: string, cwd: string): boolean {
+  for (let dir = cwd; ; ) {
+    if (existsSync(join(dir, "node_modules", ".bin", name))) return true;
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
   }
 }
 

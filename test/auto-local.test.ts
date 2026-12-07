@@ -80,6 +80,41 @@ describe("reading a command for the internet", () => {
     }
   });
 
+  it("calls an internet command local when it can do its work on this Mac", () => {
+    const installed = { hasBin: (name: string) => name === "vitest" || name === "tsc" };
+    for (const command of [
+      "npx vitest run test/a.test.ts",
+      "npx --yes tsc --noEmit",
+      "npm exec -- vitest run",
+      "npm run typecheck; npx vitest run",
+      "npx --no-install eslint .",
+      "curl -s http://localhost:3000/health",
+      "curl -d '{}' 127.0.0.1:8080/api",
+      "wget -qO- http://[::1]:5173/",
+      "npm ci --offline",
+      "pip install --no-index -e .",
+    ]) {
+      expect(classifyCommand(command, installed), command).toEqual({ internet: false });
+    }
+    // Not installed, another version, another package, or another machine: still asked.
+    for (const command of [
+      "npx create-vite app",
+      "npx vitest@4 run",
+      "npx -p typescript tsc",
+      "npx @scope/vitest",
+      "npx ../vitest",
+      "curl http://localhost:3000 https://example.com",
+      "curl http://localhost@example.com/",
+      "curl http://localhost.example.com/",
+      "npx vitest && npm install",
+      "git push --offline",
+    ]) {
+      expect(classifyCommand(command, installed), command).toMatchObject({ internet: true });
+    }
+    // Nothing is taken to be installed unless the caller says so.
+    expect(reach("npx vitest run")).toMatchObject({ internet: true, names: ["npx"] });
+  });
+
   it("recognizes commands that can send things out, and lets nothing be saved for them", () => {
     for (const [command, name] of [
       ["git push origin main", "git push"],

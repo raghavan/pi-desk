@@ -73,7 +73,7 @@ export class FileService {
       if (verdict.action === "allow" && verdict.path !== undefined) return verdict.path;
       throw new FileError(`${raw} is in a place that holds secrets, or is one of Pi Desk's own files, so the reader will not open it.`);
     }
-    throw new FileError(`${raw} is outside the project folder, so the reader will not open it. Turn on "Read anywhere on this Mac" (with the folders, in the project's panel) to read files elsewhere.`);
+    throw new FileError(`${raw} is outside the project folder, so the reader will not open it. Turn on "Read anywhere on this Mac" (click the project's name under the message box) to read files elsewhere.`);
   }
 
   read(raw: string): ReadFile {

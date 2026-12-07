@@ -15,6 +15,7 @@
  *    but Pi may still retry, compact, or process queued messages.
  */
 import { CONTEXT_MESSAGE_TYPE } from "../folders.ts";
+import { MODEL_FALLBACK_MESSAGE } from "../model-fallback.ts";
 import { parseImageRef } from "../images.ts";
 import type { ImageRef } from "../images.ts";
 import type { PiAssistantUpdate, PiEvent, PiMessage } from "../pi-records.ts";
@@ -170,11 +171,15 @@ function reducePiEvent(state: AppState, event: PiEvent): AppState {
 
     // Deliberately no effect on the UI yet. Listed one by one, so each is a
     // recorded decision rather than an accident:
+    case "entry_appended": {
+      const entry = event.entry;
+      if (entry.type !== "custom_message" || entry.customType !== MODEL_FALLBACK_MESSAGE) return state;
+      return onMessageEnd(state, { role: "custom", customType: entry.customType, content: entry.content, display: entry.display, timestamp: Date.parse(entry.timestamp) });
+    }
     case "agent_end": // not "done" — see agent_settled
     case "turn_start":
     case "turn_end": // message_end already delivered the content
     case "queue_update": // Pi's own queue, which we do not use: ours is `AppState.queue`, kept by the host
-    case "entry_appended":
     case "summarization_retry_scheduled":
     case "summarization_retry_attempt_start":
     case "summarization_retry_finished":
@@ -328,10 +333,15 @@ function loadHistory(state: AppState, messages: PiMessage[], isStreaming: boolea
 /**
  * Pi Desk's context message (the note about added folders and memory, see `prompt-context.ts`) follows the
  * prompt it was given with. It is drawn on that prompt, as labels, and not as a message of its own.
- * Any other custom message, or one with no prompt before it, changes nothing.
+ * Fallback messages render as muted, persisted notices. Other custom messages are ignored.
  */
 function withContextNote(timeline: TimelineItem[], message: PiMessage): TimelineItem[] {
-  const m = message as { customType?: unknown; content?: unknown };
+  const m = message as { customType?: unknown; content?: unknown; timestamp?: unknown };
+  if (m.customType === MODEL_FALLBACK_MESSAGE && typeof m.content === "string" && typeof m.timestamp === "number") {
+    const id = `fallback-${m.timestamp}`;
+    if (timeline.some((item) => item.id === id)) return timeline;
+    return [...timeline, { kind: "notice", id, level: "info", text: m.content }];
+  }
   if (m.customType !== CONTEXT_MESSAGE_TYPE) return timeline;
   const note = typeof m.content === "string" ? m.content : textOfUserContent(m.content);
   if (note === "") return timeline;

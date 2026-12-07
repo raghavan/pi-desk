@@ -1,0 +1,34 @@
+.context-dock {
+  width: 340px;
+  max-width: 45vw;
+  min-width: 0;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+}
+.context-dock-scroll { overflow: auto; min-height: 0; scrollbar-width: thin; }
+.context-dock-usage { margin: 12px 12px 0; }
+.context-dock .ctx { display: flex; flex-direction: column; container-type: normal; }
+.context-dock .ctx-side { padding: 12px; overflow: visible; }
+.context-dock .ctx-detail { padding: 0 12px 12px; overflow: visible; }
+.context-dock .ctx-detail:empty { display: none; }
+.context-detail-overlay { align-items: center; justify-content: center; }
+.context-detail-pane {
+  display: flex;
+  flex-direction: column;
+  width: min(900px, calc(100vw - 48px));
+  max-height: calc(100dvh - 64px);
+  min-height: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 20px 64px #0006;
+  overflow: hidden;
+}
+.context-detail-pane > .dock-bar { flex-shrink: 0; }
+.context-detail-pane .dock-bar h2 { font-size: 13px; margin: 0; }
+.context-detail-pane > .ctx-detail { overflow-y: auto; min-height: 0; padding: 20px; }
+

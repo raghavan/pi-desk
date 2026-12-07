@@ -277,6 +277,7 @@ export function Library({ hub, thread, everything, connection, refreshKey, canAs
       <div className="library-main">
         <div className="library-head">
           <div className="library-title">
+            <p className="devtools-eyebrow">Dev Tools</p>
             <h1>{thread.title}</h1>
             <p className="panel-sub">
               {workspace?.name ?? ""} · started {relativeTime(thread.created, now)} · {overview ? `${overview.messages} ${overview.messages === 1 ? "message" : "messages"}` : "…"} · {ACTIVITY_LABEL[thread.activity]} · last active {relativeTime(thread.lastActive, now)}

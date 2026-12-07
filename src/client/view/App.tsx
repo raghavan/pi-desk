@@ -11,7 +11,7 @@ import { initialReaderState, readerReducer } from "../state/reader-reducer.ts";
 import type { ReaderTarget } from "../state/reader-reducer.ts";
 import { canPrompt, canQueue, isBusy, isPending } from "../state/ui-reducer.ts";
 import { buildFileIndex } from "../view-model/linkify.ts";
-import { numberedThreads } from "../view-model/hub.ts";
+import { nextSidebarThread, numberedThreads } from "../view-model/hub.ts";
 import { cardFile, parseOpenHash } from "../view-model/links.ts";
 import type { UiAction, UiState } from "../state/ui-reducer.ts";
 import { Banners } from "./Banners.tsx";
@@ -19,6 +19,7 @@ import { Composer } from "./Composer.tsx";
 import { ArtifactDock } from "./ArtifactDock.tsx";
 import { ArtifactView } from "./Artifacts.tsx";
 import { Context } from "./Context.tsx";
+import { ContextDock } from "./ContextDock.tsx";
 import { ComposerSettings, Header } from "./Header.tsx";
 import type { HubView } from "./Header.tsx";
 import { Library } from "./Library.tsx";
@@ -50,6 +51,8 @@ interface Chrome {
   thread: ThreadInfo | null;
   view: HubView;
   onView: (view: HubView) => void;
+  contextShown: boolean;
+  onToggleContext: () => void;
   sidebarShown: boolean;
   onToggleSidebar: () => void;
   /** Changes when the knowledge base should be read again. */
@@ -77,6 +80,8 @@ export function App({ store, connection }: { store: Store<UiState, UiAction>; co
  */
 function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiAction>; connection: Connection; hub: HubState; current: string | null }) {
   const [view, setView] = useState<HubView>("conversation");
+  const [contextShown, setContextShown] = useState(false);
+  const toggleContext = useCallback(() => setContextShown((shown) => !shown), []);
   const [sidebarShown, setSidebarShown] = useState(() => window.innerWidth >= 900);
   // Hidden, the sidebar is shown over the conversation while the pointer is at the left edge or on it.
   const [peek, setPeek] = useState(false);
@@ -88,6 +93,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
   const [artifact, setArtifact] = useState<ArtifactInfo | null>(null);
   const [snapshot, setSnapshot] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const archiving = useRef(false);
 
   const thread = hub.threads.find((t) => t.id === current) ?? null;
   const openThread = useCallback(
@@ -135,12 +141,30 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
         setSnapshot(false);
         return;
       }
+      if (event.shiftKey && event.key.toLowerCase() === "a" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        const target = event.target;
+        if (event.defaultPrevented || event.repeat || event.isComposing || dialogOpen() ||
+          (target instanceof Element && (target.closest("input, textarea, select, [role='textbox']") || (target instanceof HTMLElement && target.isContentEditable)))) return;
+        const next = nextSidebarThread(hub, expanded, current);
+        if (!current || !next || archiving.current) return;
+        event.preventDefault();
+        archiving.current = true;
+        // The server requires leaving the current thread before archiving it.
+        void connection.call({ kind: "open_thread", threadId: next.id })
+          .then(() => {
+            setView("conversation");
+            return connection.call({ kind: "archive_thread", threadId: current });
+          })
+          .catch((err: unknown) => window.alert(err instanceof Error ? err.message : String(err)))
+          .finally(() => { archiving.current = false; });
+        return;
+      }
       if (!commandKey(event) || event.altKey) return;
       const key = event.key.toLowerCase();
       // Under an open dialog the window's shortcuts rest.
       if (dialogOpen()) return;
       if (!event.shiftKey && key === "n") startThread();
-      else if (!event.shiftKey && key === "b") setView((now) => (now === "library" ? "conversation" : "library"));
+      else if (!event.shiftKey && key === "b") toggleContext();
       else if (event.shiftKey && key === "b") setView((now) => (now === "everything" ? "conversation" : "everything"));
       else if (event.shiftKey && key === "s") toggleSidebar();
       else if (!event.shiftKey && key === "e") {
@@ -157,13 +181,15 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [hub, expanded, current, thread, openThread, startThread, toggleSidebar, artifact, snapshot]);
+  }, [hub, expanded, current, thread, openThread, startThread, toggleSidebar, toggleContext, artifact, snapshot, connection]);
 
   const chrome: Chrome = {
     hub,
     thread,
     view,
     onView: setView,
+    contextShown,
+    onToggleContext: toggleContext,
     sidebarShown,
     onToggleSidebar: toggleSidebar,
     refreshKey: String(refresh),
@@ -513,6 +539,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
         </div>
         {reader.visible && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} onAskPi={askPi} cwd={cwd} />}
         {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} />}
+        {chrome?.thread && chrome.contextShown && app !== null && <ContextDock key={chrome.thread.id} hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} />}
       </div>
       {quickOpen && <QuickOpen files={files} onPick={(path) => openFile({ path })} onClose={() => setQuickOpen(false)} />}
     </div>

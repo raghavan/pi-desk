@@ -2381,6 +2381,37 @@ button.icon:focus-visible,
   color: var(--text);
 }
 
+/* Dev Tools: one icon at the right end of the header; open, it says so. */
+.devtools-toggle {
+  flex: none;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.45rem;
+}
+
+.devtools-icon {
+  fill: currentColor;
+}
+
+.devtools-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--add-bg);
+  color: var(--accent);
+}
+
+.devtools-label {
+  font-weight: 600;
+}
+
+.devtools-eyebrow {
+  margin: 0 0 0.15rem;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
 /* A row of buttons of which one is on. */
 .segmented {
   display: inline-flex;
@@ -3300,21 +3331,37 @@ button.icon:focus-visible,
   border-bottom: 1px solid var(--border);
 }
 
+.dock-heading {
+  min-width: 0;
+}
+
 .dock-bar h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
   margin: 0;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 400;
-  letter-spacing: 0.1em;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0;
 }
 
 .dock-count {
-  margin-left: 0.3rem;
-  padding: 0 0.35rem;
-  border-radius: 3px;
-  background: var(--add-bg);
-  color: var(--accent);
-  letter-spacing: 0;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.dock-sub {
+  margin: 0.15rem 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dock-button {
@@ -3711,6 +3758,11 @@ button.icon:focus-visible,
 
 .panel-section {
   border-top: 1px solid var(--border);
+}
+
+/* Alone in its panel, a section has nothing above it to be divided from. */
+.panel-section:first-child {
+  border-top: 0;
 }
 
 .panel-usage {
