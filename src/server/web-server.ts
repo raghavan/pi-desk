@@ -234,7 +234,14 @@ function attachClient(ws: WebSocket, options: WebServerOptions): void {
     }
     if (threadId === null) sendHub();
     // Only now: opening the thread changes the list, and the page's first word about it must name the thread it shows.
-    stopHub = hub.subscribe((state) => send({ kind: "hub", hub: state, current: threadId }));
+    const stopState = hub.subscribe((state) => send({ kind: "hub", hub: state, current: threadId }));
+    const stopOutcome = hub.onOutcome((changed) => {
+      if (changed === threadId) send({ kind: "outcome_changed", threadId: changed });
+    });
+    stopHub = () => {
+      stopState();
+      stopOutcome();
+    };
   } else if (agent) listen(agent);
 
   const close = () => {
@@ -303,6 +310,11 @@ async function answerQuery(reqId: string, query: Query, context: ClientContext):
       case "overview": {
         const { hub, threadId } = hubAndThread(context);
         data = await hub.overview(threadId);
+        break;
+      }
+      case "outcome": {
+        const { hub, threadId } = hubAndThread(context);
+        data = hub.outcome(threadId);
         break;
       }
       case "artifacts": {
@@ -502,6 +514,26 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
       case "make_artifact": {
         const { hub: h, threadId } = hubAndThread(context);
         await h.makeArtifact(threadId, msg.artifact);
+        break;
+      }
+      case "outcome_edit": {
+        const { hub: h, threadId } = hubAndThread(context);
+        h.editOutcome(threadId, msg.edit);
+        break;
+      }
+      case "run_workflow_stage": {
+        const { hub: h, threadId } = hubAndThread(context);
+        await h.runWorkflowStage(threadId);
+        break;
+      }
+      case "run_eval_case": {
+        const { hub: h, threadId } = hubAndThread(context);
+        await h.runEvalCase(threadId, msg.caseId);
+        break;
+      }
+      case "brief_lessons": {
+        const { hub: h, threadId } = hubAndThread(context);
+        await h.briefLessons(threadId);
         break;
       }
       case "build_narration": {

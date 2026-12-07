@@ -244,7 +244,9 @@ A conversation does not need a folder to start, and can take more than one.
 |---|---|
 | Open the app from the Dock or Finder, or run `pi-desk` in your home folder | A conversation opens at once. It asks for no folder |
 | Run `pi-desk` inside a project | The conversation has that project as its folder, as before |
-| **File → Add Folder to Conversation… (⇧⌘O)**, or, in a conversation with no working folder, click its name under the message box and press **+ folder** | The Mac's folder dialog opens. The folder you choose is added to the conversation |
+| **File → Add Folder to Conversation… (⇧⌘O)**, or **+ folder** under *Folders in play* in the context view | The Mac's folder dialog opens. The folder you choose is added to the thread, read and write |
+| Pi needs a file in a folder the thread does not have | Pi Desk asks **Add folder to this thread?**, naming the folder and the file. Yes adds it (read only for a read, read and write for a change) and the same call goes on; Deny refuses it |
+| Click an added folder under *Folders in play* | **Make read only** / **Allow changes**, and **Remove from thread** (nothing in it is deleted) |
 | In a conversation with no working folder, press the × on a folder under the message box | The folder is removed |
 
 Folders can be added and removed at any point, also while Pi is working: the change counts from Pi's next step.
@@ -264,6 +266,22 @@ folder itself, so nothing shown in the window can add a folder you did not pick.
 Which folders belong to which conversation is kept in `~/Library/Application Support/Pi Desk/session-folders.json`.
 Conversations without a project live in `conversations/` beside it; that folder is Pi's working folder for them
 and stays empty.
+
+## Outcomes
+
+A thread can say what it is for and keep evidence of how it got there. Open the context view (⌘B) and click
+**Outcome**. Everything in it is written by the server on your word, into `permissions/outcomes/` in Pi Desk's
+settings folder, which none of Pi's tools can write: Pi cannot mark its own work verified or accepted.
+
+| Part | What it holds |
+|---|---|
+| Outcome card | The goal, how it will be checked, what must not change, and a status: proposed → attempted → verified → accepted. Verifying and accepting need evidence; accepting needs verified first. A new goal or new checks set it back to proposed |
+| Run receipts | One per run, kept automatically: time, the tokens the session's totals grew by, Pi's list-price estimate, permission questions, retries, failed tools. You mark each **Accept** or **Rework**. The panel shows cost per accepted run and your attention (questions asked). A figure Pi did not report is "unknown", never 0, and the estimate is not a bill |
+| Workflow | Reproduce → Patch → Test → Review → Present evidence. **Run** asks Pi for that one stage, to stop there, with the outcome and your notes on earlier stages. The next stage opens only after you note what this one showed |
+| Lessons | Reusable knowledge for the project's threads, each with where it holds and its evidence. Proposed, then approved or retired, in the thread it came from. Only approved lessons reach Pi: in workflow stages, or with **Brief Pi with approved lessons** |
+| Evaluations | Named cases (a prompt word for word, what is correct, what is not allowed), shared by the project's threads. **Run here** sends the prompt; you score a finished run correct and safe, with evidence. Scores are compared per model and thinking level, with pass rate, rework, time and estimate. The panel names a configuration only after it passed three scored runs, and never changes the model for you |
+
+The recorded replays in Pi Desk's own tests (`npm run demo`) check the app, not the agent; evaluations are live runs.
 
 ## What leaves your machine
 
@@ -330,7 +348,8 @@ file open at a time, and loads only the project that file belongs to.
 | `write`, `edit` | Run without asking, inside the project folder only. The card shows the change. A folder added as read only is refused |
 | `bash` | Asks first, showing the whole command. "Allow for the session" covers that exact command only |
 | `kb_search`, `kb_read` | Run without asking. They read text files of the knowledge base's projects and nothing else |
-| Anything else, and any path outside the project | Blocked. You are not asked |
+| A file tool on a path outside the thread's folders | You are asked whether to add the folder it is in (its repository, else the deepest folder that exists). Never offered, and blocked without asking: your home folder or a folder holding it, places that hold keys and logins, Pi Desk's own settings, the knowledge base |
+| Anything else | Blocked. You are not asked |
 
 Session permissions live in the Pi process's memory: restarting the agent or the server clears them.
 
@@ -503,6 +522,7 @@ src/shared/     contract + state, used by both sides (pure, no I/O)
   images.ts           attached images: limits, reading the kind from the bytes, references instead of data
   folders.ts          the line that tells Pi which folders were added to the conversation
   hub.ts              workspaces, threads, artifacts, the explainer script: types and small pure helpers
+  outcomes.ts         outcome cards, run receipts, lessons, evaluations, the workflow: types and the rules (pure)
   artifact-prompts.ts what Pi is asked when you press "Make explainer" and its neighbours
   viewing.ts          the "what you are viewing" header of a prompt: writing and reading it
   state/              AppState, actions, and the reducer
@@ -519,6 +539,7 @@ src/server/     Node process
   agent-host.ts       one conversation: owns its state, supervises its Pi, fans out to browsers
   thread-hub.ts       workspaces and threads: one agent host per open thread, started and stopped as needed
   workspace-store.ts  workspaces and threads between runs (one JSON file in Pi Desk's settings folder)
+  outcome-store.ts    each thread's outcome record, in the sealed settings folder
   worktrees.ts        the git questions Pi Desk asks, and `git worktree add`
   knowledge.ts        the knowledge base: where artifacts go, how they are listed, what the page may be sent
   overview.ts         a thread's memory files and the estimate of where its context went

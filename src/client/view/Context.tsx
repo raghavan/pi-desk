@@ -12,6 +12,7 @@ import { Markdown } from "./Markdown.tsx";
 import { FileLink, LinkedText } from "./FileLink.tsx";
 import { openInReader } from "../view-model/file-links.ts";
 import { MemoryPicker, memoryChoice } from "./MemoryPicker.tsx";
+import { OutcomeDetail, OutcomeSummary, useOutcome } from "./Outcome.tsx";
 import type { MemoryValue } from "./MemoryPicker.tsx";
 
 const PART_TONE: Record<string, string> = { "System and tools": "muted", "Memory files": "warn", Conversation: "accent", "Files read": "text", "Other tool results": "user" };
@@ -26,7 +27,7 @@ const PART_ABOUT: Record<string, string> = {
 const SHORT_LIST = 12;
 
 /** What is shown beside the list: nothing until something is chosen, then the context as a whole, one part of it, a memory file, or a folder. */
-type Selection = { kind: "context" } | { kind: "part"; label: string } | { kind: "memory"; path: string } | { kind: "folder"; path: string };
+type Selection = { kind: "outcome" } | { kind: "context" } | { kind: "part"; label: string } | { kind: "memory"; path: string } | { kind: "folder"; path: string };
 const same = (a: Selection | null, b: Selection): boolean => a !== null && a.kind === b.kind && ("label" in a ? a.label === (b as typeof a).label : "path" in a ? a.path === (b as typeof a).path : true);
 
 export interface ContextProps {
@@ -40,6 +41,8 @@ export interface ContextProps {
   /** Changes when the view should be read again: a run ended, a snapshot was saved. */
   refreshKey: string;
   onOpenArtifact: (artifact: ArtifactInfo) => void;
+  /** Can Pi be asked something now (it is ready and idle)? The outcome panel's run buttons wait for it. */
+  canAsk?: boolean;
 }
 
 /**
@@ -55,7 +58,8 @@ export interface ContextProps {
  * What the thread has saved is not here: that is the artifacts panel, beside
  * the conversation.
  */
-export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifact, overlayDetails = false }: ContextProps) {
+export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifact, overlayDetails = false, canAsk = false }: ContextProps) {
+  const outcome = useOutcome(connection, thread.id, refreshKey);
   const [overview, setOverview] = useState<OverviewAnswer | null>(null);
   const [error, setError] = useState("");
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -105,6 +109,13 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
   return (
     <div className="ctx">
       <aside className="ctx-side" aria-label="Context, memory and folders">
+        <div className="card">
+          <button type="button" className="ctx-head" {...pick({ kind: "outcome" })}>
+            <h2>Outcome</h2>
+            <OutcomeSummary answer={outcome.answer} />
+          </button>
+          <p className="card-note">What done means here, what each run cost, lessons and evaluations</p>
+        </div>
         <div className="card">
           <button type="button" className="ctx-head" {...pick({ kind: "context" })}>
             <h2>Context used</h2>
@@ -173,6 +184,8 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
           <FolderDetail key={folder.path} folder={folder} overview={overview} hub={hub} thread={thread} connection={connection} onOpenArtifact={onOpenArtifact} onOpenMemory={(path) => setSelection({ kind: "memory", path })} onChanged={load} />
         ) : part ? (
           <PartDetail key={part.label} part={part} overview={overview} app={app} onOpenMemory={(path) => setSelection({ kind: "memory", path })} />
+        ) : selection?.kind === "outcome" ? (
+          outcome.answer === null ? <p className="reader-note">{outcome.error || "Reading the outcome…"}</p> : <OutcomeDetail answer={outcome.answer} connection={connection} canAsk={canAsk} onChanged={outcome.reload} />
         ) : selection?.kind === "context" ? (
           <WholeDetail overview={overview} usedText={usedText} scale={scale} onOpenPart={(label) => setSelection({ kind: "part", label })} />
         ) : null}

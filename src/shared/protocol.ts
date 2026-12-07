@@ -13,11 +13,13 @@ import type { ArtifactRequest, FolderAccess, HubState, MemoryChoice, NewThreadFo
 import { MAX_IMAGES_PER_PROMPT, isBlobId } from "./images.ts";
 import { isPermissionChoice, isPermissionMode } from "./permission-wire.ts";
 import type { PermissionChoice, PermissionMode, RuleScope } from "./permission-wire.ts";
+import { parseOutcomeEdit } from "./outcomes.ts";
+import type { OutcomeEdit } from "./outcomes.ts";
 import { parseQuery } from "./queries.ts";
 import type { Query } from "./queries.ts";
 import type { AppAction, AppState } from "./state/app-state.ts";
 
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 12;
 
 export type ServerMsg =
   | { kind: "snapshot"; protocol: number; seq: number; state: AppState }
@@ -28,6 +30,8 @@ export type ServerMsg =
    * started for one conversation only (the recording, `--ephemeral`) never sends it.
    */
   | { kind: "hub"; hub: HubState; current: string | null }
+  /** A thread's outcome record changed (a run's receipt, an edit): a page showing it asks for it again. */
+  | { kind: "outcome_changed"; threadId: string }
   | { kind: "result"; reqId: string; ok: true }
   | { kind: "result"; reqId: string; ok: false; error: string }
   /** The reply to one `query`. `data` has the type `Answers[query.type]` (see `queries.ts`). */
@@ -104,6 +108,14 @@ export type ClientMsg =
   | { kind: "make_artifact"; reqId: string; artifact: ArtifactRequest }
   /** Speak the explainer of the thread shown. The result arrives when the sound is built. */
   | { kind: "build_narration"; reqId: string }
+  /** The owner changes the outcome record of the thread shown (see `outcomes.ts`). */
+  | { kind: "outcome_edit"; reqId: string; edit: OutcomeEdit }
+  /** Ask Pi for the current workflow stage of the thread shown, and only that stage. */
+  | { kind: "run_workflow_stage"; reqId: string }
+  /** Ask Pi an evaluation case's prompt, word for word, in the thread shown. */
+  | { kind: "run_eval_case"; reqId: string; caseId: string }
+  /** Give Pi the project's approved lessons, in a message. */
+  | { kind: "brief_lessons"; reqId: string }
   /** A question from the reader pane or the header. Answered with one `answer`, not a `result`. */
   | { kind: "query"; reqId: string; query: Query }
   | { kind: "resync" };
@@ -260,6 +272,17 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     }
     case "build_narration":
       return { kind: "build_narration", reqId };
+    case "outcome_edit": {
+      const edit = parseOutcomeEdit(value["edit"]);
+      return edit === null ? null : { kind: "outcome_edit", reqId, edit };
+    }
+    case "run_workflow_stage":
+    case "brief_lessons":
+      return { kind: value["kind"], reqId };
+    case "run_eval_case": {
+      const caseId = idString(value["caseId"]);
+      return caseId === null ? null : { kind: "run_eval_case", reqId, caseId };
+    }
     case "query": {
       const query = parseQuery(value["query"]);
       return query ? { kind: "query", reqId, query } : null;
@@ -304,6 +327,8 @@ export function parseServerMsg(raw: string): ServerMsg | null {
       return typeof value["seq"] === "number" && isRecord(value["state"]) ? (value as unknown as ServerMsg) : null;
     case "action":
       return typeof value["seq"] === "number" && isRecord(value["action"]) ? (value as unknown as ServerMsg) : null;
+    case "outcome_changed":
+      return typeof value["threadId"] === "string" ? (value as unknown as ServerMsg) : null;
     case "hub":
       return isRecord(value["hub"]) && (value["current"] === null || typeof value["current"] === "string") ? (value as unknown as ServerMsg) : null;
     case "result":
