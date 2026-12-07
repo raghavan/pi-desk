@@ -282,7 +282,9 @@ export function ComposerSettings({ ui, connection, busy, chrome }: { ui: UiState
   const thinking = app.session?.thinkingLevel;
   const thread = chrome?.thread ?? null;
   const project = chrome ? (thread ? (chrome.hub.workspaces.find((workspace) => workspace.id === thread.workspaceId)?.name ?? threadWhere(thread)) : "") : app.project.noFolder ? "no folder" : folderName(app.project.cwd);
-  const hasWorkingFolder = thread ? primaryFolder(thread) !== undefined : !app.project.noFolder;
+  // A thread with a working folder shows its folders under Folders in play (Dev Tools). A conversation that is not
+  // a thread has no Dev Tools, so its panel keeps the folders and "+ folder".
+  const hasWorkingFolder = thread ? primaryFolder(thread) !== undefined : false;
   return (
     <div className="composer-settings">
       {project !== "" && (

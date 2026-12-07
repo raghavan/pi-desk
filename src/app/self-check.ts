@@ -85,15 +85,26 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
       asked++;
       return folder;
     });
-    // "+ folder" is in the project's panel, which the project's name under the message box opens.
-    await inPage("document.querySelector('.composer-settings .project')?.click()");
-    await sleep(200);
-    await inPage("document.querySelector('.folder-add')?.click()");
+    // With threads, "+ folder" is under Folders in play, in Dev Tools (the context dock). A conversation of
+    // its own (the recording) keeps it in the project's panel, which the project's name under the message box opens.
+    const dock = await inPage<boolean>("document.querySelector('.devtools-toggle') !== null");
+    if (dock) {
+      const shown = await inPage<boolean>("document.querySelector('.folder-add-wrap') !== null");
+      if (!shown) await inPage("document.querySelector('.devtools-toggle')?.click()");
+      for (let i = 0; i < 30 && !(await inPage<boolean>("document.querySelector('.folder-add-wrap button') !== null")); i++) await sleep(100);
+      await inPage("document.querySelector('.folder-add-wrap button')?.click()");
+    } else {
+      await inPage("document.querySelector('.composer-settings .project')?.click()");
+      await sleep(200);
+      await inPage("document.querySelector('.folder-add')?.click()");
+    }
+    const rows = dock ? "[...document.querySelectorAll('.ctx-row-folder')].map((row) => row.textContent ?? '').join(' | ')" : "[...document.querySelectorAll('.folder-row')].map((row) => row.getAttribute('title') ?? '').join(' | ')";
     let chips = "";
     for (let i = 0; i < 50 && !chips.includes("added-folder"); i++) {
       await sleep(100);
-      chips = await inPage<string>("[...document.querySelectorAll('.folder-row')].map((row) => row.getAttribute('title') ?? '').join(' | ')").catch(() => "");
+      chips = await inPage<string>(rows).catch(() => "");
     }
+    if (dock) await inPage("document.querySelector('.devtools-toggle[aria-pressed=\"true\"]')?.click()");
     hooks.answerFolderDialog(null);
     check("Add folder asks the app's dialog once and the chosen folder joins the conversation", asked === 1 && chips.includes("added-folder"), `dialog asked ${asked} time(s); folders: ${chips || "(none)"}`);
   };
