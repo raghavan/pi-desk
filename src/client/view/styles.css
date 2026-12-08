@@ -3718,9 +3718,69 @@ button.icon:focus-visible,
   max-width: 14rem;
 }
 
-/* The project and the model: plain words until pointed at. */
+/* The folders Pi works in: chips that open the folders panel, then "+ folder". */
+.composer-settings .folders {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
 .composer-settings .project {
-  margin-left: -0.5rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: none;
+  min-width: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+
+.composer-settings .project .folder-chip {
+  gap: 0.35rem;
+  padding: 0.05rem 0.5rem;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.composer-settings .project:hover .folder-chip,
+.composer-settings .project[aria-expanded="true"] .folder-chip {
+  border-color: var(--faint);
+}
+
+.folder-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.folder-chip-none {
+  color: var(--muted);
+}
+
+/* Filled: Pi may change files there. Half: it may only read. */
+.folder-dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.folder-dot.read {
+  background: linear-gradient(90deg, var(--warn) 50%, transparent 50%);
+  box-shadow: inset 0 0 0 1px var(--warn);
+}
+
+.composer-settings .folders > .folder-add {
+  padding: 0.05rem 0.5rem;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+}
+
+.composer-settings .folders > .folder-form input {
+  width: 16rem;
 }
 
 .composer-settings .model {

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { describeRule } from "../../pi-extension/internet.ts";
 import { folderName, parsePromptNotes } from "../../shared/folders.ts";
-import { primaryFolder } from "../../shared/hub.ts";
 import type { HubState, ThreadInfo } from "../../shared/hub.ts";
 import type { PermissionMode, RuleScope } from "../../shared/permission-wire.ts";
 import type { PermissionSetup } from "../../shared/state/app-state.ts";
@@ -11,7 +10,7 @@ import { parseViewing } from "../../shared/viewing.ts";
 import type { Connection } from "../net/connection.ts";
 import type { UiState } from "../state/ui-reducer.ts";
 import { groupModels, relativeTime, sessionTitle, usageSummary } from "../view-model/header.ts";
-import { folderLabel, threadWhere, tildePath } from "../view-model/hub.ts";
+import { folderLabel, tildePath } from "../view-model/hub.ts";
 import { plural } from "../view-model/tool-card.ts";
 
 type Open = "project" | "model" | null;
@@ -96,7 +95,7 @@ function AddFolder({ dialog, connection }: { dialog: boolean; connection: Connec
  * also while Pi is working, and the project's notes in the knowledge base
  * always are.
  */
-function ThreadFolders({ thread, dialog, connection }: { thread: ThreadInfo; dialog: boolean; connection: Connection }) {
+function ThreadFolders({ thread, linked, dialog, connection }: { thread: ThreadInfo; linked: readonly string[]; dialog: boolean; connection: Connection }) {
   return (
     <>
       <p className="panel-heading">Folders</p>
@@ -111,7 +110,7 @@ function ThreadFolders({ thread, dialog, connection }: { thread: ThreadInfo; dia
               {label}
               {folder.worktree && <span className="folder-branch">{folder.worktree.branch}</span>}
             </span>
-            <span className="panel-sub folder-row-path">{tildePath(folder.path)}</span>
+            <span className="panel-sub folder-row-path">{folder.role === "primary" ? "working folder" : folder.role === "extra" && linked.includes(folder.path) ? "from the project" : tildePath(folder.path)}</span>
             {folder.role === "notes" && <span className="folder-access on">read only</span>}
             {folder.role === "extra" && (
               <>
@@ -137,6 +136,28 @@ function ThreadFolders({ thread, dialog, connection }: { thread: ThreadInfo; dia
       <div className="folder-row">
         <AddFolder dialog={dialog} connection={connection} />
       </div>
+      <p className="panel-note">Folders linked to the project are added to all of its threads. Pi asks before it works anywhere else.</p>
+    </>
+  );
+}
+
+/**
+ * The folders Pi works in, as chips under the message box: always in sight, so
+ * what Pi may change is never a guess. A filled dot: Pi may change files there;
+ * a half one: it may only read. The knowledge base folders are the thread's
+ * memory and are listed in the panel, not here. Clicking a chip opens the panel.
+ */
+function FolderChips({ folders }: { folders: ReadonlyArray<{ path: string; label: string; readOnly: boolean; branch?: string | undefined }> }) {
+  if (folders.length === 0) return <span className="folder-chip folder-chip-none">no folder</span>;
+  return (
+    <>
+      {folders.map((folder) => (
+        <span key={folder.path} className="folder-chip" aria-label={`${folder.label}${folder.readOnly ? ", read only" : ""}`} title={`${folder.path}\n${folder.readOnly ? "Pi may only read here" : "Pi may change files here"}`}>
+          <span className={`folder-dot${folder.readOnly ? " read" : ""}`} aria-hidden="true" />
+          <span className="folder-chip-name">{folder.label}</span>
+          {folder.branch !== undefined && <span className="folder-branch">{folder.branch}</span>}
+        </span>
+      ))}
     </>
   );
 }
@@ -295,19 +316,26 @@ export function ComposerSettings({ ui, connection, busy, chrome }: { ui: UiState
   const usage = usageSummary(app.usage ?? null);
   const thinking = app.session?.thinkingLevel;
   const thread = chrome?.thread ?? null;
-  const project = chrome ? (thread ? (chrome.hub.workspaces.find((workspace) => workspace.id === thread.workspaceId)?.name ?? threadWhere(thread)) : "") : app.project.noFolder ? "no folder" : folderName(app.project.cwd);
-  const hasWorkingFolder = thread ? primaryFolder(thread) !== undefined : !app.project.noFolder;
+  const shown = chrome === undefined || thread !== null;
+  const dialog = thread ? chrome?.hub.folderDialog === true : app.project.folderDialog === true;
+  const linked = thread ? (chrome?.hub.workspaces.find((workspace) => workspace.id === thread.workspaceId)?.folders ?? []) : [];
+  const chips = thread
+    ? thread.folders.filter((folder) => folder.role === "primary" || folder.role === "extra").map((folder) => ({ path: folder.path, label: folderLabel(folder), readOnly: folder.access === "read", branch: folder.worktree?.branch }))
+    : [...(app.project.noFolder ? [] : [app.project.cwd]), ...app.folders].map((path) => ({ path, label: folderName(path), readOnly: false }));
   return (
     <div className="composer-settings">
-      {project !== "" && (
-        <Dropdown label={project} title={hasWorkingFolder ? "The folder Pi works in. Click for what Pi may read." : "The folders Pi works in, and what it may read"} className="project" plain up open={open === "project"} onToggle={() => setOpen(open === "project" ? null : "project")} onClose={() => setOpen(null)}>
-          {hasWorkingFolder ? null : thread ? (
-            <ThreadFolders thread={thread} dialog={chrome?.hub.folderDialog === true} connection={connection} />
-          ) : (
-            <Folders project={app.project.noFolder ? null : app.project.cwd} folders={app.folders} dialog={app.project.folderDialog === true} connection={connection} />
-          )}
-          <ReadAnywhere setup={app.permissionSetup} connection={connection} />
-        </Dropdown>
+      {shown && (
+        <span className="folders">
+          <Dropdown label="" content={<FolderChips folders={chips} />} title="The folders Pi works in. Click to change them, or what Pi may read." className="project" plain up open={open === "project"} onToggle={() => setOpen(open === "project" ? null : "project")} onClose={() => setOpen(null)}>
+            {thread ? (
+              <ThreadFolders thread={thread} linked={linked} dialog={dialog} connection={connection} />
+            ) : (
+              <Folders project={app.project.noFolder ? null : app.project.cwd} folders={app.folders} dialog={dialog} connection={connection} />
+            )}
+            <ReadAnywhere setup={app.permissionSetup} connection={connection} />
+          </Dropdown>
+          <AddFolder dialog={dialog} connection={connection} />
+        </span>
       )}
       <span className="spacer" />
       {usage.percent !== null && usage.percent >= USAGE_SHOWN_FROM && (
@@ -341,7 +369,7 @@ export function ComposerSettings({ ui, connection, busy, chrome }: { ui: UiState
 }
 
 /** A button with a panel under it, or over it with `up`. `plain` leaves the ▾ off. Closes on Esc and on a click anywhere else. */
-function Dropdown(props: { label: string; title: string; className: string; align?: "right"; up?: boolean; plain?: boolean; open: boolean; onToggle: () => void; onClose: () => void; children: ReactNode }) {
+function Dropdown(props: { label: string; content?: ReactNode; title: string; className: string; align?: "right"; up?: boolean; plain?: boolean; open: boolean; onToggle: () => void; onClose: () => void; children: ReactNode }) {
   const root = useRef<HTMLSpanElement>(null);
   const { open, onClose } = props;
   useEffect(() => {
@@ -364,7 +392,7 @@ function Dropdown(props: { label: string; title: string; className: string; alig
   return (
     <span className="dropdown" ref={root}>
       <button type="button" className={`header-button ${props.className}`} title={props.title} aria-haspopup="true" aria-expanded={open} onClick={props.onToggle}>
-        <span className="header-button-label">{props.label}</span>
+        {props.content ?? <span className="header-button-label">{props.label}</span>}
         {!props.plain && <span aria-hidden="true"> ▾</span>}
       </button>
       {open && <div className={`panel${props.align === "right" ? " panel-right" : ""}${props.up ? " panel-up" : ""}`}>{props.children}</div>}
