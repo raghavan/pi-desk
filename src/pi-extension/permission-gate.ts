@@ -18,6 +18,8 @@
  * exception in this code all end in "blocked".
  */
 import { dirname } from "node:path";
+import { THREAD_TOOLS_ENV } from "../shared/thread-tool-wire.ts";
+import { registerThreadTools } from "./thread-tools.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { DECISION_STATUS_KEY, DEFAULT_CHOICES, GATE_READY, GATE_STATUS_KEY, encodeAsk, encodeDecision } from "../shared/permission-wire.ts";
 import type { GateDecision, PermissionAsk, PermissionChoice } from "../shared/permission-wire.ts";
@@ -202,6 +204,7 @@ export default function permissionGate(pi: ExtensionAPI): void {
   if (kbRoot !== undefined && kbRoot !== "") registerKbTools(pi, kbRoot);
   // Keeping the thread's intent current; it only reports to Pi Desk.
   registerIntentTool(pi);
+  if (process.env[THREAD_TOOLS_ENV] === "1") registerThreadTools(pi);
   const gate = createGate({ onBash: bash.plan });
   pi.on("tool_call", (event, ctx) => gate(event, ctx));
   // The note the server left for the next prompt (added folders, the thread's memory), as a context message.

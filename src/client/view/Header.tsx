@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { describeRule } from "../../pi-extension/internet.ts";
 import { folderName, parsePromptNotes } from "../../shared/folders.ts";
+import { primaryFolder } from "../../shared/hub.ts";
 import type { HubState, ThreadInfo } from "../../shared/hub.ts";
 import type { PermissionMode, RuleScope } from "../../shared/permission-wire.ts";
 import type { PermissionSetup } from "../../shared/state/app-state.ts";

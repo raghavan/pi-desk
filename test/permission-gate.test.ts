@@ -58,13 +58,14 @@ describe("permission gate", () => {
     expect(event.input).toEqual({ path: join(project, "src/a.ts") });
   });
 
-  it("blocks a path outside the project without asking, and reports it", async () => {
+  it("blocks a path outside the project without asking where no folder may be offered, and reports it", async () => {
     const h = harness(["once"]);
-    for (const [tool, input] of [["read", { path: "/etc/hosts" }], ["write", { path: "../x", content: "" }], ["edit", { path: "~/.zshrc", edits: [] }]] as const) {
+    // The home folder itself, and a place that holds keys: neither can be added to a thread, so nothing is asked.
+    for (const [tool, input] of [["edit", { path: "~/.zshrc", edits: [] }], ["read", { path: "~/.ssh/config" }]] as const) {
       expect(await h.gate(h.call(tool, input))).toMatchObject({ block: true, reason: expect.stringContaining("outside it") });
     }
     expect(h.asked).toEqual([]);
-    expect(h.decisions()).toEqual(["blocked", "blocked", "blocked"]);
+    expect(h.decisions()).toEqual(["blocked", "blocked"]);
   });
 
   it("blocks a tool that is not enabled", async () => {

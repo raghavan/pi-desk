@@ -5,9 +5,63 @@
 <h1 align="center">Pi Desk</h1>
 
 <p align="center">
-  A local, single-user Mac app for the <a href="https://pi.dev">Pi coding agent</a>, in the style of Claude Code.<br>
-  Everything except model inference runs on this machine; the app's server listens on <code>127.0.0.1</code> only.
+  Pi Desk gives you a Mac window onto the <a href="https://pi.dev">Pi coding agent</a>.<br>
+  Read code beside the conversation, review commands that need your approval,<br>
+  and see which files Pi has read. Reopen a thread to pick up where you left off.
 </p>
+
+## Set up Pi Desk on your Mac
+
+Copy this prompt into a coding agent that can run commands in Terminal on your Mac.
+
+```text
+Install and open Pi Desk on this Mac.
+
+1. Check for macOS, Git, npm, and Node.js 24 or newer. Install any missing
+   tools using the package manager already on this Mac, if available.
+2. Use my existing Pi Desk checkout if you find one. Otherwise, clone
+   https://github.com/raghavan/pi-desk.git into ~/Developer/pi-desk. <!-- pii-ok: the public repository's address -->
+   Keep the checkout there because the launcher uses it.
+3. In the checkout, run `npm install`, then `npm link`.
+4. Run `npx pi auth check --provider openai-codex` in the checkout.
+   If sign in is needed, give me the exact Terminal command to run there:
+   `npx pi auth login openai-codex`. Wait for me, then check again.
+5. Once Pi reports ready, run `pi-desk --help` to verify the launcher.
+   Run `cd ~ && pi-desk` to open the app without a project folder.
+   Tell me how to open my first project and how to launch Pi Desk again.
+```
+
+Once the app opens, press **⌘O** to choose a project folder. Try asking Pi,
+**“Where does this project start? Show me the first file I should read.”**
+
+Prefer to run the commands yourself? See [manual setup](#run).
+
+## Why a window onto Pi?
+
+Pi Desk is deliberately a “dumb” harness. Pi owns the agent loop. It calls the model,
+runs the tools that policy allows, and returns their results to the model. Pi Desk
+gives you a window onto that loop. Its job is to show what Pi is doing and give you
+controls for permissions, memory, and context. Pi Desk has no model of its own.
+
+### What makes Pi a useful harness?
+
+| Boundary | What Pi exposes | How Pi Desk uses it |
+| --- | --- | --- |
+| Human input | Pi accepts prompts and stop requests through its RPC interface. It emits events as the run progresses. | Send a prompt, follow tool activity, or press Esc to stop the run. |
+| Tool execution | The `tool_call` hook runs before a tool executes. An extension can block the call and give Pi a reason. | The permission extension checks the tool and its arguments. It can allow the call, block it, or ask you to decide. |
+| Memory | Pi stores conversation history in a session that can be resumed. | Each thread maps to a Pi session. Project notes and saved diagrams live in files. Pi can use `kb_search` and `kb_read` to retrieve relevant text across threads. |
+| Context | The `before_agent_start` hook lets an extension supply context in a separate message. | Pi Desk supplies changes to the thread’s folders and memory location. The reader shows which file or selection will accompany your question. You can remove it before sending. |
+
+**Example.** If the model requests `bash` with `git push`, Pi emits a tool call.
+The Pi Desk extension pauses it and shows you the command. If you deny it, the
+extension returns a blocked result to Pi and the command never runs. Other tools
+have different rules. For example, an edit inside a writable project folder can run
+without a prompt. See [permission rules](#what-the-agent-may-do).
+
+Open **Context** with **⌘B** to inspect the active thread. It shows memory files,
+linked folders, files Pi has read, and context window usage. Pi reports the total.
+Pi Desk estimates the breakdown by category. A saved project note can be available
+for later retrieval without taking up space in every prompt.
 
 **How it works, in four minutes.** A narrated walk through the parts: what Pi does and what Pi Desk does, the
 four processes, the life of a prompt, the state, the permission gate, the code reader, and what happens when Pi
@@ -62,6 +116,8 @@ same folders (the files are not copied). It cannot be forked while Pi is working
 A branch that exists only on a remote is started from the remote's commits and tracks it. git is run by the
 server with the repository's hooks and file-system monitor switched off and with no network, because Pi can
 write to a repository's `.git` folder and the server is not behind the permission gate.
+
+**Agent-requested handoffs:** ask Pi to start a thread in another project. `list_projects` lists registered project IDs, names and folders (at most 100 projects / 40 KB); `start_thread` takes a project ID or exact unique name, title, optional message and `open` (default true). For a multi-folder project, it requires one explicit registered working folder. It asks for one-time confirmation showing the handoff before creating anything. The optional message starts the destination agent and is labeled agent-authored; no transcript, source folders, session grants or permission settings are copied. The new thread uses that one destination folder and its normal project/global permissions. Only pages still showing the source thread switch; other pages stay where they are. A startup failure returns the created thread ID and a warning rather than pretending the handoff succeeded. These tools are available in hub-backed sessions after restarting their Pi process; single-session/demo hosts do not offer them.
 
 **The row under the message box** has the project's name on the left. Click it for the thread's folders: Pi's
 working folder first (with its branch when it is a worktree), then the added folders. Pi reads and changes
@@ -245,7 +301,9 @@ A conversation does not need a folder to start, and can take more than one.
 |---|---|
 | Open the app from the Dock or Finder, or run `pi-desk` in your home folder | A conversation opens at once. It asks for no folder |
 | Run `pi-desk` inside a project | The conversation has that project as its folder, as before |
-| **File → Add Folder to Conversation… (⇧⌘O)**, or, in a conversation with no working folder, click its name under the message box and press **+ folder** | The Mac's folder dialog opens. The folder you choose is added to the conversation |
+| **File → Add Folder to Conversation… (⇧⌘O)**, **+ folder** beside the folder chips under the message box, or **+ folder** under *Folders in play* in the context view | The Mac's folder dialog opens. The folder you choose is added to the thread, read and write |
+| Pi needs a file in a folder the thread does not have | Pi Desk asks to allow the folder, naming it and the file. **Allow folder** adds it and the same call goes on; for a read, **Allow reading only** adds it read only; **Deny** refuses it, and Pi may ask again by trying the call again |
+| Click the folder chips under the message box, or an added folder under *Folders in play* | Make it read only or let Pi change files again, and remove it from the thread (nothing in it is deleted) |
 | In a conversation with no working folder, press the × on a folder under the message box | The folder is removed |
 
 Folders can be added and removed at any point, also while Pi is working: the change counts from Pi's next step.
@@ -265,6 +323,22 @@ folder itself, so nothing shown in the window can add a folder you did not pick.
 Which folders belong to which conversation is kept in `~/Library/Application Support/Pi Desk/session-folders.json`.
 Conversations without a project live in `conversations/` beside it; that folder is Pi's working folder for them
 and stays empty.
+
+## Outcomes
+
+A thread can say what it is for and keep evidence of how it got there. Open the context view (⌘B) and click
+**Outcome**. Everything in it is written by the server on your word, into `permissions/outcomes/` in Pi Desk's
+settings folder, which none of Pi's tools can write: Pi cannot mark its own work verified or accepted.
+
+| Part | What it holds |
+|---|---|
+| Outcome card | The goal, how it will be checked, what must not change, and a status: proposed → attempted → verified → accepted. Verifying and accepting need evidence; accepting needs verified first. A new goal or new checks set it back to proposed |
+| Run receipts | One per run, kept automatically: time, the tokens the session's totals grew by, Pi's list-price estimate, permission questions, retries, failed tools. You mark each **Accept** or **Rework**. The panel shows cost per accepted run and your attention (questions asked). A figure Pi did not report is "unknown", never 0, and the estimate is not a bill |
+| Workflow | Reproduce → Patch → Test → Review → Present evidence. **Run** asks Pi for that one stage, to stop there, with the outcome and your notes on earlier stages. The next stage opens only after you note what this one showed |
+| Lessons | Reusable knowledge for the project's threads, each with where it holds and its evidence. Proposed, then approved or retired, in the thread it came from. Only approved lessons reach Pi: in workflow stages, or with **Brief Pi with approved lessons** |
+| Evaluations | Named cases (a prompt word for word, what is correct, what is not allowed), shared by the project's threads. **Run here** sends the prompt; you score a finished run correct and safe, with evidence. Scores are compared per model and thinking level, with pass rate, rework, time and estimate. The panel names a configuration only after it passed three scored runs, and never changes the model for you |
+
+The recorded replays in Pi Desk's own tests (`npm run demo`) check the app, not the agent; evaluations are live runs.
 
 ## What leaves your machine
 
@@ -331,7 +405,8 @@ file open at a time, and loads only the project that file belongs to.
 | `write`, `edit` | Run without asking, inside the project folder only. The card shows the change. A folder added as read only is refused |
 | `bash` | Asks first, showing the whole command. "Allow for the session" covers that exact command only |
 | `kb_search`, `kb_read` | Run without asking. They read text files of the knowledge base's projects and nothing else |
-| Anything else, and any path outside the project | Blocked. You are not asked |
+| A file tool on a path outside the thread's folders | You are asked whether to add the folder it is in (its repository, else the deepest folder that exists). Never offered, and blocked without asking: your home folder or a folder holding it, places that hold keys and logins, Pi Desk's own settings, the knowledge base |
+| Anything else | Blocked. You are not asked |
 
 Session permissions live in the Pi process's memory: restarting the agent or the server clears them.
 
@@ -504,6 +579,7 @@ src/shared/     contract + state, used by both sides (pure, no I/O)
   images.ts           attached images: limits, reading the kind from the bytes, references instead of data
   folders.ts          the line that tells Pi which folders were added to the conversation
   hub.ts              workspaces, threads, artifacts, the explainer script: types and small pure helpers
+  outcomes.ts         outcome cards, run receipts, lessons, evaluations, the workflow: types and the rules (pure)
   artifact-prompts.ts what Pi is asked when you press "Make explainer" and its neighbours
   viewing.ts          the "what you are viewing" header of a prompt: writing and reading it
   state/              AppState, actions, and the reducer
@@ -520,6 +596,7 @@ src/server/     Node process
   agent-host.ts       one conversation: owns its state, supervises its Pi, fans out to browsers
   thread-hub.ts       workspaces and threads: one agent host per open thread, started and stopped as needed
   workspace-store.ts  workspaces and threads between runs (one JSON file in Pi Desk's settings folder)
+  outcome-store.ts    each thread's outcome record, in the sealed settings folder
   worktrees.ts        the git questions Pi Desk asks, and `git worktree add`
   knowledge.ts        the knowledge base: where artifacts go, how they are listed, what the page may be sent
   overview.ts         a thread's memory files and the estimate of where its context went

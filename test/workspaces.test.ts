@@ -31,6 +31,7 @@ import { artifactPrompt } from "../src/shared/artifact-prompts.ts";
 import { formatFolderNote, formatMemoryNote, parseMemoryNote, parsePromptNotes } from "../src/shared/folders.ts";
 import { DEFAULT_THREAD_TITLE, NO_FOLDER_WORKSPACE, defaultMemoryProject, reviewQueue, isBranchName, parseExplainerScript, readingSeconds, slugify, titleFromMessage } from "../src/shared/hub.ts";
 import type { HubState } from "../src/shared/hub.ts";
+import { encodeAsk } from "../src/shared/permission-wire.ts";
 import { PROTOCOL_VERSION, parseClientMsg, parseServerMsg } from "../src/shared/protocol.ts";
 import type { ServerMsg } from "../src/shared/protocol.ts";
 import { parseQuery } from "../src/shared/queries.ts";
@@ -678,11 +679,13 @@ function rig(options: { maxLive?: number; grace?: number; legacy?: Record<string
       specs.push(spec);
       return new AgentHost({
         projectDir: spec.projectDir,
+        threadTool: spec.threadTool,
         blobs,
         noFolder: spec.noFolder,
         foldersFile: spec.foldersFile,
         folderStore: spec.folderStore,
         readOnlyFolders: spec.readOnlyFolders,
+        grantFolder: spec.grantFolder,
         onFolders: spec.onFolders,
         memory: spec.memory,
         spawn: spawner.spawn,
@@ -1112,6 +1115,69 @@ describe("the hub: branching, restoring and deleting", () => {
   });
 });
 
+describe("agent-requested project handoffs", () => {
+  it("lists only project metadata and creates a fresh destination without source folders", async () => {
+    const r = rig();
+    const source = await r.hub.init({ projectDir: dir("source"), noFolder: false, fresh: false });
+    const destination = dir("destination");
+    const project = r.hub.createWorkspace("Destination", [destination]);
+    expect(await r.hub.runThreadTool(source, { action: "list" })).toMatchObject({ projects: [{ name: "source" }, { id: project, name: "Destination", folders: [destination] }], truncated: false });
+    const result = await r.hub.runThreadTool(source, { action: "start", project, title: "Handoff", open: false }) as { threadId: string; messageSent: boolean; opened: boolean };
+    expect(result).toMatchObject({ messageSent: false, opened: false });
+    const saved = r.store.read().threads.find(t => t.id === result.threadId)!;
+    expect(saved).toMatchObject({ cwd: destination, extras: [] });
+    expect(saved.sessionFile).toBeUndefined();
+    expect(r.children).toHaveLength(0); // no message and no view: no inference or process
+    await r.hub.stop();
+  });
+
+  it("requires exact unambiguous projects and registered folder selection", async () => {
+    const r = rig();
+    const source = await r.hub.init({ projectDir: dir("source"), noFolder: false, fresh: false });
+    const a = dir("a"), b = dir("b");
+    const first = r.hub.createWorkspace("Duplicate", [a, b]);
+    r.hub.createWorkspace("Duplicate", [b]);
+    const count = r.store.read().threads.length;
+    for (const selection of [{ project: "Duplicate" }, { project: "missing" }, { project: first }, { project: first, folder: dir("outside") }]) {
+      await expect(r.hub.runThreadTool(source, { action: "start", title: "Test", open: false, ...selection })).rejects.toThrow();
+    }
+    expect(r.store.read().threads).toHaveLength(count);
+    expect(await r.hub.runThreadTool(source, { action: "start", title: "Test", project: first, folder: b, open: false })).toMatchObject({ folder: b });
+    await r.hub.stop();
+  });
+
+  it("waits for startup, labels the handoff, and requests a source-scoped UI switch", async () => {
+    const r = rig();
+    const source = await r.hub.init({ projectDir: dir("source"), noFolder: false, fresh: false });
+    const destination = dir("destination");
+    const project = r.hub.createWorkspace("Destination", [destination]);
+    const navigation: string[][] = [];
+    r.hub.onNavigate((from, to) => { navigation.push([from, to]); r.hub.enter(to); });
+    const result = await r.hub.runThreadTool(source, { action: "start", project, title: "Task", message: "/not-a-command\nBuild the report", open: true }) as { threadId: string };
+    expect(result).toMatchObject({ messageSent: true, opened: true });
+    expect(navigation).toEqual([[source, result.threadId]]);
+    expect(r.calls[0]?.cwd).toBe(destination);
+    const user = r.hub.hostOf(result.threadId)!.getState().timeline.find(item => item.kind === "user");
+    expect(user).toMatchObject({ kind: "user", text: expect.stringContaining("Agent-authored handoff") });
+    expect(user).toMatchObject({ text: expect.stringContaining("/not-a-command\nBuild the report") });
+    await r.hub.stop();
+  });
+
+  it("services the private RPC bridge through the source host", async () => {
+    const r = rig();
+    const source = await r.hub.init({ projectDir: dir("source"), noFolder: false, fresh: false });
+    r.hub.enter(source);
+    await ready(r, source);
+    r.children[0]!.emitRecord({ type: "extension_ui_request", id: "projects", method: "input", title: 'pi-desk/threads/1 {"action":"list"}' });
+    await flush();
+    expect(r.children[0]!.received).toContainEqual(expect.objectContaining({ type: "extension_ui_response", id: "projects", value: expect.stringContaining('"projects"') }));
+    r.children[0]!.emitRecord({ type: "extension_ui_request", id: "bad", method: "input", title: 'pi-desk/threads/1 {"action":"delete"}' });
+    await flush();
+    expect(r.children[0]!.received).toContainEqual(expect.objectContaining({ id: "bad", cancelled: true }));
+    await r.hub.stop();
+  });
+});
+
 describe("the hub: making a thread", () => {
   it("gives each thread its own worktree and branch, so two threads in one repository never share files", async () => {
     const r = rig();
@@ -1279,7 +1345,111 @@ describe("the hub: New project from the folder dialog", () => {
   });
 });
 
+describe("the hub: outcomes", () => {
+  it("keeps a receipt of each run, adds Pi's usage when it arrives, and lets only the owner judge it", async () => {
+    const r = rig();
+    const a = dir("a");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    const changed: string[] = [];
+    r.hub.onOutcome((thread) => changed.push(thread));
+    const child = r.children[0]!;
+    await host.send("fix it", []);
+    await until(() => r.hub.outcome(id).own.receipts.length === 1);
+    expect(r.hub.outcome(id).own.receipts[0]).toMatchObject({ result: "running", model: "p/m", thinking: "off", feedback: "unreviewed" });
+    expect(() => r.hub.editOutcome(id, { op: "feedback", receiptId: r.hub.outcome(id).own.receipts[0]!.id, feedback: "accepted", note: "" })).toThrow(/still going/);
+    child.emitRecord({ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "x" } });
+    child.emitRecord({ type: "tool_execution_end", toolCallId: "t1", toolName: "bash", result: { content: [{ type: "text", text: "no" }] }, isError: true });
+    finish(child);
+    await until(() => r.hub.outcome(id).own.receipts[0]?.result === "settled");
+    const done = r.hub.outcome(id).own.receipts[0]!;
+    expect(done).toMatchObject({ failedTools: 1, retries: 0, permissions: 0 });
+    expect(done.elapsedMs).toBeGreaterThanOrEqual(0);
+    // The stand-in Pi reports the same totals before and after: the run added nothing it can see.
+    await until(() => r.hub.outcome(id).own.receipts[0]?.tokens !== null);
+    expect(r.hub.outcome(id).own.receipts[0]).toMatchObject({ tokens: 0, estimatedCost: 0 });
+    r.hub.editOutcome(id, { op: "feedback", receiptId: done.id, feedback: "accepted", note: "good" });
+    expect(r.hub.outcome(id).own.receipts[0]).toMatchObject({ feedback: "accepted", note: "good" });
+    expect(changed.every((t) => t === id) && changed.length >= 3).toBe(true);
+    // Stored where Pi's tools cannot write: beside workspaces.json, in the sealed settings folder.
+    expect(existsSync(join(base, "state", "outcomes", `${id}.json`))).toBe(true);
+    await r.hub.stop();
+  });
+
+  it("asks Pi for one workflow stage, then waits for the owner; and shares lessons and cases within a project only", async () => {
+    const r = rig();
+    const a = dir("a");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    const child = r.children[0]!;
+    await expect(r.hub.runWorkflowStage(id)).rejects.toThrow(/no workflow stage/);
+    r.hub.editOutcome(id, { op: "card", goal: "Fix the parser", criteria: "a failing test passes", boundaries: "" });
+    r.hub.editOutcome(id, { op: "workflow-start" });
+    r.hub.editOutcome(id, { op: "lesson", text: "Parser tests live in test/parse", scope: "this repo", evidence: "ls test" });
+    const lesson = r.hub.outcome(id).own.lessons[0]!;
+    await expect(r.hub.briefLessons(id)).rejects.toThrow(/No lessons are approved/);
+    r.hub.editOutcome(id, { op: "lesson-status", lessonId: lesson.id, status: "approved" });
+    await r.hub.runWorkflowStage(id);
+    const prompt = String(child.received.filter((c) => c.type === "prompt").at(-1)?.["message"]);
+    expect(prompt).toContain("Reproduce");
+    expect(prompt).toContain("Parser tests live in test/parse");
+    expect(r.hub.outcome(id).own.workflow).toMatchObject({ stage: 0, state: "awaiting-review" });
+    await expect(r.hub.runWorkflowStage(id)).rejects.toThrow(/working|no workflow stage/);
+    finish(child);
+    await until(() => host.getState().run.phase === "idle");
+    await expect(r.hub.runWorkflowStage(id)).rejects.toThrow(/no workflow stage/);
+    r.hub.editOutcome(id, { op: "workflow-advance", evidence: "failing test added" });
+    expect(r.hub.outcome(id).own.workflow).toMatchObject({ stage: 1, state: "ready" });
+
+    // A second thread of the same project sees the lesson and can run the case; it cannot review the lesson.
+    r.hub.editOutcome(id, { op: "case", name: "parse", prompt: "Parse x", expected: "y", boundaries: "" });
+    const second = await r.hub.createThread({ workspaceId: r.hub.state().threads[0]!.workspaceId, title: "other", folders: [{ path: a, access: "write" }] });
+    const view = r.hub.outcome(second);
+    expect(view.projectLessons.map((l) => l.id)).toEqual([lesson.id]);
+    expect(view.projectCases).toHaveLength(1);
+    expect(() => r.hub.editOutcome(second, { op: "lesson-status", lessonId: lesson.id, status: "retired" })).toThrow(/another thread/);
+    await r.hub.stop();
+  });
+});
+
 describe("the hub: folders of a running thread", () => {
+  it("adds the folder a question asked for before the gate hears yes, with only the access it asked for", async () => {
+    const r = rig();
+    const a = dir("a");
+    const lib = dir("lib");
+    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    const home = dir("home");
+    const child = r.children[0]!;
+    const title = encodeAsk({ toolCallId: "c1", toolName: "read", kind: "folder", path: join(lib, "x.md"), folder: lib, choices: ["folder", "folder-read", "deny"] });
+    child.emitRecord({ type: "extension_ui_request", id: "q1", method: "select", title, options: ["folder", "folder-read", "deny"] });
+    await until(() => host.getState().permissions.length === 1);
+    expect(() => host.answerPermission("q1", "once")).toThrow(/not one of the answers/);
+    host.answerPermission("q1", "folder-read");
+    // By the time the answer is on its way, the gate's file has the folder, read only.
+    expect(readFolderList(r.specs[0]!.foldersFile, "new0", home)).toMatchObject({ folders: [lib], readOnly: [lib] });
+    await until(() => child.received.some((c) => c.type === "extension_ui_response"));
+    expect(child.received.filter((c) => c.type === "extension_ui_response")).toEqual([{ type: "extension_ui_response", id: "q1", value: "folder-read" }]);
+    expect(r.hub.state().threads[0]?.folders).toContainEqual({ path: lib, role: "extra", access: "read" });
+
+    // Asked again for writing, the same folder is widened, not added twice.
+    r.hub.grantFolder(id, lib, "write");
+    expect(readFolderList(r.specs[0]!.foldersFile, "new0", home)).toMatchObject({ folders: [lib], readOnly: [] });
+    // Removed under Folders in play: gone from the thread and the gate, files untouched.
+    r.hub.removeFolder(id, lib);
+    expect(readFolderList(r.specs[0]!.foldersFile, "new0", home).folders).toEqual([]);
+    expect(existsSync(lib)).toBe(true);
+
+    // Never the knowledge base, never inside the working folder, never the home folder.
+    expect(() => r.hub.grantFolder(id, r.kb, "write")).toThrow(/knowledge base/);
+    expect(() => r.hub.grantFolder(id, dir("a", "sub"), "write")).toThrow(/inside the thread's working folder/);
+    expect(() => r.hub.grantFolder(id, "/", "read")).toThrow();
+    await r.hub.stop();
+  });
+
   it("keeps a folder added in the header with the thread, and lets it be closed for writing while Pi runs", async () => {
     const r = rig();
     const a = dir("a");
@@ -1562,6 +1732,23 @@ describe("a page and the hub", () => {
       });
     return { ws, msgs, ask, get, port };
   }
+
+  it("switches the source page for an agent handoff, but leaves a page that moved elsewhere alone", async () => {
+    const r = rig();
+    const source = await r.hub.init({ projectDir: dir("source"), noFolder: false, fresh: false });
+    const project = r.hub.createWorkspace("Target", [dir("target")]);
+    const { ws, msgs, ask } = await serve(r);
+    await ready(r, source);
+    const first = await r.hub.runThreadTool(source, { action: "start", project, title: "First", open: true }) as { threadId: string };
+    await until(() => msgs.some(m => m.kind === "hub" && m.current === first.threadId));
+    expect(await ask({ kind: "open_thread", threadId: first.threadId })).toMatchObject({ ok: true });
+    const second = await r.hub.runThreadTool(source, { action: "start", project, title: "Second", open: true }) as { threadId: string; opened: boolean };
+    await flush();
+    expect(second.opened).toBe(false);
+    expect(msgs.filter(m => m.kind === "hub").at(-1)).toMatchObject({ current: first.threadId });
+    ws.close();
+    await r.hub.stop();
+  });
 
   it("is told the list and the thread it shows before that thread's conversation, and can move to another", async () => {
     const r = rig();

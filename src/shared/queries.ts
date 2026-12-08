@@ -14,6 +14,7 @@
  */
 
 import type { ArtifactInfo, ExplainerAnswer, FolderFacts, MemoryPlaces, OverviewAnswer } from "./hub.ts";
+import type { OutcomeAnswer } from "./outcomes.ts";
 
 export interface CodePosition {
   line: number;
@@ -36,6 +37,8 @@ export type Query =
   | { type: "models" }
   /** The thread shown: its context, memory files, folders and artifacts. */
   | { type: "overview" }
+  /** The thread shown: its outcome card, receipts, workflow, and its project's lessons and evaluations. */
+  | { type: "outcome" }
   /** Artifacts in the knowledge base: the thread's own, or all of them. */
   | { type: "artifacts"; scope: "thread" | "all" }
   /** The text of an artifact (markdown, JSON, …). `path` is absolute, inside the knowledge base. */
@@ -121,6 +124,7 @@ export interface Answers {
   /** Type and documentation as plain text, or null when there is nothing to say. */
   hover: string | null;
   overview: OverviewAnswer;
+  outcome: OutcomeAnswer;
   artifacts: ArtifactInfo[];
   artifact: { path: string; text: string };
   explainer: ExplainerAnswer;
@@ -137,7 +141,7 @@ const MAX_PATH_CHARS = 4096;
 export function parseQuery(value: unknown): Query | null {
   if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
-  if (v["type"] === "files" || v["type"] === "sessions" || v["type"] === "models" || v["type"] === "overview" || v["type"] === "memory_places") return { type: v["type"] };
+  if (v["type"] === "files" || v["type"] === "sessions" || v["type"] === "models" || v["type"] === "overview" || v["type"] === "outcome" || v["type"] === "memory_places") return { type: v["type"] };
   if (v["type"] === "artifacts") return v["scope"] === "thread" || v["scope"] === "all" ? { type: "artifacts", scope: v["scope"] } : null;
   if (v["type"] === "explainer") {
     const rel = v["rel"];

@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KB_ROOT_ENV } from "../pi-extension/kb-tools.ts";
 import { ALLOWED_TOOLS, DESK_TOOLS, KB_TOOLS } from "../pi-extension/policy.ts";
+import { THREAD_TOOLS, THREAD_TOOLS_ENV } from "../shared/thread-tool-wire.ts";
 
 export interface PiLaunch {
   command: string;
@@ -22,6 +23,8 @@ export interface PiLaunchOptions {
   continueLast?: boolean;
   /** The knowledge base. With it, Pi gets the two tools that look things up there (`kb_search`, `kb_read`). */
   kbRoot?: string;
+  /** Only hosts owned by ThreadHub can service project/thread tools. */
+  threadTools?: boolean;
 }
 
 const PERMISSION_GATE = fileURLToPath(new URL("../pi-extension/permission-gate.ts", import.meta.url));
@@ -53,8 +56,8 @@ const PERMISSION_GATE = fileURLToPath(new URL("../pi-extension/permission-gate.t
  * Pi in a container, VM or separate account; this layering reduces what the
  * model is offered, it does not make hostile code safe to run.
  */
-function safetyArgs(kb: boolean): string[] {
-  return ["--tools", [...ALLOWED_TOOLS, ...DESK_TOOLS, ...(kb ? KB_TOOLS : [])].join(","), "--no-mcp", "--no-extensions", "--no-approve", "--no-themes", "--extension", PERMISSION_GATE];
+function safetyArgs(kb: boolean, threads: boolean): string[] {
+  return ["--tools", [...ALLOWED_TOOLS, ...DESK_TOOLS, ...(kb ? KB_TOOLS : []), ...(threads ? THREAD_TOOLS : [])].join(","), "--no-mcp", "--no-extensions", "--no-approve", "--no-themes", "--extension", PERMISSION_GATE];
 }
 
 /** Path of the `pi` CLI inside the locally installed, version-pinned package. */
@@ -69,7 +72,7 @@ export function resolvePiCli(): string {
 
 export function buildPiLaunch(options: PiLaunchOptions): PiLaunch {
   const kb = options.kbRoot !== undefined && options.kbRoot !== "";
-  const args = [resolvePiCli(), "--mode", "rpc", ...safetyArgs(kb)];
+  const args = [resolvePiCli(), "--mode", "rpc", ...safetyArgs(kb, options.threadTools === true)];
   if (options.ephemeral) args.push("--no-session");
   else if (options.resumeSessionFile && existsSync(options.resumeSessionFile)) args.push("--session", options.resumeSessionFile);
   else if (options.continueLast) args.push("--continue");
@@ -79,7 +82,7 @@ export function buildPiLaunch(options: PiLaunchOptions): PiLaunch {
     args,
     // PI_OFFLINE stops Pi's startup calls to pi.dev (version check, model
     // catalog refresh). Model inference is then the only outbound traffic.
-    env: { ...process.env, PI_OFFLINE: "1", ...(kb ? { [KB_ROOT_ENV]: options.kbRoot } : {}) },
+    env: { ...process.env, PI_OFFLINE: "1", [THREAD_TOOLS_ENV]: options.threadTools ? "1" : "0", ...(kb ? { [KB_ROOT_ENV]: options.kbRoot } : {}) },
   };
 }
 

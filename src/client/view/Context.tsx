@@ -12,6 +12,7 @@ import { Markdown } from "./Markdown.tsx";
 import { FileLink, LinkedText } from "./FileLink.tsx";
 import { openInReader } from "../view-model/file-links.ts";
 import { MemoryPicker, memoryChoice } from "./MemoryPicker.tsx";
+import { OutcomeDetail, OutcomeSummary, useOutcome } from "./Outcome.tsx";
 import type { MemoryValue } from "./MemoryPicker.tsx";
 
 const PART_TONE: Record<string, string> = { "System and tools": "muted", "Memory files": "warn", Conversation: "accent", "Files read": "text", "Other tool results": "user" };
@@ -26,7 +27,7 @@ const PART_ABOUT: Record<string, string> = {
 const SHORT_LIST = 12;
 
 /** What is shown beside the list: nothing until something is chosen, then the context as a whole, one part of it, a memory file, or a folder. */
-type Selection = { kind: "context" } | { kind: "part"; label: string } | { kind: "memory"; path: string } | { kind: "folder"; path: string };
+type Selection = { kind: "outcome" } | { kind: "context" } | { kind: "part"; label: string } | { kind: "memory"; path: string } | { kind: "folder"; path: string };
 const same = (a: Selection | null, b: Selection): boolean => a !== null && a.kind === b.kind && ("label" in a ? a.label === (b as typeof a).label : "path" in a ? a.path === (b as typeof a).path : true);
 
 export interface ContextProps {
@@ -40,6 +41,8 @@ export interface ContextProps {
   /** Changes when the view should be read again: a run ended, a snapshot was saved. */
   refreshKey: string;
   onOpenArtifact: (artifact: ArtifactInfo) => void;
+  /** Can Pi be asked something now (it is ready and idle)? The outcome panel's run buttons wait for it. */
+  canAsk?: boolean;
 }
 
 /**
@@ -55,7 +58,8 @@ export interface ContextProps {
  * What the thread has saved is not here: that is the artifacts panel, beside
  * the conversation.
  */
-export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifact, overlayDetails = false }: ContextProps) {
+export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifact, overlayDetails = false, canAsk = false }: ContextProps) {
+  const outcome = useOutcome(connection, thread.id, refreshKey);
   const [overview, setOverview] = useState<OverviewAnswer | null>(null);
   const [error, setError] = useState("");
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -106,6 +110,13 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
     <div className="ctx">
       <aside className="ctx-side" aria-label="Context, memory and folders">
         <div className="card">
+          <button type="button" className="ctx-head" {...pick({ kind: "outcome" })}>
+            <h2>Outcome</h2>
+            <OutcomeSummary answer={outcome.answer} />
+          </button>
+          <p className="card-note">What done means here, what each run cost, lessons and evaluations</p>
+        </div>
+        <div className="card">
           <button type="button" className="ctx-head" {...pick({ kind: "context" })}>
             <h2>Context used</h2>
             <span className="panel-sub">{usedText}</span>
@@ -143,8 +154,9 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
         <div className="card">
           <div className="card-head">
             <h2>Folders in play</h2>
+            <AddFolder dialog={hub.folderDialog} connection={connection} onAdded={load} />
           </div>
-          {overview?.folders.length === 0 && <p className="panel-sub">This thread has no folder. Add one under the message box, in the conversation.</p>}
+          {overview?.folders.length === 0 && <p className="panel-sub">This thread has no folder yet. Add one with + folder.</p>}
           {overview?.folders.map((entry) => (
             <button key={entry.path} type="button" className="ctx-row ctx-row-folder" {...pick({ kind: "folder", path: entry.path })}>
               <span className="ctx-row-line">
@@ -172,6 +184,8 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
           <FolderDetail key={folder.path} folder={folder} overview={overview} hub={hub} thread={thread} connection={connection} onOpenArtifact={onOpenArtifact} onOpenMemory={(path) => setSelection({ kind: "memory", path })} onChanged={load} />
         ) : part ? (
           <PartDetail key={part.label} part={part} overview={overview} app={app} onOpenMemory={(path) => setSelection({ kind: "memory", path })} />
+        ) : selection?.kind === "outcome" ? (
+          outcome.answer === null ? <p className="reader-note">{outcome.error || "Reading the outcome…"}</p> : <OutcomeDetail answer={outcome.answer} connection={connection} canAsk={canAsk} onChanged={outcome.reload} />
         ) : selection?.kind === "context" ? (
           <WholeDetail overview={overview} usedText={usedText} scale={scale} onOpenPart={(label) => setSelection({ kind: "part", label })} />
         ) : null}
@@ -209,6 +223,45 @@ function ContextDetails({ overlay, open, onClose, children }: { overlay: boolean
         {children}
       </div>
     </div>, document.body,
+  );
+}
+
+/**
+ * "+ folder": in the app, the Mac's folder dialog (the page never names the folder itself); in the browser form,
+ * which has no dialog, a path typed here. The folder joins the thread shown, with read and write access.
+ */
+function AddFolder({ dialog, connection, onAdded }: { dialog: boolean; connection: Connection; onAdded: () => void }) {
+  const [typing, setTyping] = useState(false);
+  const [path, setPath] = useState("");
+  const [error, setError] = useState("");
+  const fail = (err: Error) => setError(err.message);
+  if (!typing) {
+    return (
+      <span className="folder-add-wrap">
+        <button type="button" className="link-button" title="Let Pi work in another folder in this thread. Folders can be added and removed at any time." onClick={() => (dialog ? connection.call({ kind: "choose_folder" }).catch(fail) : setTyping(true))}>
+          + folder
+        </button>
+        {error !== "" && <span className="panel-error" role="alert"> {error}</span>}
+      </span>
+    );
+  }
+  return (
+    <form
+      className="folder-add-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        connection.call({ kind: "add_folder", path: path.trim() }).then(() => {
+          setTyping(false);
+          setPath("");
+          setError("");
+          onAdded();
+        }, fail);
+      }}
+    >
+      <input autoFocus aria-label="Folder path" placeholder="/full/path/to/folder" value={path} onChange={(event) => setPath(event.target.value)} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), setTyping(false))} />
+      <button type="submit" className="btn btn-quiet" disabled={path.trim() === ""}>Add</button>
+      {error !== "" && <span className="panel-error" role="alert">{error}</span>}
+    </form>
   );
 }
 
@@ -473,12 +526,28 @@ function FolderDetail({ folder, overview, hub, thread, connection, onOpenArtifac
 
   const inKb = folder.role === "notes" || folder.role === "work";
   const notes = overview.memory.filter((file) => file.how === "available");
+  const [folderError, setFolderError] = useState("");
+  const change = (msg: { kind: "set_folder_access"; path: string; access: "read" | "write" } | { kind: "remove_folder"; path: string }) =>
+    connection.call(msg).then(() => {
+      setFolderError("");
+      onChanged();
+    }, (err: Error) => setFolderError(err.message));
   const now = Date.now();
   const files = folder.changedFiles ?? [];
 
   return (
     <>
       <DetailHead title={folder.name} sub={ROLE_ABOUT[folder.role]}>
+        {folder.role === "extra" && (
+          <span className="folder-actions">
+            <button type="button" className="btn btn-quiet" onClick={() => change({ kind: "set_folder_access", path: folder.path, access: folder.access === "write" ? "read" : "write" })}>
+              {folder.access === "write" ? "Make read only" : "Allow changes"}
+            </button>
+            <button type="button" className="btn btn-quiet" title="Take the folder off this thread. Nothing in it is deleted." onClick={() => change({ kind: "remove_folder", path: folder.path })}>
+              Remove from thread
+            </button>
+          </span>
+        )}
         {folder.role === "work" && memory === null && (
           <button type="button" className="btn btn-quiet" onClick={changeMemory} title="Keep this thread's notes, artifacts and snapshots in another project or work folder of the knowledge base">
             Change…
@@ -493,6 +562,12 @@ function FolderDetail({ folder, overview, hub, thread, connection, onOpenArtifac
         </dd>
         <dt>Pi may</dt>
         <dd>{folder.access === "write" ? "read and write here" : "read here, not write"}</dd>
+        {folderError !== "" && (
+          <>
+            <dt>Problem</dt>
+            <dd className="panel-error" role="alert">{folderError}</dd>
+          </>
+        )}
         {folder.branch !== undefined && (
           <>
             <dt>Branch</dt>

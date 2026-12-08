@@ -570,3 +570,21 @@ Asked for: the row under the message box "feels cluttered"; keep the model choic
 - **File changes in a thread's folders are never asked about**, in either mode (`policy.ts`, rule 3). A folder added as read only is still refused. The "allow file changes for the session" grant is gone with the question. The wire format still knows a `change` question and an `auto` decision, so sessions recorded before this still read.
 - **The two modes are now only about commands**: "Every command" (was "ask every time") and "Internet commands only" (was "auto-approve local"). The stored values `ask` and `auto-local` are unchanged.
 - **The row is two words**: the project's name (panel: folders, "+ folder", read only per added folder, "Read anywhere") and the model's name (panel: models, thinking, "Pi asks before", saved internet answers, usage). How full the context is appears in the row only from 80%.
+
+## 22. Asking for a folder, and outcomes (2026-12-07)
+
+Asked for: "each time I am stuck at this flow … show a dialog and get permission", a way to view, add and remove a thread's folders; and five roadmap themes taken from an essay on the cost-to-outcome frontier: outcome cards, run receipts, evidence-backed memory, an evaluation bench before routing, bounded workflows.
+
+### Asking for a folder
+
+- **Where the question comes from.** The policy (`policy.ts`) still refuses a file tool on a path outside the thread's folders. When that is the only reason, the refusal carries a suggested folder (`suggestFolder`): the repository the path is in, else the deepest folder of it that exists. Nothing is suggested for the home folder or one holding it, a place that holds secrets or has one inside it, Pi Desk's sealed folders, or a path whose location cannot be made out.
+- **The gate asks** (`permission-gate.ts`) with a new question kind, `folder`, whose only answers are `session` ("add it") and `deny`. The wire format refuses a folder question offering anything else.
+- **Order matters.** The server adds the folder (`ThreadHub.grantFolder`: read for a reading tool, read and write for a change; never the knowledge base or a folder inside the working folder) and rewrites the gate's folder file *before* it passes the answer on. The gate then judges the same call again on the new list, so what was approved is exactly what lets the call run. If the folder did not make it into the list, the call stays refused.
+- **Folders in play** gains **+ folder** (the app's dialog; a typed path in the browser form), and for an added folder **Make read only / Allow changes** and **Remove from thread**. A thread's folder can be added from the dialog while its Pi is asleep.
+
+### Outcomes
+
+- **One record per thread** (`shared/outcomes.ts`, stored by `server/outcome-store.ts` in `permissions/outcomes/`, the sealed folder). All rules are in one pure function, `editOutcome`, used by the server and the tests.
+- **Receipts come from what the hub already sees** (`ThreadHub.trackRun`): a run opens when the conversation's run phase leaves idle and closes when it returns (or Pi stops). Tokens and cost are the growth of Pi's session totals; Pi reports totals just after a run ends, so the last closed run takes them when they arrive. Unknown stays null; totals that went down (a new session) are unknown, not negative.
+- **The page hears of changes** through a new server message, `outcome_changed`, and reads the record again (`query: outcome`). Protocol version 12.
+- **Not built:** automatic routing between models (the bench only describes, by design, until there is evidence); running an evaluation case in a fresh thread with one click (the panel says to use a new thread); lessons are not put in front of every prompt, only workflow stages and an explicit briefing, so the owner sees when they are used.

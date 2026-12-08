@@ -21,6 +21,8 @@
  * idle-eviction policy, in front of a small repository.
  */
 import { randomBytes } from "node:crypto";
+import { parseThreadToolRequest } from "../shared/thread-tool-wire.ts";
+import type { ThreadToolRequest } from "../shared/thread-tool-wire.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, rmdirSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, sep } from "node:path";
 import { MAX_FOLDERS, checkFolder } from "../pi-extension/folder-list.ts";
@@ -49,7 +51,10 @@ import type {
   ThreadInfo,
   WorkspaceInfo,
 } from "../shared/hub.ts";
-import type { AppState } from "../shared/state/app-state.ts";
+import type { AppAction, AppState } from "../shared/state/app-state.ts";
+import { MAX_RECEIPTS, OutcomeError, approvedLessons, editOutcome, markStageRun, workflowPrompt } from "../shared/outcomes.ts";
+import type { OutcomeAnswer, OutcomeEdit, RunReceipt } from "../shared/outcomes.ts";
+import { OutcomeStore } from "./outcome-store.ts";
 import { HostError } from "./agent-host.ts";
 import type { AgentHost } from "./agent-host.ts";
 import { listArtifacts, memoryPlaces, projectDir, readArtifactText, readExplainer, saveSnapshot, workDir } from "./knowledge.ts";
@@ -64,6 +69,7 @@ import { WorktreeError, addWorktree, changedFiles, currentBranch, folderFacts, w
 /** What the hub needs to build one thread's `AgentHost`. `main.ts` turns this into the real thing; tests into a scripted one. */
 export interface HostSpec {
   threadId: string;
+  threadTool: (request: ThreadToolRequest) => Promise<unknown>;
   /** Pi's working folder. */
   projectDir: string;
   /** `projectDir` is Pi Desk's own empty folder: the thread has no folder of its own. */
@@ -73,6 +79,8 @@ export interface HostSpec {
   folderStore: { load(sessionId: string): string[]; save(sessionId: string, folders: readonly string[], readOnly?: readonly string[]): void };
   /** Which of these folders (real paths) Pi may only read. */
   readOnlyFolders: (folders: readonly string[]) => readonly string[];
+  /** The user approved the gate's question to add a folder: see `ThreadHub.grantFolder`. */
+  grantFolder: (path: string, access: FolderAccess) => void;
   onFolders: (folders: readonly string[]) => void;
   /** The thread's places in the knowledge base, as they are now: what Pi is told its memory is. */
   memory: () => MemoryPaths;
@@ -118,6 +126,7 @@ export interface HubOptions {
 const GRACE_AFTER_LEAVING_MS = 5_000;
 
 interface Live {
+  started: Promise<void>;
   /** When the last page stopped showing it (0 while one does, or none ever did). */
   leftAt: number;
   host: AgentHost;
@@ -127,6 +136,20 @@ interface Live {
   /** How many sockets are showing this thread. */
   viewers: number;
   lastViewed: number;
+  /** The run going on now, counted in memory and written when it starts and ends. */
+  run?: OpenRun;
+  /** The last run that ended: Pi's usage figures for it arrive just after, and are added then. */
+  lastRun?: { id: string; baseTokens: number | null; baseCost: number | null };
+}
+
+interface OpenRun {
+  id: string;
+  startedMs: number;
+  baseTokens: number | null;
+  baseCost: number | null;
+  permissions: number;
+  retries: number;
+  failedTools: number;
 }
 
 const DEFAULT_MAX_LIVE = 4;
@@ -148,6 +171,15 @@ const isDir = (path: string): boolean => {
   }
 };
 const newId = (): string => randomBytes(6).toString("hex");
+
+/**
+ * What a run added to the session's totals. Unknown (null) when either end is unknown, or when the totals went
+ * down (a new session): never a guess, and never zero for "not reported".
+ */
+export function usageGrowth(base: { baseTokens: number | null; baseCost: number | null }, now: { tokens: number | null; cost: number | null }): { tokens: number | null; estimatedCost: number | null } {
+  const grow = (from: number | null, to: number | null) => (from === null || to === null || to < from ? null : to - from);
+  return { tokens: grow(base.baseTokens, now.tokens), estimatedCost: grow(base.baseCost, now.cost) };
+}
 
 /** Pi finished a turn in it that you have not seen yet. */
 export function waitsForReview(thread: Pick<StoredThread, "queuedAt" | "reviewedAt">): boolean {
@@ -173,6 +205,7 @@ export class ThreadHub {
   private data: StoreData;
   private readonly live = new Map<string, Live>();
   private readonly listeners = new Set<(hub: HubState) => void>();
+  private readonly navigation = new Set<(source: string, target: string) => void>();
   private readonly narrating = new Set<string>();
   /** Threads whose Pi is being stopped. A thread is not started again until its old Pi is gone: two on one session file would corrupt it. */
   /** Topics promised to threads that are still being made (their worktrees take a moment), as `<project>/<topic>`. */
@@ -181,6 +214,8 @@ export class ThreadHub {
   /** Threads already told that their work folder could not be made: said once, not before every prompt. */
   private readonly noWorkDirSaid = new Set<string>();
   private frontId: string | null = null;
+  private outcomeStore: OutcomeStore | null = null;
+  private readonly outcomeListeners = new Set<(threadId: string) => void>();
   private clock = 0;
   private stopped = false;
 
@@ -267,6 +302,12 @@ export class ThreadHub {
   subscribe(listener: (hub: HubState) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Only pages still viewing the source follow an agent-requested handoff. */
+  onNavigate(listener: (source: string, target: string) => void): () => void {
+    this.navigation.add(listener);
+    return () => this.navigation.delete(listener);
   }
 
   /** The thread a newly connected page shows. */
@@ -448,6 +489,7 @@ export class ThreadHub {
     const reader = this.options.makeReader?.(cwd) ?? null;
     const host = this.options.makeHost({
       threadId,
+      threadTool: (request) => this.runThreadTool(threadId, request),
       projectDir: cwd,
       noFolder,
       // All threads' lists in one folder, which every gate seals: a thread's commands cannot rewrite another thread's list.
@@ -455,6 +497,7 @@ export class ThreadHub {
       // The thread, not the session, owns the list: whichever session the thread has gets the thread's folders.
       folderStore: { load: () => this.hostFolders(threadId), save: (_session, folders, readOnly) => this.onHostFolders(threadId, folders, readOnly) },
       readOnlyFolders: (folders) => this.readOnlyFolders(threadId, folders),
+      grantFolder: (path, access) => this.grantFolder(threadId, path, access),
       onFolders: (folders) => reader?.setFolders(folders),
       memory: () => this.memoryPaths(threadId),
       sessionFile: () => this.data.threads.find((t) => t.id === threadId)?.sessionFile,
@@ -462,18 +505,23 @@ export class ThreadHub {
       intentNote: () => formatIntentNote(this.data.threads.find((t) => t.id === threadId)?.intent, this.turnOf(threadId) + 1),
       onIntent: (call) => this.onIntentCall(threadId, call),
     });
-    const entry: Live = { host, reader, unsubscribe: () => undefined, activity: "starting", viewers: 0, leftAt: 0, lastViewed: ++this.clock };
+    const entry: Live = { host, reader, started: Promise.resolve(), unsubscribe: () => undefined, activity: "starting", viewers: 0, leftAt: 0, lastViewed: ++this.clock };
     this.live.set(threadId, entry);
     const { unsubscribe } = host.subscribe((msg) => {
       if (msg.kind !== "action" || this.live.get(threadId) !== entry) return;
       if (msg.action.type === "pi_event") this.watchForDrift(threadId, msg.action.event);
+      try {
+        this.trackRun(threadId, entry, msg.action);
+      } catch (err) {
+        console.error("[thread-hub] could not keep the run's receipt:", err); // the receipt is bookkeeping: the conversation goes on
+      }
       this.onHostAction(threadId, entry, msg.action.type);
     });
     entry.unsubscribe = unsubscribe;
     // Pi starts a new session when the one it is told to resume is not there. For a thread that was used, say so:
     // an empty conversation under the old title would look as if everything said in it was gone for good.
     const lost = thread.used && thread.sessionFile !== undefined && !existsSync(thread.sessionFile) ? thread.sessionFile : null;
-    void host.start().then(() => {
+    entry.started = host.start().then(() => {
       if (lost !== null && host.getState().agent.phase === "ready") host.notice("warning", `The session file of this thread was not found (${lost}), so this is a new, empty session. If the file comes back, it appears as a thread of its own.`);
     });
     this.emit();
@@ -523,6 +571,152 @@ export class ThreadHub {
         if (entry.viewers > 0) thread.reviewedAt = now;
       });
     } else this.emit();
+  }
+
+  // ---- outcomes: receipts, the outcome card, lessons, evaluations, the workflow ---------------
+
+  private outcomes(): OutcomeStore {
+    return (this.outcomeStore ??= new OutcomeStore(join(this.options.stateDir, "outcomes")));
+  }
+
+  /**
+   * Keep a receipt of each run from what the conversation reports: opened when a run starts, counted as
+   * questions, retries and failed tools happen, closed when Pi settles or stops. Tokens and the cost estimate
+   * are what the session's totals grew by; when Pi had not reported totals, they stay unknown rather than zero.
+   */
+  private trackRun(threadId: string, entry: Live, action: AppAction): void {
+    const state = entry.host.getState();
+    const totals = () => ({ tokens: state.usage?.tokens.total ?? null, cost: state.usage?.cost ?? null });
+    const busy = state.agent.phase === "ready" && state.run.phase !== "idle";
+    const run = entry.run;
+    if (run) {
+      if (action.type === "permission_requested") run.permissions++;
+      else if (action.type === "pi_event" && action.event.type === "auto_retry_start") run.retries++;
+      else if (action.type === "pi_event" && action.event.type === "tool_execution_end" && action.event.isError) run.failedTools++;
+    }
+    if (!run && busy) {
+      const { tokens, cost } = totals();
+      const model = state.session?.model;
+      const opened: OpenRun = { id: newId(), startedMs: this.now().getTime(), baseTokens: tokens, baseCost: cost, permissions: 0, retries: 0, failedTools: 0 };
+      entry.run = opened;
+      entry.lastRun = undefined;
+      this.outcomes().mutate(threadId, (record) => {
+        record.receipts.push({ id: opened.id, started: new Date(opened.startedMs).toISOString(), ended: null, elapsedMs: null, model: model ? `${model.provider}/${model.id}` : "unknown", thinking: state.session?.thinkingLevel ?? "unknown", tokens: null, estimatedCost: null, permissions: 0, retries: 0, failedTools: 0, result: "running", feedback: "unreviewed", note: "" });
+        if (record.receipts.length > MAX_RECEIPTS) record.receipts.splice(0, record.receipts.length - MAX_RECEIPTS);
+      });
+      this.emitOutcome(threadId);
+      return;
+    }
+    if (run && !busy) {
+      entry.run = undefined;
+      entry.lastRun = { id: run.id, baseTokens: run.baseTokens, baseCost: run.baseCost };
+      const end = this.now().getTime();
+      const result: RunReceipt["result"] = state.agent.phase !== "ready" ? "interrupted" : state.run.phase === "idle" && state.run.lastAborted ? "aborted" : "settled";
+      this.outcomes().mutate(threadId, (record) => {
+        const receipt = record.receipts.find((r) => r.id === run.id);
+        if (!receipt) return;
+        Object.assign(receipt, { ended: new Date(end).toISOString(), elapsedMs: Math.max(0, end - run.startedMs), permissions: run.permissions, retries: run.retries, failedTools: run.failedTools, result }, usageGrowth(run, totals()));
+      });
+      this.emitOutcome(threadId);
+      return;
+    }
+    // Pi reports the session's totals just after a run ends: they belong to that run.
+    if (!run && action.type === "session_usage" && entry.lastRun) {
+      const last = entry.lastRun;
+      this.outcomes().mutate(threadId, (record) => {
+        const receipt = record.receipts.find((r) => r.id === last.id);
+        if (receipt) Object.assign(receipt, usageGrowth(last, totals()));
+      });
+      this.emitOutcome(threadId);
+    }
+  }
+
+  /** Tell the pages a thread's outcome record changed (they ask for it again). */
+  private emitOutcome(threadId: string): void {
+    for (const listener of this.outcomeListeners) {
+      try {
+        listener(threadId);
+      } catch (err) {
+        console.error("[thread-hub] outcome listener threw:", err);
+      }
+    }
+  }
+
+  /** Be told when a thread's outcome record changes. */
+  onOutcome(listener: (threadId: string) => void): () => void {
+    this.outcomeListeners.add(listener);
+    return () => this.outcomeListeners.delete(listener);
+  }
+
+  /** The threads whose memory is in the same knowledge base project as this one, this one first. */
+  private projectThreads(threadId: string): StoredThread[] {
+    const thread = this.thread(threadId);
+    const project = this.kbProjectOf(thread);
+    // Conversations that belong to no project share nothing with one another.
+    if (project === NO_FOLDER_PROJECT) return [thread];
+    return [thread, ...this.data.threads.filter((t) => t.id !== threadId && !t.archived && this.kbProjectOf(t) === project)];
+  }
+
+  outcome(threadId: string): OutcomeAnswer {
+    this.refresh();
+    const records = this.projectThreads(threadId).map((t) => this.outcomes().read(t.id));
+    const own = records[0]!;
+    return { threadId, own, projectLessons: records.flatMap((r) => r.lessons), projectCases: records.flatMap((r) => r.cases), projectResults: records.flatMap((r) => r.results) };
+  }
+
+  /** An edit by the owner, from the page. */
+  editOutcome(threadId: string, edit: OutcomeEdit): void {
+    const project = this.outcome(threadId);
+    try {
+      this.outcomes().mutate(threadId, (record) => editOutcome(record, edit, { threadId, now: this.now().toISOString(), newId: newId(), cases: project.projectCases, lessons: project.projectLessons }));
+    } catch (err) {
+      if (err instanceof OutcomeError) throw new HostError(err.message);
+      throw err;
+    }
+    this.emitOutcome(threadId);
+  }
+
+  private idleHost(threadId: string): AgentHost {
+    const host = this.live.get(threadId)?.host;
+    if (!host || host.getState().agent.phase !== "ready") throw new HostError("The agent is not running.");
+    if (host.getState().run.phase !== "idle") throw new HostError("Pi is working. Ask again when it is done.");
+    return host;
+  }
+
+  /** Ask Pi for the workflow's current stage, and only that one. The stage then waits for the owner's review. */
+  async runWorkflowStage(threadId: string): Promise<void> {
+    const host = this.idleHost(threadId);
+    const answer = this.outcome(threadId);
+    let prompt: string;
+    try {
+      prompt = workflowPrompt(answer.own, answer.projectLessons);
+    } catch (err) {
+      throw new HostError(err instanceof Error ? err.message : String(err));
+    }
+    this.prepareForPrompt(threadId);
+    await host.prompt(prompt);
+    this.outcomes().mutate(threadId, (record) => {
+      if (record.workflow?.state === "ready") markStageRun(record);
+    });
+    this.emitOutcome(threadId);
+  }
+
+  /** Ask Pi an evaluation case's prompt, word for word, in this thread. The owner scores the run afterwards. */
+  async runEvalCase(threadId: string, caseId: string): Promise<void> {
+    const host = this.idleHost(threadId);
+    const found = this.outcome(threadId).projectCases.find((c) => c.id === caseId);
+    if (!found) throw new HostError("That evaluation case is not in this project any more.");
+    this.prepareForPrompt(threadId);
+    await host.prompt(found.prompt);
+  }
+
+  /** Give Pi the project's approved lessons, as notes, in a message the owner sees. */
+  async briefLessons(threadId: string): Promise<void> {
+    const host = this.idleHost(threadId);
+    const notes = approvedLessons(this.outcome(threadId).projectLessons);
+    if (notes === "") throw new HostError("No lessons are approved for this project yet.");
+    this.prepareForPrompt(threadId);
+    await host.prompt(`${notes}\n\nKeep these in mind in this thread. Reply with one line, and do nothing else now.`);
   }
 
   /** You have seen what Pi did in a thread: it leaves the review queue. */
@@ -701,6 +895,39 @@ export class ThreadHub {
     const wanted = this.hostFolders(threadId);
     const has = host.getState().folders;
     if (wanted.length !== has.length || wanted.some((folder) => !has.includes(folder))) host.reloadFolders();
+  }
+
+  /**
+   * The user answered yes to the gate's question: let the thread use `path` with `access`. A folder the thread
+   * already has keeps the wider access of the two. Its running Pi's list is brought up to date before this returns,
+   * so the gate, judging the same call again, sees the folder.
+   */
+  grantFolder(threadId: string, path: string, access: FolderAccess): void {
+    this.refresh();
+    const thread = this.thread(threadId);
+    const folder = this.checkedFolder(path);
+    const kbRoot = real(this.options.kbRoot);
+    if (folder === kbRoot || folder.startsWith(kbRoot + sep) || kbRoot.startsWith(folder + sep)) throw new HostError("The knowledge base is given to a thread through its memory, not as a folder.");
+    if (thread.cwd !== "" && (folder === thread.cwd || folder.startsWith(thread.cwd + sep))) throw new HostError("That folder is inside the thread's working folder, which Pi can already use.");
+    const known = thread.extras.find((extra) => ThreadHub.realFolder(extra.path) === folder);
+    if (!known && thread.extras.length >= MAX_THREAD_FOLDERS) throw new HostError(`A thread can have at most ${MAX_THREAD_FOLDERS} folders. Remove one under Folders in play first.`);
+    this.update(threadId, (t) => {
+      const extra = t.extras.find((e) => ThreadHub.realFolder(e.path) === folder);
+      if (extra) {
+        if (access === "write") extra.access = "write";
+      } else t.extras.push({ path: folder, access });
+    });
+    this.fileUnderFolder(threadId);
+    this.live.get(threadId)?.host.reloadFolders();
+  }
+
+  /** Take an added folder off the thread. Its files are not touched. */
+  removeFolder(threadId: string, path: string): void {
+    const thread = this.thread(threadId);
+    const named = (extra: StoredFolder) => extra.path === path || ThreadHub.realFolder(extra.path) === path;
+    if (!thread.extras.some(named)) throw new HostError("That folder is not one of the thread's added folders.");
+    this.update(threadId, (t) => void (t.extras = t.extras.filter((extra) => !named(extra))));
+    this.live.get(threadId)?.host.reloadFolders();
   }
 
   setFolderAccess(threadId: string, path: string, access: FolderAccess): void {
@@ -920,6 +1147,57 @@ export class ThreadHub {
     });
   }
 
+  /** Model-facing operations: existing projects only; never inherit the source's folders or grants. */
+  async runThreadTool(sourceId: string, input: ThreadToolRequest): Promise<unknown> {
+    const request = parseThreadToolRequest(input);
+    if (!request) throw new HostError("Invalid thread operation.");
+    if (this.stopped) throw new HostError("Pi Desk is shutting down.");
+    this.refresh();
+    this.thread(sourceId);
+    if (request.action === "list") {
+      const projects: Array<{ id: string; name: string; folders: string[] }> = [];
+      let bytes = 0;
+      for (const { id, name, folders } of this.data.workspaces.slice(0, 100)) {
+        const project = { id, name, folders };
+        bytes += Buffer.byteLength(JSON.stringify(project));
+        if (bytes > 40000) break;
+        projects.push(project);
+      }
+      return { projects, truncated: this.data.workspaces.length > projects.length };
+    }
+    const byId = this.data.workspaces.find((w) => w.id === request.project);
+    const matches = byId ? [byId] : this.data.workspaces.filter((w) => w.name.toLowerCase() === request.project.toLowerCase());
+    if (matches.length !== 1) throw new HostError("Project not found or name is ambiguous. Use list_projects and an exact project ID.");
+    const project = matches[0]!;
+    const folder = request.folder ?? (project.folders.length === 1 ? project.folders[0] : undefined);
+    if (!folder || !project.folders.includes(folder)) throw new HostError("Choose one registered project folder explicitly; no folder was added and no thread was created.");
+    const checked = checkFolder(folder);
+    if (!checked.ok || checked.real !== folder) throw new HostError("The registered folder is missing or has changed location. Re-add it through the project UI first.");
+    const id = await this.createThread({ workspaceId: project.id, title: request.title, folders: [{ path: folder, access: "write" }] });
+    // After creation, return the ID even on startup failure, so the user can recover without duplicating it.
+    let messageSent = false;
+    let opened = false;
+    let warning: string | undefined;
+    try {
+      if (request.open || request.message) {
+        const entry = this.ensureLive(id);
+        await entry.started;
+        if (entry.host.getState().agent.phase !== "ready") throw new HostError("The destination agent did not become ready. Open the created thread to retry startup.");
+        if (request.message) {
+          await entry.host.prompt(`[Agent-authored handoff from Pi Desk thread ${sourceId}. Only the following message was transferred; no transcript or permissions were copied.]\n\n${request.message}`);
+          messageSent = true;
+        }
+        if (request.open) {
+          for (const listener of this.navigation) listener(sourceId, id);
+          opened = this.live.get(id)!.viewers > 0;
+        }
+      }
+    } catch (err) {
+      warning = err instanceof Error ? err.message : "The thread was created, but its handoff did not complete.";
+    }
+    return { threadId: id, projectId: project.id, folder, messageSent, opened, ...(warning ? { warning } : {}) };
+  }
+
   renameThread(id: string, title: string): void {
     this.thread(id);
     const next = title.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE_CHARS);
@@ -978,6 +1256,7 @@ export class ThreadHub {
     if (file !== undefined && file.endsWith(".jsonl") && !this.data.threads.some((t) => t.sessionFile === file)) rmSync(file, { force: true });
     rmSync(join(this.options.foldersDir, `${id}.json`), { force: true });
     rmSync(contextFileFor(join(this.options.foldersDir, `${id}.json`)), { force: true });
+    rmSync(join(this.options.stateDir, "outcomes", `${id}.json`), { force: true });
   }
 
   /**

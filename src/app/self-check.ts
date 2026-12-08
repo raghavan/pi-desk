@@ -85,14 +85,15 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
       asked++;
       return folder;
     });
-    // "+ folder" is in the project's panel, which the project's name under the message box opens.
+    // "+ folder" is in the folders panel, which the folder chips under the message box open, in a thread or not.
     await inPage("document.querySelector('.composer-settings .project')?.click()");
     await sleep(200);
     await inPage("document.querySelector('.folder-add')?.click()");
+    const rows = "[...document.querySelectorAll('.folder-row')].map((row) => row.getAttribute('title') ?? '').join(' | ')";
     let chips = "";
     for (let i = 0; i < 50 && !chips.includes("added-folder"); i++) {
       await sleep(100);
-      chips = await inPage<string>("[...document.querySelectorAll('.folder-row')].map((row) => row.getAttribute('title') ?? '').join(' | ')").catch(() => "");
+      chips = await inPage<string>(rows).catch(() => "");
     }
     hooks.answerFolderDialog(null);
     check("Add folder asks the app's dialog once and the chosen folder joins the conversation", asked === 1 && chips.includes("added-folder"), `dialog asked ${asked} time(s); folders: ${chips || "(none)"}`);

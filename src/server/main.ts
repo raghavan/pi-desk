@@ -111,12 +111,14 @@ if (single) {
   const makeHost = (spec: HostSpec): AgentHost =>
     new AgentHost({
       projectDir: spec.projectDir,
+      threadTool: spec.threadTool,
       blobs,
       noFolder: spec.noFolder,
       folderDialog: hasParent(),
       foldersFile: spec.foldersFile,
       folderStore: spec.folderStore,
       readOnlyFolders: spec.readOnlyFolders,
+      grantFolder: spec.grantFolder,
       onFolders: spec.onFolders,
       memory: spec.memory,
       intentNote: spec.intentNote,
@@ -125,7 +127,7 @@ if (single) {
       // A thread resumes its own session and nothing else: never "the folder's last one", which may be another thread's.
       launch: (resumeSessionFile) => {
         const resume = resumeSessionFile ?? spec.sessionFile();
-        return buildPiLaunch({ ephemeral: false, continueLast: false, kbRoot, ...(resume !== undefined ? { resumeSessionFile: resume } : {}) });
+        return buildPiLaunch({ ephemeral: false, continueLast: false, threadTools: true, kbRoot, ...(resume !== undefined ? { resumeSessionFile: resume } : {}) });
       },
     });
   hub = new ThreadHub({
@@ -188,6 +190,8 @@ onParentMessage((message) => {
   try {
     if (hub && purpose === "new-workspace") hub.createWorkspaceFromFolder(message.path);
     else if (hub && purpose.startsWith("workspace:")) hub.addWorkspaceFolder(purpose.slice("workspace:".length), message.path);
+    // A thread's folder is the thread's: added even while its Pi is asleep, with read and write as from the dialog before.
+    else if (hub) hub.grantFolder(threadId ?? hub.front() ?? "", message.path, "write");
     else target?.addFolder(message.path);
   } catch (err) {
     target?.notice("error", err instanceof Error ? err.message : String(err));
