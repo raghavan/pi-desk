@@ -38,8 +38,9 @@ export interface ArtifactDockProps {
  * It is a column beside the conversation, and its left edge can be dragged.
  * Close it (× or ⌘J) and reopen it from the header's artifacts icon;
  * it stays closed, in this and later sessions, until you
- * open it again or Pi saves an artifact, which brings it back showing that
- * artifact (a new video, explainer or not, shows in its place at the top of the list). A thread that has saved nothing
+ * open it again or Pi saves an artifact, which brings it back. A new artifact is
+ * marked as new in the list and does not replace what is open, so a video that is
+ * playing keeps playing; a new video, explainer or not, shows in its place at the top of the list. A thread that has saved nothing
  * and has no intent yet has no panel unless you ask for it.
  *
  * At the top is the thread's intent (`IntentHeader`). When the intent asks for you (Pi changed it, suggests a
@@ -86,9 +87,11 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
           setArtifacts(list);
           if (news.length === 0) return;
           // A video (explainer or not) is not opened or marked: the newest one is the large card at the top of the list.
+          // Any other new artifact is only marked as new. It never replaces what you are looking at, so a video
+          // you are watching keeps playing; a new video brings the list back, with that video on top.
           const cards = news.filter((rel) => list.find((artifact) => artifact.rel === rel)?.content !== "video");
           setFresh((had) => new Set([...had, ...cards]));
-          setOpened(news[0] === cards[0] ? (cards[0] ?? null) : null); // the list is newest first
+          if (cards.length < news.length) setOpened(null);
           setShown("open");
         },
         () => undefined, // no list, no panel: the conversation is unaffected
