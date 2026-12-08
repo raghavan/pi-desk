@@ -11,18 +11,23 @@
  * reader — lives in the server and the page. Java analogy: this is the
  * launcher and the servlet container; the application is deployed into it.
  */
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BrowserWindow, Menu, app, dialog, session, shell } from "electron";
+import { BrowserWindow, Menu, app, dialog, screen, session, shell } from "electron";
 import type { MenuItemConstructorOptions, OpenDialogOptions, Session } from "electron";
+import { resolvePiCli } from "../server/pi-launch.ts";
 import { projectFolderProblem } from "../server/startup.ts";
-import { CHROMIUM_SWITCHES, WEB_PREFERENCES, mayNavigate, mayRequest, parseAppArgs } from "./guards.ts";
+import { CHROMIUM_SWITCHES, WEB_PREFERENCES, helperBinary, mayNavigate, mayRequest, parseAppArgs } from "./guards.ts";
 import { imageDialogOptions, installImagePicker } from "./image-picker.ts";
+import { loadAppState, saveAppState, usablePlace } from "./app-state.ts";
+import type { AppState } from "./app-state.ts";
 import { addRecent, loadRecents, saveRecents } from "./recents.ts";
 import { runSelfCheck } from "./self-check.ts";
 import { ServerStartError, startServer } from "./server-process.ts";
+import { loginShellPath, mergePaths } from "./shell-path.ts";
+import { signInScript } from "./sign-in.ts";
 import type { RunningServer } from "./server-process.ts";
 
 const args = parseAppArgs(process.argv);
@@ -42,6 +47,16 @@ let origin: string | null = null;
 let quitting = false;
 
 const recentsFile = () => join(app.getPath("userData"), "recent-projects.json");
+/** The project and window place to come back to (see `app-state.ts`). The self-check neither reads nor writes it. */
+const appStateFile = () => join(app.getPath("userData"), "app-state.json");
+function rememberApp(change: Partial<AppState>): void {
+  if (checking) return;
+  try {
+    saveAppState(appStateFile(), { ...loadAppState(appStateFile()), ...change });
+  } catch {
+    // Not remembering where you were must not stop the app.
+  }
+}
 /** Where Pi Desk keeps what it remembers. The checks point it at a temporary folder. */
 const stateDirectory = () => process.env["PI_DESK_STATE_DIR"] || app.getPath("userData");
 /** Pi's working folder for conversations that have no project. It stays empty: work happens in folders added later. */
@@ -99,12 +114,15 @@ async function chooseImages(multiple: boolean): Promise<string[]> {
   return result.canceled ? [] : result.filePaths;
 }
 
+const MIN_SIZE = { width: 640, height: 480 };
+
 function createWindow(ses: Session): BrowserWindow {
+  // Where the window was when the app last quit, if that is still on a screen.
+  const place = checking ? null : usablePlace(loadAppState(appStateFile()).window, screen.getAllDisplays().map((display) => display.workArea), MIN_SIZE);
   const window = new BrowserWindow({
-    width: 1280,
-    height: 860,
-    minWidth: 640,
-    minHeight: 480,
+    ...(place ? { x: place.x, y: place.y, width: place.width, height: place.height } : { width: 1280, height: 860 }),
+    minWidth: MIN_SIZE.width,
+    minHeight: MIN_SIZE.height,
     show: false,
     title: "Pi Desk",
     backgroundColor: "#16161a",
@@ -113,6 +131,8 @@ function createWindow(ses: Session): BrowserWindow {
   installImagePicker(window, chooseImages, (line) => appendFileSync(logFile(), `${line}\n`));
   // The window title is ours (the project); the page's <title> does not replace it.
   window.on("page-title-updated", (event) => event.preventDefault());
+  if (place?.maximized) window.maximize();
+  window.on("close", () => rememberApp({ window: { ...window.getNormalBounds(), ...(window.isMaximized() ? { maximized: true } : {}) } }));
   window.on("closed", () => {
     win = null;
   });
@@ -171,6 +191,7 @@ async function openProject(dir: string, noFolder = false): Promise<boolean> {
   withoutProject = noFolder;
   win.setTitle(noFolder ? "Pi Desk" : `${basename(started.projectDir)} — Pi Desk`);
   win.setRepresentedFilename(noFolder ? "" : started.projectDir);
+  rememberApp({ project: noFolder ? null : started.projectDir });
   if (!checking && !noFolder) {
     saveRecents(recentsFile(), addRecent(loadRecents(recentsFile()), started.projectDir));
     buildMenu();
@@ -287,9 +308,31 @@ function buildMenu(): void {
       submenu: [{ role: "reload" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" }],
     },
     { role: "windowMenu" },
-    { role: "help", submenu: [{ label: "Show Server Log in Finder", click: () => shell.showItemInFolder(logFile()) }] },
+    {
+      role: "help",
+      submenu: [
+        { label: "Sign In to a Model Provider…", click: () => void openSignIn() },
+        { type: "separator" },
+        { label: "Show Server Log in Finder", click: () => shell.showItemInFolder(logFile()) },
+      ],
+    },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+/** Open Terminal on Pi's own sign-in, using the Pi inside this app (see `sign-in.ts`). */
+async function openSignIn(): Promise<void> {
+  try {
+    const helper = helperBinary(process.execPath);
+    const node = args.node ?? (helper !== null && existsSync(helper) ? helper : process.execPath);
+    const script = join(app.getPath("temp"), "Pi Desk sign-in.command");
+    writeFileSync(script, signInScript(node, resolvePiCli(), args.node === undefined), { mode: 0o700 });
+    chmodSync(script, 0o700);
+    const problem = await shell.openPath(script); // a .command file opens in Terminal
+    if (problem) report("Could not open Terminal", problem);
+  } catch (err) {
+    report("Could not start the sign-in", String(err));
+  }
 }
 
 // ---- small things -------------------------------------------------------------
@@ -342,6 +385,13 @@ app.on("before-quit", (event) => {
 async function start(): Promise<void> {
   mkdirSync(app.getPath("logs"), { recursive: true });
   writeFileSync(logFile(), `Pi Desk ${app.getVersion()} started ${new Date().toISOString()}\n`);
+  // Opened from the Dock or Finder (no `--node` from the launcher): take the PATH your shell sets up,
+  // so the commands Pi runs find the same tools they would in Terminal. See `shell-path.ts`.
+  if (args.node === undefined) {
+    const fromShell = loginShellPath();
+    if (fromShell !== null) process.env["PATH"] = mergePaths(fromShell, process.env["PATH"]);
+    log(fromShell !== null ? "PATH taken from the login shell.\n" : "Could not read the login shell's PATH; keeping the app's own.\n");
+  }
   if (existsSync(ICON) && !checking) app.dock?.setIcon(ICON);
   buildMenu();
 
@@ -373,9 +423,12 @@ async function start(): Promise<void> {
     const opened = await openProject(args.project);
     if (checking) await finishSelfCheck(opened);
   } else {
-    // Opened without a project (from the Dock or Finder): go straight to a conversation.
-    // No dialog. A folder can be added at any point, from under the message box or the File menu.
-    const opened = await openProject(homeBase(), true);
+    // Opened without a project (from the Dock or Finder): back to the project that was open when the app last
+    // quit, if it is still there; otherwise straight to a conversation. No dialog. A folder can be added at any
+    // point, from under the message box or the File menu.
+    const last = checking ? undefined : loadAppState(appStateFile()).project;
+    const reopen = typeof last === "string" && existsSync(last) && projectFolderProblem(last, homedir()) === null;
+    const opened = (reopen && (await openProject(last))) || (await openProject(homeBase(), true));
     if (checking) await finishSelfCheck(opened);
   }
 }

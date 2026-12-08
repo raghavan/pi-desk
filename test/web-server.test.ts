@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ afterEach(async () => {
   running = null;
 });
 
-async function boot(reader?: { answer(query: Query): Promise<unknown> }) {
+async function boot(reader?: { answer(query: Query): Promise<unknown> }, prefsFile?: string) {
   const clientDir = mkdtempSync(join(tmpdir(), "pi-desk-client-"));
   writeFileSync(join(clientDir, "index.html"), "<!doctype html><title>Pi Desk</title>");
   const spawner = fakeSpawner((child) => {
@@ -34,7 +34,7 @@ async function boot(reader?: { answer(query: Query): Promise<unknown> }) {
   });
   const agent = new AgentHost({ projectDir: "/project", spawn: spawner.spawn, launch: () => ({ command: "pi", args: [], env: {} }), shutdownGraceMs: 20 });
   await agent.start();
-  running = await startWebServer({ port: 0, agent, clientDir, dev: false, token: TOKEN, ...(reader ? { reader } : {}) });
+  running = await startWebServer({ port: 0, agent, clientDir, dev: false, token: TOKEN, ...(reader ? { reader } : {}), ...(prefsFile ? { prefsFile } : {}) });
   const origin = `http://127.0.0.1:${running.port}`;
   return { agent, spawner, origin, port: running.port, cookie: `pidesk_${running.port}=${TOKEN}` };
 }
@@ -117,6 +117,46 @@ describe("web server: who may talk to it", () => {
       req.end();
     });
     expect(res).toBe(405);
+  });
+});
+
+/** POST a JSON body with the given headers. */
+function post(port: number, path: string, body: string, headers: Record<string, string>) {
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path, method: "POST", headers: { "Content-Type": "application/json", ...headers } }, (res) => {
+      let text = "";
+      res.on("data", (c: Buffer) => (text += c.toString()));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: text }));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+describe("web server: the page's view settings", () => {
+  it("keeps them in a file, so they outlive the app and its changing port", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "pi-desk-prefs-")), "ui-prefs.json");
+    const { port, origin, cookie } = await boot(undefined, file);
+    expect(JSON.parse((await get(port, "/prefs", { Cookie: cookie })).body)).toEqual({});
+    const saved = await post(port, "/prefs", JSON.stringify({ key: "pi-desk.sidebar-width", value: "320" }), { Cookie: cookie, Origin: origin });
+    expect(saved.status).toBe(200);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ "pi-desk.sidebar-width": "320" });
+    expect(JSON.parse((await get(port, "/prefs", { Cookie: cookie })).body)).toEqual({ "pi-desk.sidebar-width": "320" });
+    await post(port, "/prefs", JSON.stringify({ key: "pi-desk.sidebar-width", value: null }), { Cookie: cookie, Origin: origin });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({});
+  });
+
+  it("refuses a change without the cookie, from another origin, or outside the rules", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "pi-desk-prefs-")), "ui-prefs.json");
+    const { port, origin, cookie } = await boot(undefined, file);
+    const body = JSON.stringify({ key: "pi-desk.sidebar-width", value: "320" });
+    expect((await post(port, "/prefs", body, { Origin: origin })).status).toBe(401);
+    expect((await post(port, "/prefs", body, { Cookie: cookie, Origin: "http://evil.example.com" })).status).toBe(403);
+    expect((await post(port, "/prefs", JSON.stringify({ key: "other", value: "x" }), { Cookie: cookie, Origin: origin })).status).toBe(400);
+    expect((await post(port, "/prefs", JSON.stringify({ key: "pi-desk.x", value: "y".repeat(500) }), { Cookie: cookie, Origin: origin })).status).toBe(400);
+    expect((await post(port, "/prefs", "x".repeat(5000), { Cookie: cookie, Origin: origin })).status).toBe(413);
+    expect((await get(port, "/prefs", {})).status).toBe(401);
+    expect(existsSync(file)).toBe(false);
   });
 });
 

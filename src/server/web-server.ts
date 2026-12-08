@@ -35,6 +35,7 @@ import type { AgentHost } from "./agent-host.ts";
 import type { BlobStore } from "./blob-store.ts";
 import { KB_MIME, KB_PAGE, kbFile } from "./knowledge.ts";
 import type { ThreadHub } from "./thread-hub.ts";
+import { applyUiPref, readUiPrefs, writeUiPrefs } from "./ui-prefs.ts";
 
 export const BIND_HOST = "127.0.0.1";
 
@@ -62,6 +63,8 @@ export interface WebServerOptions {
    * it is not set (the browser form), the page sends the path.
    */
   chooseFolder?: (purpose?: string) => void;
+  /** The file for the page's small view settings (`/prefs`, see `ui-prefs.ts`). Without it they are not kept. */
+  prefsFile?: string;
 }
 
 /** The one thing the web server needs from the reader service. */
@@ -132,6 +135,11 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       if (!allowedOrigins.has(req.headers.origin ?? "")) return void sendText(res, 403, "Forbidden: unexpected Origin header.");
       return void receiveUpload(req, res, blobs);
     }
+    if (req.method === "POST" && url.pathname === "/prefs") {
+      if (!hasSession(req)) return void sendText(res, 401, "Not signed in to this Pi Desk server.");
+      if (!allowedOrigins.has(req.headers.origin ?? "")) return void sendText(res, 403, "Forbidden: unexpected Origin header.");
+      return void receivePref(req, res, options.prefsFile);
+    }
     if (req.method !== "GET" && req.method !== "HEAD") return void sendText(res, 405, "Method not allowed.");
 
     // One-time token exchange: /?t=<token> sets the cookie and redirects to a
@@ -147,6 +155,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       return void sendText(res, 401, "Pi Desk: open the link printed in the terminal where the server is running.");
     }
 
+    if (url.pathname === "/prefs") return void sendJson(res, 200, options.prefsFile ? readUiPrefs(options.prefsFile) : {});
     if (url.pathname.startsWith("/blob/")) return void serveBlob(blobs, url.pathname.slice("/blob/".length), req, res);
     if (url.pathname.startsWith("/kb/")) return void serveKbFile(options.kbRoot, url.pathname.slice("/kb/".length), req, res);
     if (vite) return void vite(req, res, () => sendText(res, 404, "Not found."));
@@ -732,6 +741,50 @@ function pipeFile(file: string, res: ServerResponse, range?: { start: number; en
   stream.on("error", () => res.destroy());
   res.on("close", () => stream.destroy());
   stream.pipe(res);
+}
+
+const MAX_PREF_BYTES = 4096;
+
+/** One view setting from the page: read the small JSON body, apply it, save. */
+function receivePref(req: IncomingMessage, res: ServerResponse, file: string | undefined): void {
+  let body = "";
+  let refused = false;
+  req.setEncoding("utf8");
+  req.on("data", (chunk: string) => {
+    if (refused) return;
+    body += chunk;
+    if (body.length > MAX_PREF_BYTES) {
+      refused = true;
+      res.setHeader("Connection", "close");
+      sendText(res, 413, "Too large.");
+    }
+  });
+  req.on("error", () => {
+    if (!res.headersSent) sendText(res, 400, "The request was cut off.");
+  });
+  req.on("end", () => {
+    if (refused) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      return sendText(res, 400, "Expected JSON.");
+    }
+    if (file === undefined) return void sendJson(res, 200, {}); // nowhere to keep it: the page carries on without
+    const next = applyUiPref(readUiPrefs(file), parsed);
+    if (typeof next === "string") return sendText(res, 400, next);
+    try {
+      writeUiPrefs(file, next);
+    } catch {
+      return sendText(res, 500, "The setting could not be saved.");
+    }
+    sendJson(res, 200, next);
+  });
+}
+
+function sendJson(res: ServerResponse, status: number, value: unknown): void {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(value));
 }
 
 function sendText(res: ServerResponse, status: number, text: string): void {

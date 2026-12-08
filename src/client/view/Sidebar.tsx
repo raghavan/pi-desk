@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { NO_FOLDER_WORKSPACE, reviewQueue } from "../../shared/hub.ts";
 import type { HubState, ThreadInfo, WorkspaceInfo } from "../../shared/hub.ts";
 import type { Connection } from "../net/connection.ts";
+import { getPref, setPref } from "../net/prefs.ts";
 import { relativeTime } from "../view-model/header.ts";
 import { ACTIVITY_LABEL, THREADS_SHOWN, activityTone, numberedThreads, sidebarGroups, threadWhere, tildePath, visibleThreads } from "../view-model/hub.ts";
 
@@ -28,12 +29,9 @@ const MIN_WIDTH = 200;
 const MAX_WIDTH = 560;
 
 const rememberedWidth = (): number | undefined => {
-  try {
-    const width = Number(localStorage.getItem(WIDTH_KEY));
-    return Number.isFinite(width) && width >= MIN_WIDTH && width <= MAX_WIDTH ? width : undefined;
-  } catch {
-    return undefined; // no storage here: the default width
-  }
+  const saved = getPref(WIDTH_KEY);
+  const width = Number(saved);
+  return saved !== null && Number.isFinite(width) && width >= MIN_WIDTH && width <= MAX_WIDTH ? width : undefined;
 };
 
 /**
@@ -55,12 +53,7 @@ export function Sidebar(props: SidebarProps) {
   const resize = (next: number | undefined) => {
     const width = next === undefined ? undefined : Math.round(Math.min(MAX_WIDTH, Math.max(0, window.innerWidth - 320), Math.max(MIN_WIDTH, next)));
     setWidth(width);
-    try {
-      if (width === undefined) localStorage.removeItem(WIDTH_KEY);
-      else localStorage.setItem(WIDTH_KEY, String(width));
-    } catch {
-      // not remembered, then
-    }
+    setPref(WIDTH_KEY, width === undefined ? null : String(width));
   };
   const endDrag = () => {
     drag.current = null;

@@ -68,6 +68,8 @@ export interface StoredThread {
   queuedAt?: string;
   /** When you last saw or reviewed it. It waits for review while `queuedAt` is later than this. */
   reviewedAt?: string;
+  /** When a window last showed it. The app reopens on the thread shown last, so a restart or an update puts you back where you were. */
+  viewedAt?: string;
   /** What the conversation is for (see `shared/intent.ts`). */
   intent?: ThreadIntent;
 }
@@ -211,6 +213,7 @@ function parseThread(value: unknown): StoredThread | null {
     ...(isTime(value["turnEndedAt"]) ? { turnEndedAt: value["turnEndedAt"] } : {}),
     ...(isTime(value["queuedAt"]) ? { queuedAt: value["queuedAt"] } : {}),
     ...(isTime(value["reviewedAt"]) ? { reviewedAt: value["reviewedAt"] } : {}),
+    ...(isTime(value["viewedAt"]) ? { viewedAt: value["viewedAt"] } : {}),
     ...withIntent(parseIntent(value["intent"])),
   };
 }

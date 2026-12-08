@@ -24,7 +24,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const APP_PATH = join(root, "dist", "mac", "Pi Desk.app");
 const STAMP = join(APP_PATH, "Contents", "Resources", "app", "built.json");
 
-function run(command: string, args: string[]): void {
+export function run(command: string, args: string[]): void {
   const result = spawnSync(command, args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined } });
   if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed:\n${result.stderr.toString() || result.stdout.toString()}`);
 }
@@ -41,7 +41,7 @@ export function appIsCurrent(): boolean {
   }
 }
 
-function makeIcon(resources: string): void {
+export function makeIcon(resources: string): void {
   const png = join(root, "assets", "icon.png");
   if (!existsSync(png)) run(electronBinary as unknown as string, [join(root, "scripts", "render-icon.ts"), png]);
   // An .icns file is a set of sizes; `sips` scales the PNG and `iconutil` packs them. Both come with macOS.
@@ -54,9 +54,14 @@ function makeIcon(resources: string): void {
   run("iconutil", ["-c", "icns", iconset, "-o", join(resources, "pi-desk.icns")]);
 }
 
+/** Electron's own `Electron.app`, which every Pi Desk app starts as a copy of. */
+export function electronAppSource(): string {
+  return join(dirname(electronBinary as unknown as string), "..", "..");
+}
+
 export function buildMacApp(): string {
   if (process.platform !== "darwin") throw new Error("The app bundle can only be built on macOS.");
-  const source = join(dirname(electronBinary as unknown as string), "..", "..");
+  const source = electronAppSource();
   rmSync(APP_PATH, { recursive: true, force: true });
   mkdirSync(dirname(APP_PATH), { recursive: true });
   // `cp -R` keeps the symlinks inside the bundle's frameworks, which a plain file copy would break.

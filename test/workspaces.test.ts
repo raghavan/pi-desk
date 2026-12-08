@@ -756,6 +756,31 @@ describe("the hub: starting", () => {
     await r.hub.stop();
   });
 
+  it("reopens on the thread a window showed last, not only the one that worked last", async () => {
+    const r = rig();
+    const a = dir("a");
+    const b = dir("b");
+    const first = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const older = await r.hub.createThread({ workspaceId: r.hub.state().workspaces[0]!.id, title: "Older", folders: [{ path: a, access: "write" }] });
+    const elsewhere = await r.hub.createThread({ workspaceId: r.hub.createWorkspace("B", [b]), title: "Elsewhere", folders: [{ path: b, access: "write" }] });
+    r.hub.enter(elsewhere);
+    await new Promise((resolve) => setTimeout(resolve, 5)); // a later time stamp
+    r.hub.enter(older);
+    const shownLast = r.store.read().threads.find((t) => t.id === older)?.viewedAt;
+    expect(shownLast).toBeDefined();
+    await r.hub.stop();
+
+    // Started again as from the Dock: the thread shown last, in whichever project.
+    const later = rig();
+    expect(await later.hub.init({ projectDir: join(base, "state", "conversations"), noFolder: true, fresh: false })).toBe(older);
+    // Started for folder a: the thread shown last among a's.
+    expect(await later.hub.init({ projectDir: a, noFolder: false, fresh: false })).toBe(older);
+    // Started for folder b: its own.
+    expect(await later.hub.init({ projectDir: b, noFolder: false, fresh: false })).toBe(elsewhere);
+    expect(first).not.toBe(older);
+    await later.hub.stop();
+  });
+
   it("starts a thread without a folder when there is no conversation yet", async () => {
     const r = rig();
     const none = await r.hub.init({ projectDir: join(base, "state", "conversations"), noFolder: true, fresh: false });

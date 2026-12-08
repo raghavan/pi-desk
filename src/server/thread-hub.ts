@@ -243,14 +243,12 @@ export class ThreadHub {
     await this.importSessions(workspaceId).catch(() => undefined); // without the old sessions there is still a new thread to open
     // Conversations from before this rule that were given a folder are listed under it from now on.
     for (const thread of this.data.threads.filter((t) => !t.archived && t.workspaceId === NO_FOLDER_WORKSPACE && t.extras.length > 0)) this.fileUnderFolder(thread.id);
-    // Started without a folder (the usual launch): the most recent conversation, in whichever project, preferring
-    // one that was used over an empty "New thread". In a folder: that folder's most recent thread.
+    // Started without a folder (the usual launch): the thread a window showed last, in whichever project; failing
+    // that the most recent conversation, preferring one that was used over an empty "New thread". In a folder: the
+    // same, among that folder's threads. So quitting, or installing a new version, puts you back where you were.
     const sorted = this.sorted();
-    const latest = launch.fresh
-      ? undefined
-      : launch.noFolder
-        ? (sorted.find((thread) => thread.used) ?? sorted[0])
-        : sorted.find((thread) => thread.cwd === cwd && thread.workspaceId === workspaceId);
+    const candidates = launch.noFolder ? sorted : sorted.filter((thread) => thread.cwd === cwd && thread.workspaceId === workspaceId);
+    const latest = launch.fresh ? undefined : (lastViewed(candidates) ?? (launch.noFolder ? (candidates.find((thread) => thread.used) ?? candidates[0]) : candidates[0]));
     const id = latest?.id ?? this.addThread({ workspaceId, title: DEFAULT_THREAD_TITLE, titleAuto: true, cwd, extras: [] });
     this.frontId = id;
     // The other workspaces' old sessions are not needed to open the window.
@@ -454,6 +452,7 @@ export class ThreadHub {
     entry.host.refreshPermissions(); // "read anywhere" is one switch for all threads, and may have been set in another
     entry.lastViewed = ++this.clock;
     this.frontId = threadId;
+    this.update(threadId, (thread) => void (thread.viewedAt = new Date().toISOString()));
     this.evict();
     return entry.host;
   }
@@ -1613,4 +1612,11 @@ export class ThreadHub {
   private now(): Date {
     return this.options.now?.() ?? new Date();
   }
+}
+
+/** The thread a window showed most recently, if any was ever shown. */
+function lastViewed(threads: readonly StoredThread[]): StoredThread | undefined {
+  let best: StoredThread | undefined;
+  for (const thread of threads) if (thread.viewedAt !== undefined && (best?.viewedAt === undefined || Date.parse(thread.viewedAt) > Date.parse(best.viewedAt))) best = thread;
+  return best;
 }

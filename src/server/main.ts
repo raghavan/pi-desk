@@ -207,6 +207,7 @@ const serve = (onPort: number) =>
     ...(reader ? { reader } : {}),
     dev: values.dev,
     clientDir: join(repoRoot, "dist", "client"),
+    prefsFile: join(stateDir(), "ui-prefs.json"),
     ...(chooseFolder ? { chooseFolder } : {}),
   });
 const portWasChosen = values.port !== undefined || process.env["PORT"] !== undefined;

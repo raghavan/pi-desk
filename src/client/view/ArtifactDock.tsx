@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ArtifactInfo, ExplainerAnswer, ThreadInfo } from "../../shared/hub.ts";
 import type { Connection } from "../net/connection.ts";
+import { getPref, setPref } from "../net/prefs.ts";
 import { relativeTime } from "../view-model/header.ts";
 import { freshArtifacts, leadVideo } from "../view-model/hub.ts";
 import { ArtifactBody, ArtifactsByContent, kbUrl } from "./Artifacts.tsx";
@@ -11,13 +12,7 @@ import { needsYou } from "../../shared/intent.ts";
 const PANEL_KEY = "pi-desk.artifact-panel";
 
 /** Closed last time? Then it starts closed. Otherwise it is there whenever the thread has something to show. */
-const rememberedClosed = (): boolean => {
-  try {
-    return localStorage.getItem(PANEL_KEY) === "closed";
-  } catch {
-    return false; // no storage here: shown, the default
-  }
-};
+const rememberedClosed = (): boolean => getPref(PANEL_KEY) === "closed";
 
 export interface ArtifactDockProps {
   thread: ThreadInfo;
@@ -61,11 +56,7 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
   const [wanted, setWanted] = useState(false);
   const setShown = useCallback((next: "hidden" | "open") => {
     setShownState(next);
-    try {
-      localStorage.setItem(PANEL_KEY, next === "hidden" ? "closed" : "open");
-    } catch {
-      // not remembered, then
-    }
+    setPref(PANEL_KEY, next === "hidden" ? "closed" : "open");
   }, []);
   const [narrating, setNarrating] = useState(false);
   const known = useRef<ArtifactInfo[] | null>(null);
