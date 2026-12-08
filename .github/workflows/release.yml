@@ -60,6 +60,11 @@ jobs:
 
       - run: npm ci
 
+      # Electron fetches its binary the first time it is used, not during `npm ci`. Do it once here:
+      # otherwise the test files that load Electron all start the download at the same moment and collide.
+      - name: Fetch the Electron binary
+        run: npx --no install-electron
+
       - name: Type-check and test
         run: |
           npm run typecheck
