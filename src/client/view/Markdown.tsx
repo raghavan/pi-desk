@@ -6,6 +6,7 @@ import type { ReaderTarget } from "../state/reader-reducer.ts";
 import { linkifyText, parseRef, resolveRef } from "../view-model/linkify.ts";
 import { useFileLinks } from "../view-model/file-links.ts";
 import type { FileIndex } from "../view-model/linkify.ts";
+import { CopyButton } from "./CopyButton.tsx";
 
 interface Context {
   fileIndex: FileIndex | null;
@@ -52,11 +53,17 @@ function block(token: Tokens.Generic, key: number, ctx: Context): ReactNode {
     }
     case "code": {
       const code = token as Tokens.Code;
+      // The bar sits outside the <pre>, so it stays in place while a long line scrolls.
       return (
-        <pre key={key} className="md-code">
-          {code.lang ? <span className="md-lang">{code.lang}</span> : null}
-          <code>{code.text}</code>
-        </pre>
+        <div key={key} className="md-codeblock">
+          <div className="md-code-bar">
+            {code.lang ? <span className="md-lang">{code.lang}</span> : null}
+            <CopyButton text={code.text} label="Copy code" />
+          </div>
+          <pre className="md-code">
+            <code>{code.text}</code>
+          </pre>
+        </div>
       );
     }
     case "blockquote":

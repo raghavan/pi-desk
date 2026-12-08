@@ -1410,13 +1410,56 @@ button.icon:focus-visible,
   background: none;
 }
 
-.md-lang {
+.md-codeblock {
+  position: relative;
+}
+
+.md > .md-codeblock:last-child pre {
+  margin-bottom: 0;
+}
+
+.md-codeblock .md-code {
+  padding-right: 6.5rem; /* room for the bar, so it never covers the first line */
+}
+
+.md-code-bar {
   position: absolute;
   top: 0.25rem;
-  right: 0.5rem;
+  right: 0.35rem;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  z-index: 1;
+}
+
+.md-lang {
   color: var(--faint);
   font-size: 11px;
   user-select: none;
+}
+
+.copy-button {
+  padding: 0.1rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--faint);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.copy-button:hover,
+.copy-button:focus-visible {
+  color: inherit;
+  border-color: var(--faint);
+}
+
+.artifact-copy {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.5rem;
 }
 
 .md blockquote {

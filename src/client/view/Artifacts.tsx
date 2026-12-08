@@ -7,6 +7,7 @@ import { tildePath } from "../view-model/hub.ts";
 import { FileLink, LinkedText } from "./FileLink.tsx";
 import { Explainer } from "./Explainer.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { CopyButton } from "./CopyButton.tsx";
 
 /** The address of a knowledge base file, for an `<img>` or the explainer's sound. */
 export const kbUrl = (rel: string): string => `/kb/${rel.split("/").map(encodeURIComponent).join("/")}`;
@@ -122,6 +123,11 @@ export function ArtifactBody({ artifact, connection, onNarrate, narrating }: { a
   return (
     <div className="artifact-body">
       {error !== "" && <p className="panel-note panel-error">{error}</p>}
+      {text !== null && (view === "markdown" || view === "text" || (view === "html" && source)) && (
+        <div className="artifact-copy">
+          <CopyButton text={text} label={view === "markdown" ? "Copy as Markdown" : "Copy"} />
+        </div>
+      )}
       {view === "image" && <img className="artifact-image" src={`${kbUrl(rel)}?v=${encodeURIComponent(modified)}`} alt={artifact.title} />}
       {/* biome-ignore lint/a11y/useMediaCaption: the file is the user's own; its captions, if any, are in it */}
       {view === "video" && <video className="explainer-video" src={`${kbUrl(rel)}?v=${encodeURIComponent(modified)}`} controls preload="metadata" />}
