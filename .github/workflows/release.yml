@@ -1,12 +1,19 @@
-# Publishes the Mac app as a GitHub release.
+# Publishes the Mac app as a GitHub release every time something lands on main.
 #
-#   npm version 0.2.0        # sets the version, commits, and tags v0.2.0
-#   git push --follow-tags   # this workflow then builds and publishes it
-#
-# The release carries Pi-Desk-mac-arm64.dmg (what people download) and
-# Pi-Desk-mac-arm64.zip. Their names have no version, so this link always gives
-# the newest build:
+# Each push to main (a merged pull request, or a direct push) is tested, built,
+# checked, and published as its own release, tagged build-<number> and marked
+# "Latest". The files have no version in their names, so this link always
+# gives the newest build that passed:
 #   https://github.com/raghavan/pi-desk/releases/latest/download/Pi-Desk-mac-arm64.dmg  (pii-ok: the public repository's address)
+# A push that fails its tests publishes nothing: the link keeps giving the
+# build before it. When pushes come quickly, only the newest is built.
+#
+# Versions: the app shows "Version <package.json version> (<build number>)" in
+# Pi Desk → About. Change the first part with `npm version minor` (or major,
+# patch) when it means something; the build number goes up by itself.
+#
+# Old builds: only the newest KEEP_BUILDS build releases are kept; older ones
+# are deleted, with their tags. Releases tagged any other way are left alone.
 #
 # Signing (optional). Without these secrets the app is signed ad hoc and macOS
 # asks people to confirm it the first time they open it. With them it is
@@ -19,11 +26,20 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  # Run it by hand from the Actions tab. On main it publishes; on another branch it only keeps the build as a download.
   workflow_dispatch:
 
 permissions:
   contents: write
+
+# A newer push to main replaces a build still running for an older one.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KEEP_BUILDS: 10
 
 jobs:
   mac:
@@ -36,15 +52,6 @@ jobs:
         with:
           node-version: 24
           cache: npm
-
-      - name: Check the tag matches package.json
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          version=$(node -p "require('./package.json').version")
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "The tag is $GITHUB_REF_NAME but package.json says $version. Use: npm version <version>"
-            exit 1
-          fi
 
       - run: npm ci
 
@@ -67,11 +74,13 @@ jobs:
           security unlock-keychain -p "$password" "$keychain"
           security import "$RUNNER_TEMP/cert.p12" -P "$MAC_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
           security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain"
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          # Add ours to the search list, keeping the ones there (xargs reads their quoted paths).
+          security list-keychains -d user | xargs security list-keychains -d user -s "$keychain"
           rm "$RUNNER_TEMP/cert.p12"
 
       - name: Build the app
         env:
+          PI_DESK_BUILD: ${{ github.run_number }}
           PI_DESK_SIGN_IDENTITY: ${{ secrets.PI_DESK_SIGN_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -81,17 +90,32 @@ jobs:
       - name: Check the built app works on its own
         run: npm run app:check -- --release
 
-      - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Publish it as the latest release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ github.run_number }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh release create "build-$BUILD" \
+            dist/release/Pi-Desk-mac-arm64.dmg dist/release/Pi-Desk-mac-arm64.zip \
+            --target "$GITHUB_SHA" --latest \
+            --title "Pi Desk $version (build $BUILD)" --generate-notes
+
+      - name: Delete old builds
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            dist/release/Pi-Desk-mac-arm64.dmg dist/release/Pi-Desk-mac-arm64.zip \
-            --title "Pi Desk ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release list --limit 200 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | test("^build-[0-9]+$"))] | sort_by(.createdAt) | reverse | .[(env.KEEP_BUILDS | tonumber):] | .[].tagName' |
+          while read -r tag; do
+            echo "Deleting $tag"
+            gh release delete "$tag" --cleanup-tag --yes
+          done
 
-      - name: Keep the build (manual runs)
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      - name: Keep the build (runs on other branches)
+        if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: pi-desk-mac

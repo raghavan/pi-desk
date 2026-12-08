@@ -13,6 +13,10 @@
  * form `releases/latest/download/Pi-Desk-mac-arm64.dmg` then always gives
  * the newest build, so the link you share never changes.
  *
+ * `PI_DESK_BUILD=<number>` (the release workflow sets it) is the build number:
+ * Pi Desk → About then shows "Version 0.1.0 (42)", so people can tell which
+ * build they have. Without it the build number is the version.
+ *
  * What goes inside `Contents/Resources/app`:
  *   src/ (all but the browser UI's sources), dist/client (the built UI),
  *   assets/icon.png, and the packages the server and Pi load at run time.
@@ -156,6 +160,8 @@ export function buildRelease(): { app: string; dmg: string; zip: string; notariz
   if (process.platform !== "darwin") throw new Error("The Mac app can only be built on macOS.");
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Manifest;
   const arch = process.arch;
+  const build = process.env["PI_DESK_BUILD"];
+  if (build !== undefined && !/^[0-9]+$/.test(build)) throw new Error(`PI_DESK_BUILD must be a number, not "${build}".`);
 
   console.log("  Building the UI…");
   const vite = spawnSync(process.execPath, [join(root, "node_modules", "vite", "bin", "vite.js"), "build", "--logLevel", "warn"], { cwd: root, stdio: "inherit" });
@@ -176,7 +182,7 @@ export function buildRelease(): { app: string; dmg: string; zip: string; notariz
     ["CFBundleIdentifier", BUNDLE_ID],
     ["CFBundleIconFile", "pi-desk.icns"],
     ["CFBundleShortVersionString", manifest.version],
-    ["CFBundleVersion", manifest.version],
+    ["CFBundleVersion", build ?? manifest.version],
   ] as const) {
     run("plutil", ["-replace", key, "-string", value, plist]);
   }
@@ -184,7 +190,7 @@ export function buildRelease(): { app: string; dmg: string; zip: string; notariz
   console.log("  Copying Pi Desk…");
   const appDir = join(resources, "app");
   mkdirSync(appDir);
-  writeFileSync(join(appDir, "package.json"), `${JSON.stringify({ name: "pi-desk", productName: "Pi Desk", version: manifest.version, main: "main.js", type: "module" }, null, 2)}\n`);
+  writeFileSync(join(appDir, "package.json"), `${JSON.stringify({ name: "pi-desk", productName: "Pi Desk", version: build === undefined ? manifest.version : `${manifest.version}+build.${build}`, main: "main.js", type: "module" }, null, 2)}\n`);
   writeFileSync(join(appDir, "main.js"), `// Written by scripts/make-release.ts.\nawait import("./src/app/main.ts");\n`);
   for (const dir of SOURCE_DIRS) cpSync(join(root, "src", dir), join(appDir, "src", dir), { recursive: true });
   cpSync(join(root, "dist", "client"), join(appDir, "dist", "client"), { recursive: true });
