@@ -1,0 +1,4 @@
+# Labels of our own runner (see .github/workflows/release.yml, "Where it runs").
+self-hosted-runner:
+  labels:
+    - pi-desk

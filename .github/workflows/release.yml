@@ -14,13 +14,22 @@
 # nothing is committed back. To start a new line, set it in package.json
 # (`npm version minor` or `major`): the next build is exactly that version.
 #
-# Signing (optional). Without these secrets the app is signed ad hoc and macOS
-# asks people to confirm it the first time they open it. With them it is
-# signed with your Developer ID and notarized by Apple:
-#   MAC_CERT_P12_BASE64     the "Developer ID Application" certificate and key, exported as .p12, base64-encoded
-#   MAC_CERT_PASSWORD       the .p12's password
+# Where it runs: on the maintainer's own Mac, through a self-hosted runner
+# (labels: self-hosted, macOS, ARM64, pi-desk), not on GitHub's machines, which
+# were too scarce to rely on. A build waits while that Mac is asleep or off.
+#
+# SAFETY: this repository is public. Anything a workflow runs on that runner
+# runs on a real machine with its owner's rights. This workflow is started only
+# by a push to main or by hand, both of which need write access. Never add a
+# `pull_request` (or `pull_request_target`) trigger to a workflow that uses
+# this runner: a stranger's pull request could then run code on that Mac.
+#
+# Signing (optional). Without these the app is signed ad hoc and macOS asks
+# people to confirm it the first time they open it. With a "Developer ID
+# Application" certificate in the runner Mac's login keychain, set the secret
 #   PI_DESK_SIGN_IDENTITY   e.g. "Developer ID Application: Your Name (TEAMID)"
-#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   for notarization (an app-specific password)
+# to sign with it, and for notarization by Apple also
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   (an app-specific password)
 name: Release
 
 on:
@@ -39,7 +48,7 @@ concurrency:
 
 jobs:
   mac:
-    runs-on: macos-15 # Apple silicon
+    runs-on: [self-hosted, macOS, ARM64, pi-desk] # see "Where it runs" above
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -55,24 +64,6 @@ jobs:
         run: |
           npm run typecheck
           npm test
-
-      - name: Put the signing certificate in a keychain
-        env:
-          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
-          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
-        if: env.MAC_CERT_P12_BASE64 != ''
-        run: |
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          password=$(openssl rand -hex 16)
-          echo "$MAC_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          security import "$RUNNER_TEMP/cert.p12" -P "$MAC_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
-          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain"
-          # Add ours to the search list, keeping the ones there (xargs reads their quoted paths).
-          security list-keychains -d user | xargs security list-keychains -d user -s "$keychain"
-          rm "$RUNNER_TEMP/cert.p12"
 
       - name: Decide the version
         id: version
