@@ -225,6 +225,7 @@ function attachClient(ws: WebSocket, options: WebServerOptions): void {
   };
 
   let stopHub: () => void = () => undefined;
+  let stopNavigation: () => void = () => undefined;
   if (hub) {
     const front = hub.front();
     try {
@@ -242,12 +243,16 @@ function attachClient(ws: WebSocket, options: WebServerOptions): void {
       stopState();
       stopOutcome();
     };
+    stopNavigation = hub.onNavigate((source, target) => {
+      if (!closed && threadId === source) show(target);
+    });
   } else if (agent) listen(agent);
 
   const close = () => {
     closed = true;
     unsubscribe();
     stopHub();
+    stopNavigation();
     if (hub && threadId !== null) hub.leave(threadId);
     threadId = null;
     unsubscribe = () => undefined;

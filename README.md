@@ -62,6 +62,8 @@ A branch that exists only on a remote is started from the remote's commits and t
 server with the repository's hooks and file-system monitor switched off and with no network, because Pi can
 write to a repository's `.git` folder and the server is not behind the permission gate.
 
+**Agent-requested handoffs:** ask Pi to start a thread in another project. `list_projects` lists registered project IDs, names and folders (at most 100 projects / 40 KB); `start_thread` takes a project ID or exact unique name, title, optional message and `open` (default true). For a multi-folder project, it requires one explicit registered working folder. It asks for one-time confirmation showing the handoff before creating anything. The optional message starts the destination agent and is labeled agent-authored; no transcript, source folders, session grants or permission settings are copied. The new thread uses that one destination folder and its normal project/global permissions. Only pages still showing the source thread switch; other pages stay where they are. A startup failure returns the created thread ID and a warning rather than pretending the handoff succeeded. These tools are available in hub-backed sessions after restarting their Pi process; single-session/demo hosts do not offer them.
+
 **The row under the message box** has the project's name on the left. Click it for the thread's folders: Pi's
 working folder first (with its branch when it is a worktree), then the added folders. Pi reads and changes
 files in them without asking. An added folder has a **read only** switch, which can be flipped at any time,

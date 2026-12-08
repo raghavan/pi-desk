@@ -21,6 +21,8 @@
  * idle-eviction policy, in front of a small repository.
  */
 import { randomBytes } from "node:crypto";
+import { parseThreadToolRequest } from "../shared/thread-tool-wire.ts";
+import type { ThreadToolRequest } from "../shared/thread-tool-wire.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, rmdirSync, statSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { MAX_FOLDERS, checkFolder } from "../pi-extension/folder-list.ts";
@@ -65,6 +67,7 @@ import { WorktreeError, addWorktree, changedFiles, currentBranch, folderFacts, w
 /** What the hub needs to build one thread's `AgentHost`. `main.ts` turns this into the real thing; tests into a scripted one. */
 export interface HostSpec {
   threadId: string;
+  threadTool: (request: ThreadToolRequest) => Promise<unknown>;
   /** Pi's working folder. */
   projectDir: string;
   /** `projectDir` is Pi Desk's own empty folder: the thread has no folder of its own. */
@@ -117,6 +120,7 @@ export interface HubOptions {
 const GRACE_AFTER_LEAVING_MS = 5_000;
 
 interface Live {
+  started: Promise<void>;
   /** When the last page stopped showing it (0 while one does, or none ever did). */
   leftAt: number;
   host: AgentHost;
@@ -195,6 +199,7 @@ export class ThreadHub {
   private data: StoreData;
   private readonly live = new Map<string, Live>();
   private readonly listeners = new Set<(hub: HubState) => void>();
+  private readonly navigation = new Set<(source: string, target: string) => void>();
   private readonly narrating = new Set<string>();
   /** Threads whose Pi is being stopped. A thread is not started again until its old Pi is gone: two on one session file would corrupt it. */
   /** Topics promised to threads that are still being made (their worktrees take a moment), as `<project>/<topic>`. */
@@ -291,6 +296,12 @@ export class ThreadHub {
   subscribe(listener: (hub: HubState) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Only pages still viewing the source follow an agent-requested handoff. */
+  onNavigate(listener: (source: string, target: string) => void): () => void {
+    this.navigation.add(listener);
+    return () => this.navigation.delete(listener);
   }
 
   /** The thread a newly connected page shows. */
@@ -468,6 +479,7 @@ export class ThreadHub {
     const reader = this.options.makeReader?.(cwd) ?? null;
     const host = this.options.makeHost({
       threadId,
+      threadTool: (request) => this.runThreadTool(threadId, request),
       projectDir: cwd,
       noFolder,
       // All threads' lists in one folder, which every gate seals: a thread's commands cannot rewrite another thread's list.
@@ -480,7 +492,7 @@ export class ThreadHub {
       memory: () => this.memoryPaths(threadId),
       sessionFile: () => this.data.threads.find((t) => t.id === threadId)?.sessionFile,
     });
-    const entry: Live = { host, reader, unsubscribe: () => undefined, activity: "starting", viewers: 0, leftAt: 0, lastViewed: ++this.clock };
+    const entry: Live = { host, reader, started: Promise.resolve(), unsubscribe: () => undefined, activity: "starting", viewers: 0, leftAt: 0, lastViewed: ++this.clock };
     this.live.set(threadId, entry);
     const { unsubscribe } = host.subscribe((msg) => {
       if (msg.kind !== "action" || this.live.get(threadId) !== entry) return;
@@ -495,7 +507,7 @@ export class ThreadHub {
     // Pi starts a new session when the one it is told to resume is not there. For a thread that was used, say so:
     // an empty conversation under the old title would look as if everything said in it was gone for good.
     const lost = thread.used && thread.sessionFile !== undefined && !existsSync(thread.sessionFile) ? thread.sessionFile : null;
-    void host.start().then(() => {
+    entry.started = host.start().then(() => {
       if (lost !== null && host.getState().agent.phase === "ready") host.notice("warning", `The session file of this thread was not found (${lost}), so this is a new, empty session. If the file comes back, it appears as a thread of its own.`);
     });
     this.emit();
@@ -1088,6 +1100,57 @@ export class ThreadHub {
       ...(primary?.worktree ? { worktree: primary.worktree } : {}),
       extras: folders.filter((folder) => folder !== primary),
     });
+  }
+
+  /** Model-facing operations: existing projects only; never inherit the source's folders or grants. */
+  async runThreadTool(sourceId: string, input: ThreadToolRequest): Promise<unknown> {
+    const request = parseThreadToolRequest(input);
+    if (!request) throw new HostError("Invalid thread operation.");
+    if (this.stopped) throw new HostError("Pi Desk is shutting down.");
+    this.refresh();
+    this.thread(sourceId);
+    if (request.action === "list") {
+      const projects: Array<{ id: string; name: string; folders: string[] }> = [];
+      let bytes = 0;
+      for (const { id, name, folders } of this.data.workspaces.slice(0, 100)) {
+        const project = { id, name, folders };
+        bytes += Buffer.byteLength(JSON.stringify(project));
+        if (bytes > 40000) break;
+        projects.push(project);
+      }
+      return { projects, truncated: this.data.workspaces.length > projects.length };
+    }
+    const byId = this.data.workspaces.find((w) => w.id === request.project);
+    const matches = byId ? [byId] : this.data.workspaces.filter((w) => w.name.toLowerCase() === request.project.toLowerCase());
+    if (matches.length !== 1) throw new HostError("Project not found or name is ambiguous. Use list_projects and an exact project ID.");
+    const project = matches[0]!;
+    const folder = request.folder ?? (project.folders.length === 1 ? project.folders[0] : undefined);
+    if (!folder || !project.folders.includes(folder)) throw new HostError("Choose one registered project folder explicitly; no folder was added and no thread was created.");
+    const checked = checkFolder(folder);
+    if (!checked.ok || checked.real !== folder) throw new HostError("The registered folder is missing or has changed location. Re-add it through the project UI first.");
+    const id = await this.createThread({ workspaceId: project.id, title: request.title, folders: [{ path: folder, access: "write" }] });
+    // After creation, return the ID even on startup failure, so the user can recover without duplicating it.
+    let messageSent = false;
+    let opened = false;
+    let warning: string | undefined;
+    try {
+      if (request.open || request.message) {
+        const entry = this.ensureLive(id);
+        await entry.started;
+        if (entry.host.getState().agent.phase !== "ready") throw new HostError("The destination agent did not become ready. Open the created thread to retry startup.");
+        if (request.message) {
+          await entry.host.prompt(`[Agent-authored handoff from Pi Desk thread ${sourceId}. Only the following message was transferred; no transcript or permissions were copied.]\n\n${request.message}`);
+          messageSent = true;
+        }
+        if (request.open) {
+          for (const listener of this.navigation) listener(sourceId, id);
+          opened = this.live.get(id)!.viewers > 0;
+        }
+      }
+    } catch (err) {
+      warning = err instanceof Error ? err.message : "The thread was created, but its handoff did not complete.";
+    }
+    return { threadId: id, projectId: project.id, folder, messageSent, opened, ...(warning ? { warning } : {}) };
   }
 
   renameThread(id: string, title: string): void {
