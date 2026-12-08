@@ -614,7 +614,8 @@ Publishing is automatic. Every push to `main`, including a merged pull request, 
 [release workflow](.github/workflows/release.yml). It tests, builds and checks the app, then publishes it
 as the next version, tagged `v<version>` and marked **Latest**. The file is always named
 `Pi-Desk-mac-arm64.dmg`, so the download link at the top always gives the newest build that passed.
-A push whose tests fail publishes nothing, and the link keeps giving the build before it.
+A push whose tests fail publishes nothing, and the link keeps giving the build before it. Neither does a
+push that only changes documentation (Markdown files, the README's artwork) or the workflow itself.
 
 - **Versions** go up by themselves, one patch at a time: after 3.1.5 comes 3.1.6
   ([scripts/next-version.ts](scripts/next-version.ts)). The version is stamped into the app when it is built;

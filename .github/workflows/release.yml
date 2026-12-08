@@ -8,6 +8,10 @@
 # A push that fails its tests publishes nothing: the link keeps giving the
 # build before it. When pushes come quickly, only the newest is built.
 #
+# A push that changes nothing in the app publishes nothing either: see
+# `paths-ignore` below. That covers documentation and this folder. To try a
+# change to this workflow, run it by hand from the Actions tab.
+#
 # Versions go up by themselves, one patch at a time, from the last release:
 # after v3.1.4 comes 3.1.5, then 3.1.6 (scripts/next-version.ts). The version
 # is stamped into the app when it is built and shows in Pi Desk → About;
@@ -35,6 +39,13 @@ name: Release
 on:
   push:
     branches: [main]
+    # Skipped when every file in the push is one of these: none of them is part of the app.
+    # (assets/icon.png is the app's icon and is not listed; assets/pi-logo.webp is the README's artwork.)
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - "assets/pi-logo.webp"
+      - ".github/**"
   # Run it by hand from the Actions tab. On main it publishes; on another branch it only keeps the build as a download.
   workflow_dispatch:
 
