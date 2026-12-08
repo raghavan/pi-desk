@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KB_ROOT_ENV } from "../pi-extension/kb-tools.ts";
-import { ALLOWED_TOOLS, KB_TOOLS } from "../pi-extension/policy.ts";
+import { ALLOWED_TOOLS, DESK_TOOLS, KB_TOOLS } from "../pi-extension/policy.ts";
 
 export interface PiLaunch {
   command: string;
@@ -54,7 +54,7 @@ const PERMISSION_GATE = fileURLToPath(new URL("../pi-extension/permission-gate.t
  * model is offered, it does not make hostile code safe to run.
  */
 function safetyArgs(kb: boolean): string[] {
-  return ["--tools", [...ALLOWED_TOOLS, ...(kb ? KB_TOOLS : [])].join(","), "--no-mcp", "--no-extensions", "--no-approve", "--no-themes", "--extension", PERMISSION_GATE];
+  return ["--tools", [...ALLOWED_TOOLS, ...DESK_TOOLS, ...(kb ? KB_TOOLS : [])].join(","), "--no-mcp", "--no-extensions", "--no-approve", "--no-themes", "--extension", PERMISSION_GATE];
 }
 
 /** Path of the `pi` CLI inside the locally installed, version-pinned package. */

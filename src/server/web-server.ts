@@ -490,6 +490,11 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
       case "branch_thread":
         context.show(await needHub().branchThread(msg.threadId));
         break;
+      case "intent_action": {
+        const child = await needHub().intentAction(msg.threadId, msg.intent);
+        if (child !== undefined) context.show(child);
+        break;
+      }
       case "mark_reviewed":
         needHub().markReviewed(msg.threadId);
         break;

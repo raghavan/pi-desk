@@ -13,6 +13,8 @@
  */
 import { BlobStore } from "./blob-store.ts";
 import { MODEL_CHANGED_STATUS } from "../shared/model-fallback.ts";
+import { INTENT_STATUS_KEY, decodeIntentCall } from "../shared/intent.ts";
+import type { IntentCall } from "../shared/intent.ts";
 import { DECISION_STATUS_KEY, DEFAULT_CHOICES, GATE_READY, GATE_STATUS_KEY, decodeAsk, decodeDecision } from "../shared/permission-wire.ts";
 import type { PermissionChoice, PermissionMode, RuleScope } from "../shared/permission-wire.ts";
 import type { PiRecord, RpcExtensionUIRequest, RpcSessionState } from "../shared/pi-records.ts";
@@ -78,6 +80,10 @@ export interface AgentHostOptions {
   permissionsFile?: string;
   /** Can commands be run with the internet off on this machine? Default: whether macOS's sandbox is there. */
   canSandbox?: boolean;
+  /** What Pi is told about the thread's intent, asked before each prompt (`formatIntentNote`). Default: nothing. */
+  intentNote?: () => string;
+  /** Pi called `set_intent` (see `intent-tool.ts`). */
+  onIntent?: (call: IntentCall) => void;
 }
 
 /** How much of a session's first message is sent to the browser as a reminder of what it was about. */
@@ -253,7 +259,10 @@ export class AgentHost {
     const memoryKey = memory.work === undefined && memory.notes === undefined ? "" : JSON.stringify([memory.work ?? null, memory.notes ?? null]);
     const tellMemory = memoryKey !== this.memoryTold; // also when it had one and has none now
     const memoryNote = tellMemory ? formatMemoryNote(memory, "", true) : "";
-    const note = tell ? formatFolderNote(this.state.folders, memoryNote) : memoryNote;
+    const folderNote = tell ? formatFolderNote(this.state.folders, memoryNote) : memoryNote;
+    // And what the thread is for, with every prompt: Pi keeps it current (`shared/intent.ts`).
+    const intentNote = this.options.intentNote?.() ?? "";
+    const note = [folderNote, intentNote].filter((part) => part !== "").join("\n\n");
     // The note is not put into what you typed: it is left for the gate, which hands it to Pi as a context
     // message when the run starts (`prompt-context.ts`). The prompt goes to Pi exactly as written. A note
     // is always written, "" when there is nothing to say, so no older one can be handed over by mistake.
@@ -702,6 +711,9 @@ export class AgentHost {
           for (const wake of this.gateWaiters.splice(0)) wake();
         } else if (request.statusKey === MODEL_CHANGED_STATUS) {
           void this.refreshSession(pi).catch(() => { /* Best effort; next session refresh also updates the picker. */ });
+        } else if (request.statusKey === INTENT_STATUS_KEY) {
+          const call = decodeIntentCall(request.statusText);
+          if (call) this.options.onIntent?.(call);
         } else if (request.statusKey === DECISION_STATUS_KEY) {
           const report = decodeDecision(request.statusText);
           if (report) this.dispatch({ type: "tool_permission", toolCallId: report.toolCallId, decision: report.decision });

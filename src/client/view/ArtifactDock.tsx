@@ -5,6 +5,8 @@ import { relativeTime } from "../view-model/header.ts";
 import { freshArtifacts, leadVideo } from "../view-model/hub.ts";
 import { ArtifactBody, ArtifactsByContent, kbUrl } from "./Artifacts.tsx";
 import { Explainer } from "./Explainer.tsx";
+import { IntentHeader } from "./IntentHeader.tsx";
+import { needsYou } from "../../shared/intent.ts";
 
 const PANEL_KEY = "pi-desk.artifact-panel";
 
@@ -24,6 +26,8 @@ export interface ArtifactDockProps {
   signal: string;
   /** Changes when the user asks for the panel (⌘J): shown if hidden, hidden if shown. */
   toggleSignal: number;
+  /** Your messages in the thread so far (the intent's rules count in them). */
+  turn: number;
   onStatus: (status: { open: boolean; count: number; fresh: number }) => void;
 }
 
@@ -40,10 +44,13 @@ export interface ArtifactDockProps {
  * Close it (× or ⌘J) and reopen it from the header's artifacts icon;
  * it stays closed, in this and later sessions, until you
  * open it again or Pi saves an artifact, which brings it back showing that
- * artifact (a new video, explainer or not, shows in its place at the top of the list). A thread that has saved nothing has no panel unless you ask for
- * it.
+ * artifact (a new video, explainer or not, shows in its place at the top of the list). A thread that has saved nothing
+ * and has no intent yet has no panel unless you ask for it.
+ *
+ * At the top is the thread's intent (`IntentHeader`). When the intent asks for you (Pi changed it, suggests a
+ * change to yours, or has a question) the panel opens to show it, as it does for a new artifact.
  */
-export function ArtifactDock({ thread, connection, signal, toggleSignal, onStatus }: ArtifactDockProps) {
+export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, onStatus }: ArtifactDockProps) {
   const [artifacts, setArtifacts] = useState<ArtifactInfo[] | null>(null);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   /** The artifact opened in the panel, by its `rel`; null is the list. */
@@ -108,10 +115,10 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, onStatu
   useEffect(() => {
     if (asked.current === toggleSignal) return;
     asked.current = toggleSignal;
-    const visible = shown === "open" && ((artifacts?.length ?? 0) > 0 || wanted);
+    const visible = shown === "open" && ((artifacts?.length ?? 0) > 0 || wanted || (thread.intent?.text ?? "") !== "");
     setWanted(!visible);
     setShown(visible ? "hidden" : "open");
-  }, [toggleSignal, shown, setShown, artifacts, wanted]);
+  }, [toggleSignal, shown, setShown, artifacts, wanted, thread.intent]);
 
   const pick = (rel: string) => {
     setOpened(rel);
@@ -143,7 +150,20 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, onStatu
   const current = opened === null ? undefined : list.find((artifact) => artifact.rel === opened);
   const now = Date.now();
 
-  const visible = shown === "open" && (list.length > 0 || wanted);
+  // The intent asks for you (Pi changed it, suggests a change, or has a question): the panel opens to show it,
+  // once for each thing asked, as it does for a new artifact.
+  const asks = needsYou(thread.intent);
+  const askKey = asks === null ? null : `${thread.id}:${asks}:${thread.intent?.question?.turn ?? thread.intent?.changed?.turn ?? thread.intent?.suggestion?.turn ?? 0}`;
+  const shownFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (askKey === null || shownFor.current === askKey) return;
+    shownFor.current = askKey;
+    setShown("open");
+  }, [askKey, setShown]);
+
+  // An intent is something to show too, so a thread that has one has the panel unless you closed it.
+  const hasIntent = thread.intent !== undefined && thread.intent.text !== "";
+  const visible = shown === "open" && (list.length > 0 || wanted || asks !== null || hasIntent);
   useEffect(() => {
     onStatus({ open: visible, count: list.length, fresh: fresh.size });
   }, [onStatus, visible, list.length, fresh.size]);
@@ -192,13 +212,13 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, onStatu
           <h2>
             Artifacts <span className="dock-count">{list.length}</span>
           </h2>
-          <p className="dock-sub">Explainers, diagrams and files Pi saved in this thread</p>
         </div>
         <span className="spacer" />
         <button type="button" className="dock-button" onClick={() => setShown("hidden")} aria-label="Hide the artifacts panel" title="Hide (⌘J)">
           ×
         </button>
       </div>
+      <IntentHeader thread={thread} connection={connection} turn={turn} artifacts={list.length} />
       {list.length === 0 ? (
         <p className="dock-empty">
           Nothing saved yet. Ask for an explainer or a diagram below the conversation, or save a snapshot: it appears here as it is saved.

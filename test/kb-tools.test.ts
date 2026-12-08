@@ -138,10 +138,10 @@ describe("the two tools in Pi", () => {
   it("are offered to Pi only when the server has a knowledge base, which it is then told the place of", () => {
     const tools = (launch: { args: string[] }) => launch.args[launch.args.indexOf("--tools") + 1];
     const without = buildPiLaunch({ ephemeral: true });
-    expect(tools(without)).toBe("read,ls,grep,find,write,edit,bash");
+    expect(tools(without)).toBe("read,ls,grep,find,write,edit,bash,set_intent");
     expect(without.env[KB_ROOT_ENV]).toBeUndefined();
     const withKb = buildPiLaunch({ ephemeral: true, kbRoot: root });
-    expect(tools(withKb)).toBe("read,ls,grep,find,write,edit,bash,kb_search,kb_read");
+    expect(tools(withKb)).toBe("read,ls,grep,find,write,edit,bash,set_intent,kb_search,kb_read");
     expect(withKb.env[KB_ROOT_ENV]).toBe(root);
   });
 });

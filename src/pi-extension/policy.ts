@@ -85,6 +85,12 @@ export const ALLOWED_TOOLS: readonly string[] = Object.keys(TOOL_RULES);
  */
 export const KB_TOOLS: readonly string[] = ["kb_search", "kb_read"];
 
+/**
+ * Pi Desk's own tools (`intent-tool.ts`): they only report to Pi Desk and touch no file, command or network,
+ * so they run without a question. Always offered.
+ */
+export const DESK_TOOLS: readonly string[] = ["set_intent"];
+
 /** A standing permission for the rest of the session. */
 export type Grant =
   /** One exact shell command, character for character. */
@@ -132,7 +138,7 @@ export interface PolicyEnv {
 }
 
 export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grants: ReadonlySet<string>): Verdict {
-  if (KB_TOOLS.includes(toolName)) return { action: "allow", standing: false };
+  if (KB_TOOLS.includes(toolName) || DESK_TOOLS.includes(toolName)) return { action: "allow", standing: false };
   const rule = Object.hasOwn(TOOL_RULES, toolName) ? TOOL_RULES[toolName] : undefined;
   if (!rule) return block(`The "${toolName}" tool is not enabled. Tools that may run: ${ALLOWED_TOOLS.join(", ")}.`);
   const args = isRecord(input) ? input : {};
