@@ -484,7 +484,9 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
         event.preventDefault();
         const offered = question.choices ?? DEFAULT_CHOICES;
         const lasting = offered.find((choice) => choice === "session" || choice === "project");
-        const choice = event.key !== "Enter" ? "deny" : event.shiftKey ? lasting : "once";
+        // A folder question has no "once": ⌘↵ allows the folder.
+        const allow = offered.includes("once") ? "once" : offered.includes("folder") ? "folder" : undefined;
+        const choice = event.key !== "Enter" ? "deny" : event.shiftKey ? lasting : allow;
         if (choice !== undefined) connection.answerPermission(question.requestId, choice);
       } else if (command && !event.shiftKey && event.key.toLowerCase() === "j" && chrome?.thread) {
         event.preventDefault();

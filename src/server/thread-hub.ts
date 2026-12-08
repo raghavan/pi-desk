@@ -68,7 +68,7 @@ export interface HostSpec {
   noFolder: boolean;
   /** The file through which this thread's gate learns its folders. Each thread has its own. */
   foldersFile: string;
-  folderStore: { load(sessionId: string): string[]; save(sessionId: string, folders: readonly string[]): void };
+  folderStore: { load(sessionId: string): string[]; save(sessionId: string, folders: readonly string[], readOnly?: readonly string[]): void };
   /** Which of these folders (real paths) Pi may only read. */
   readOnlyFolders: (folders: readonly string[]) => readonly string[];
   onFolders: (folders: readonly string[]) => void;
@@ -443,7 +443,7 @@ export class ThreadHub {
       // All threads' lists in one folder, which every gate seals: a thread's commands cannot rewrite another thread's list.
       foldersFile: join(this.options.foldersDir, `${threadId}.json`),
       // The thread, not the session, owns the list: whichever session the thread has gets the thread's folders.
-      folderStore: { load: () => this.hostFolders(threadId), save: (_session, folders) => this.onHostFolders(threadId, folders) },
+      folderStore: { load: () => this.hostFolders(threadId), save: (_session, folders, readOnly) => this.onHostFolders(threadId, folders, readOnly) },
       readOnlyFolders: (folders) => this.readOnlyFolders(threadId, folders),
       onFolders: (folders) => reader?.setFolders(folders),
       memory: () => this.memoryPaths(threadId),
@@ -600,7 +600,7 @@ export class ThreadHub {
   }
 
   /** The host's list changed because a folder was added or removed in the header. */
-  private onHostFolders(threadId: string, folders: readonly string[]): void {
+  private onHostFolders(threadId: string, folders: readonly string[], readOnly: readonly string[] = []): void {
     this.update(threadId, (thread) => {
       const kb = new Set(this.kbFolders(thread).map((folder) => folder.path));
       // Nothing in the knowledge base becomes a folder "you added" by this route. Its folders are given by the
@@ -612,8 +612,8 @@ export class ThreadHub {
         const actual = ThreadHub.realFolder(extra.path);
         return actual !== null && folders.includes(actual) ? [{ ...extra, path: actual }] : [];
       });
-      // A folder added from the header is one Pi may change, as before threads existed.
-      const added = folders.filter((path) => !kb.has(path) && !inKb(path) && !kept.some((extra) => extra.path === path)).map((path): StoredFolder => ({ path, access: "write" }));
+      // A folder added from the header is one Pi may change, as before threads existed; one the user allowed for reading only is not.
+      const added = folders.filter((path) => !kb.has(path) && !inKb(path) && !kept.some((extra) => extra.path === path)).map((path): StoredFolder => ({ path, access: readOnly.includes(path) ? "read" : "write" }));
       thread.extras = [...kept, ...added];
     });
     if (this.fileUnderFolder(threadId)) {

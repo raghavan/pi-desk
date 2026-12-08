@@ -27,7 +27,7 @@ const GLYPH: Record<ToolPhase, string> = {
 const EXIT_GLYPH = "○";
 
 /** The keys that answer a permission question (handled in `App.tsx`). */
-const KEY_HINT: Record<PermissionChoice, string> = { once: "⌘↵", session: "⇧⌘↵", project: "⇧⌘↵", all: "", deny: "⌘D" };
+const KEY_HINT: Record<PermissionChoice, string> = { once: "⌘↵", session: "⇧⌘↵", project: "⇧⌘↵", all: "", folder: "⌘↵", "folder-read": "", deny: "⌘D" };
 
 /** Rows of a diff shown before the reader asks for all of them. */
 const DIFF_PREVIEW_ROWS = 40;

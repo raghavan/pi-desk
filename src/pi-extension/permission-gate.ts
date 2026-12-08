@@ -67,6 +67,8 @@ export interface GateOptions {
   settingsFor?: (cwd: string) => { settings: PermissionSettings; sealed: string[] };
   /** Can a command be run with the internet off here? Without that, "auto-approve local" is not honoured. */
   canSandbox?: boolean;
+  /** Can the server add a folder to the conversation? Only then is a path outside put to the user. Default: the server said where the list is. */
+  canAddFolders?: boolean;
   /** Told how each `bash` call that may run is to be run. `bash` refuses a call this was not told about. */
   onBash?: (toolCallId: string, plan: BashPlan) => void;
 }
@@ -90,6 +92,7 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
       return { settings: readPermissionSettings(file, cwd), sealed: file === undefined || file === "" ? [] : [dirname(file)] };
     });
   const canSandbox = options.canSandbox ?? sandboxAvailable();
+  const canAddFolders = options.canAddFolders ?? Boolean(process.env[FOLDERS_FILE_ENV]);
   const grantsBySession = new Map<string, Set<string>>();
 
   return async function gate(event, ctx) {
@@ -107,18 +110,25 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
       let grants = grantsBySession.get(sessionId);
       if (!grants) grantsBySession.set(sessionId, (grants = new Set()));
 
-      const added = foldersFor(sessionId);
-      const { settings, sealed: settingsSealed } = settingsFor(ctx.cwd);
-      const sealed = [...added.sealed, ...settingsSealed];
-      const auto = settings.mode === "auto-local" && canSandbox ? { auto: { saved: new Set([...settings.projectRules, ...settings.globalRules]) } } : {};
-      const verdict = evaluate(event.toolName, event.input, { cwd: ctx.cwd, folders: added.folders, readOnly: added.readOnly ?? [], sealed, readAnywhere: settings.readAnywhere, ...auto }, grants);
+      // A path outside is put to the user only where the answer can reach them and the server can add the folder.
+      const offerFolders = canAddFolders && ctx.hasUI && forPiDesk;
+      /** The policy's verdict, on the folders and settings as they are now: read afresh each time. */
+      const decide = () => {
+        const added = foldersFor(sessionId);
+        const { settings, sealed: settingsSealed } = settingsFor(ctx.cwd);
+        const sealed = [...added.sealed, ...settingsSealed];
+        const auto = settings.mode === "auto-local" && canSandbox ? { auto: { saved: new Set([...settings.projectRules, ...settings.globalRules]) } } : {};
+        const verdict = evaluate(event.toolName, event.input, { cwd: ctx.cwd, folders: added.folders, readOnly: added.readOnly ?? [], sealed, readAnywhere: settings.readAnywhere, offerFolders, ...auto }, grants);
+        // Run the tool on exactly the path that was checked (see `resolveInProject`).
+        if (verdict.action === "allow" && verdict.path !== undefined && typeof event.input === "object" && event.input !== null) {
+          (event.input as { path?: string }).path = verdict.path;
+        }
+        return { verdict, sealed };
+      };
+      const { verdict, sealed } = decide();
       if (verdict.action === "block") {
         report("blocked");
         return { block: true, reason: verdict.reason };
-      }
-      // Run the tool on exactly the path that was checked (see `resolveInProject`).
-      if ("path" in verdict && verdict.path !== undefined && typeof event.input === "object" && event.input !== null) {
-        (event.input as { path?: string }).path = verdict.path;
       }
       /** Let the call run. A command is run with the internet off only when nobody was asked about it. */
       const run = (decision: GateDecision | null, offline = false): GateResult => {
@@ -139,7 +149,10 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
       const asking = { toolCallId: event.toolCallId, toolName: event.toolName };
       let ask: PermissionAsk;
       if (verdict.kind === "command") ask = { ...asking, kind: "command", command: verdict.command };
-      else {
+      else if (verdict.kind === "folder") {
+        // A change cannot be allowed by adding the folder for reading only, so that answer is offered for reads alone.
+        ask = { ...asking, kind: "folder", path: verdict.path, folder: verdict.folder, choices: verdict.write ? ["folder", "deny"] : ["folder", "folder-read", "deny"] };
+      } else {
         // An answer can be saved only when there is something to save, and never for a command that sends things out.
         const choices: PermissionChoice[] = verdict.publish || verdict.rules.length === 0 ? ["once", "deny"] : ["once", "project", "all", "deny"];
         ask = { ...asking, kind: "internet", command: verdict.command, publish: verdict.publish, names: verdict.names, rules: verdict.rules, choices };
@@ -155,6 +168,14 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
       }
       // Saved by the server before it passed the answer on; the next call reads it from the settings file.
       if (offered === "project" || offered === "all") return run(offered);
+      if ((offered === "folder" || offered === "folder-read") && verdict.kind === "folder") {
+        // The server added the folder before it passed the answer on. Nothing is taken on trust: the call is
+        // checked again against the list as it now is, and runs only if the policy now allows it outright.
+        const again = decide().verdict;
+        if (again.action === "allow" && again.auto === undefined) return run(offered);
+        report("blocked");
+        return { block: true, reason: again.action === "block" ? again.reason : `The user allowed ${verdict.folder}, but Pi Desk could not add it to this conversation, so the call was not run. Tell the user; do not retry with another spelling of the path.` };
+      }
       if (answer === undefined && ctx.signal?.aborted) {
         // The user pressed Stop, which is not an answer to this question: no decision to report.
         return { block: true, reason: "The run was stopped before the user answered." };

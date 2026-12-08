@@ -25,8 +25,10 @@ export const GATE_READY = "ready/1";
  *  - `once`: this one call.
  *  - `session`: this and similar calls until the session ends (asked in "ask every time" mode).
  *  - `project`, `all`: this internet command from now on, in this project or in every project. Saved to disk.
+ *  - `folder`, `folder-read`: add the folder the question names to the conversation, for reading and changing,
+ *    or for reading only. The server adds it before the gate hears the answer; the gate then checks the call again.
  */
-export const PERMISSION_CHOICES = ["once", "session", "project", "all", "deny"] as const;
+export const PERMISSION_CHOICES = ["once", "session", "project", "all", "folder", "folder-read", "deny"] as const;
 export type PermissionChoice = (typeof PERMISSION_CHOICES)[number];
 
 /** The answers offered when a question does not say which it offers. */
@@ -49,8 +51,9 @@ export type RuleScope = "project" | "all";
 /**
  * `change`: write or edit a file in the project. `command`: run a shell command.
  * `internet`: run a shell command that reaches the internet, in "auto-approve local" mode.
+ * `folder`: a file tool wants a path outside the conversation's folders; allowing adds a folder to the conversation.
  */
-export type PermissionKind = "change" | "command" | "internet";
+export type PermissionKind = "change" | "command" | "internet" | "folder";
 
 /**
  * A question from the gate. `path` and `command` are exactly what will run if
@@ -73,6 +76,8 @@ export interface PermissionAsk {
   names?: string[];
   /** Kind "internet": what a `project` or `all` answer saves (see `internet.ts`). */
   rules?: string[];
+  /** Kind "folder": the folder a `folder` or `folder-read` answer adds to the conversation. `path` is inside it. */
+  folder?: string;
 }
 
 const ASK_PREFIX = "pi-desk/ask/1 ";
@@ -101,6 +106,11 @@ export function decodeAsk(title: unknown): PermissionAsk | null {
     const rules = stringList(value["rules"]);
     if (names === null || rules === null || typeof value["publish"] !== "boolean") return null;
     return { toolCallId, toolName, kind, command, publish: value["publish"], names, rules, ...choices };
+  }
+  if (kind === "folder" && typeof path === "string" && path !== "" && typeof value["folder"] === "string" && value["folder"] !== "") {
+    // Only the folder answers and "deny": a folder question has no "once".
+    if (choices.choices !== undefined && !choices.choices.every((choice) => choice === "folder" || choice === "folder-read" || choice === "deny")) return null;
+    return { toolCallId, toolName, kind, path, folder: value["folder"], choices: choices.choices ?? ["folder", "deny"] };
   }
   return null;
 }
@@ -131,11 +141,14 @@ export type GateDecision =
   | "saved"
   /** A read outside the thread's folders, allowed because "read anywhere" is on. */
   | "outside"
+  /** The user added the folder this call reaches into to the conversation, for reading and changing or for reading only. */
+  | "folder"
+  | "folder-read"
   | "denied"
   /** Refused by a fixed rule (outside the project, tool not enabled); the user was not asked. */
   | "blocked";
 
-const DECISIONS: readonly GateDecision[] = ["once", "session", "standing", "project", "all", "auto", "local", "saved", "outside", "denied", "blocked"];
+const DECISIONS: readonly GateDecision[] = ["once", "session", "standing", "project", "all", "auto", "local", "saved", "outside", "folder", "folder-read", "denied", "blocked"];
 
 /** The `setStatus` key the gate reports decisions under. */
 export const DECISION_STATUS_KEY = "pi-desk/decision";

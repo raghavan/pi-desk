@@ -8,7 +8,10 @@
  *  1. Only the tools in `TOOL_RULES` may run at all, and the two that read
  *     the knowledge base (`KB_TOOLS`), which confine themselves.
  *  2. A tool that takes a path may only touch paths inside the project folder,
- *     after following symlinks. This is a fixed rule: the user is not asked.
+ *     after following symlinks. When Pi Desk can ask (`env.offerFolders`), a
+ *     path outside is put to the user as a folder to add to the conversation
+ *     (the repository it is in, or its own folder), unless that place is
+ *     sealed or holds secrets. Otherwise, and for those, the user is not asked.
  *  3. Reading and changing files inside the project needs no permission. A
  *     folder added for reading only is the exception: a change there is
  *     refused, and the user is not asked.
@@ -36,11 +39,12 @@
  *      that asks for it, is put to the user, unless an answer they saved
  *      covers it. It then runs as it would have before, with the internet.
  */
-import { existsSync, lstatSync, realpathSync as realpathAsWritten } from "node:fs";
+import { existsSync, lstatSync, statSync, realpathSync as realpathAsWritten } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classifyCommand, coveredBySaved } from "./internet.ts";
+import { checkFolder } from "./folder-list.ts";
 import { containsSecrets, secretReason } from "./secrets.ts";
 
 /**
@@ -104,6 +108,8 @@ export type Verdict =
   | { action: "ask"; kind: "command"; grant: Grant; command: string }
   /** `publish`, `names`, `rules`: see `Reach` in `internet.ts`. No answer to this becomes a session grant. */
   | { action: "ask"; kind: "internet"; command: string; publish: boolean; names: string[]; rules: string[] }
+  /** `path` (where it really is) is outside the conversation's folders; `folder` is the folder to offer, which holds it. `write`: the call changes a file. */
+  | { action: "ask"; kind: "folder"; path: string; folder: string; write: boolean }
   | { action: "block"; reason: string };
 
 export interface PolicyEnv {
@@ -121,6 +127,8 @@ export interface PolicyEnv {
   readAnywhere?: boolean;
   /** Present when "ask before the internet only" is on. `saved`: the internet commands the user said to always allow. */
   auto?: { saved: ReadonlySet<string> };
+  /** The user can be asked to add a folder (see rule 2). Without it a path outside is refused without asking. */
+  offerFolders?: boolean;
 }
 
 export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grants: ReadonlySet<string>): Verdict {
@@ -131,6 +139,7 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
 
   let path: string | undefined;
   let outside = false;
+  let offer: { path: string; folder: string } | null = null;
   if (rule.path) {
     const raw = args["path"];
     if (raw === undefined || raw === null) {
@@ -145,7 +154,11 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
         if (!far.ok) return block(far.reason);
         path = far.path;
         outside = true;
-      } else return block(outsideReason(checked.shown, env));
+      } else {
+        const folder = env.offerFolders ? folderToOffer(raw, env) : null;
+        if (folder === null) return block(outsideReason(checked.shown, env));
+        offer = { path: checked.shown, folder };
+      }
     }
   }
   for (const name of rule.globs ?? []) {
@@ -154,6 +167,7 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
       return block(`The ${name} "${glob}" could match files outside the project folder. Use a pattern relative to the search path, without "..".`);
     }
   }
+  if (offer !== null) return { action: "ask", kind: "folder", path: offer.path, folder: offer.folder, write: rule.class === "change" };
 
   switch (rule.class) {
     case "read":
@@ -257,6 +271,57 @@ function readOnlyRoot(absolute: string, env: PolicyEnv): string | null {
     if (within(real, root) && (deepest === null || root.length > deepest.length)) deepest = root;
   }
   return deepest !== null && closed.includes(deepest) ? deepest : null;
+}
+
+/**
+ * The folder to offer the user for a path outside the thread's folders: the
+ * Git repository the path is in (below the home folder), or else the nearest
+ * folder that holds it. `null` when nothing should be offered: where the path
+ * leads cannot be made out, it is sealed or holds secrets, or the folder would
+ * be one that may not be added (the home folder, or one with secrets inside).
+ * The answer adds a whole folder, so the folder, not only the path, must pass.
+ */
+function folderToOffer(raw: string, env: PolicyEnv): string | null {
+  const home = realOrSelf(env.home ?? homedir());
+  let real: string | null;
+  try {
+    const absolute = normalizeLikePi(raw, env.cwd, env.home ?? homedir());
+    real = absolute.includes("\0") ? null : realLocation(absolute);
+  } catch {
+    return null;
+  }
+  if (real === null) return null;
+  const sealed = (env.sealed ?? []).map(realOrSelf);
+  if (sealed.some((place) => within(real, place)) || secretReason(real, home) !== null) return null;
+  let start = real;
+  while (!isDirectory(start)) {
+    const parent = dirname(start);
+    if (parent === start) return null;
+    start = parent;
+  }
+  let candidate = start;
+  for (let dir = start; dir !== home && !within(home, dir); ) {
+    if (existsSync(join(dir, ".git"))) {
+      candidate = dir;
+      break;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  const checked = checkFolder(candidate, home);
+  if (!checked.ok) return null;
+  const folder = checked.real;
+  if (secretReason(folder, home) !== null || containsSecrets(folder, home) || sealed.some((place) => within(place, folder))) return null;
+  return folder;
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /**

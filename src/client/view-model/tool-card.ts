@@ -88,6 +88,15 @@ export function permissionPrompt(request: PermissionRequest): PermissionPrompt {
       }),
     };
   }
+  if (request.kind === "folder") {
+    const write = request.toolName === "write" || request.toolName === "edit";
+    return {
+      question: write ? "Pi wants to change a file outside this conversation's folders. Allow this folder?" : "Pi wants to read outside this conversation's folders. Allow this folder?",
+      subject: request.folder ?? "",
+      note: `For ${request.path ?? "a path in it"}. Allowing adds the folder to this conversation: Pi can then work anywhere in it without asking, until you remove it.`,
+      choices: choices({ folder: write ? "Allow folder" : "Allow folder, read and change", "folder-read": "Allow reading only", deny: "Deny" }),
+    };
+  }
   if (request.kind === "command") {
     return {
       question: "Pi wants to run this command:",
@@ -131,6 +140,10 @@ export function permissionRemark(decision: GateDecision | undefined): string {
       return "Ran with the internet without asking, under an answer you saved.";
     case "outside":
       return "Outside this thread's folders. Read without asking: read anywhere is on.";
+    case "folder":
+      return "You added this folder to the conversation.";
+    case "folder-read":
+      return "You added this folder to the conversation, for reading only.";
     case "denied":
       return "You denied this.";
     case "blocked":

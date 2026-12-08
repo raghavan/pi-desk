@@ -136,6 +136,8 @@ export interface PermissionRequest {
   publish?: boolean;
   names?: string[];
   rules?: string[];
+  /** For a path outside the conversation's folders: the folder that allowing adds. `path` is then where Pi asked to go. */
+  folder?: string;
 }
 
 /** How permissions are set up for this project: the mode, and the internet commands the user said to always allow. */

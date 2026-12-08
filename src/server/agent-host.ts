@@ -56,7 +56,8 @@ export interface AgentHostOptions {
   /** The file through which the permission gate learns the added folders (see `folder-list.ts`). Without it, folders cannot be added. */
   foldersFile?: string;
   /** Remembers each session's folders between runs. Without it they last as long as this process. */
-  folderStore?: { load(sessionId: string): string[]; save(sessionId: string, folders: readonly string[]): void };
+  /** `readOnly`: of `folders`, any just added that the user allowed for reading only. */
+  folderStore?: { load(sessionId: string): string[]; save(sessionId: string, folders: readonly string[], readOnly?: readonly string[]): void };
   /**
    * Which of these added folders may be read but not changed, asked each time the list is written for the gate.
    * Given the list (real paths) so that the answer can be "all but the ones I know to be writable". Default: none.
@@ -449,6 +450,15 @@ export class AgentHost {
       // Saved before the gate hears the answer, so the gate's next reading of the file already has it.
       this.changePermissions({ type: "add_rules", scope: choice, rules: open.rules ?? [] });
     }
+    if ((choice === "folder" || choice === "folder-read") && open.kind === "folder" && open.folder !== undefined) {
+      // Added before the gate hears the answer: the gate checks the call again against the list it then reads.
+      // If the folder cannot be added, the gate still gets the answer, finds the path outside, and refuses the call.
+      try {
+        this.addFolder(open.folder, choice === "folder-read");
+      } catch (err) {
+        this.notice("error", `${open.folder} could not be added to this conversation: ${(err as Error).message}`);
+      }
+    }
     pi.sendUiResponse({ type: "extension_ui_response", id: requestId, value: choice });
     this.dispatch({ type: "permission_closed", requestId });
   }
@@ -519,8 +529,10 @@ export class AgentHost {
    * tool call. `path` must already have been chosen by the user (the app's
    * dialog, or typed in the browser form); it is checked again here.
    */
-  addFolder(path: string): void {
+  addFolder(path: string, readOnly = false): void {
     const sessionId = this.sessionIdForFolders();
+    // Only a thread keeps which of its folders are read-only. Without one, a folder asked for reading only is not added at all.
+    if (readOnly && (this.options.folderStore === undefined || this.options.readOnlyFolders === undefined)) throw new HostError("Folders cannot be added for reading only here.");
     const checked = checkFolder(path);
     if (!checked.ok) throw new HostError(checked.problem);
     const cwd = checkFolder(this.options.projectDir);
@@ -529,7 +541,7 @@ export class AgentHost {
     }
     if (this.state.folders.includes(checked.real)) return;
     if (this.state.folders.length >= MAX_FOLDERS) throw new HostError(`A conversation can have at most ${MAX_FOLDERS} added folders.`);
-    this.setFolders(sessionId, [...this.state.folders, checked.real]);
+    this.setFolders(sessionId, [...this.state.folders, checked.real], readOnly ? [checked.real] : []);
   }
 
   removeFolder(path: string): void {
@@ -546,9 +558,9 @@ export class AgentHost {
   }
 
   /** The one place the list changes: the gate's file first, so the state never claims a folder the gate would refuse. */
-  private setFolders(sessionId: string, folders: string[]): void {
+  private setFolders(sessionId: string, folders: string[], readOnly: readonly string[] = []): void {
     // The store first: who decides what is read-only (a thread) must know the folder before the gate's file is written.
-    this.options.folderStore?.save(sessionId, folders);
+    this.options.folderStore?.save(sessionId, folders, readOnly);
     if (this.options.foldersFile !== undefined) writeFolderList(this.options.foldersFile, sessionId, folders, this.readOnlyAmong(folders));
     this.dispatch({ type: "folders_changed", folders });
     this.options.onFolders?.(folders);
@@ -697,7 +709,11 @@ export class AgentHost {
         return;
       }
       case "select": {
-        const ask = decodeAsk(request.title);
+        let ask = decodeAsk(request.title);
+        // "Reading only" is offered where a thread can keep it so. Elsewhere the answer could not be honoured.
+        if (ask?.kind === "folder" && (this.options.folderStore === undefined || this.options.readOnlyFolders === undefined)) {
+          ask = { ...ask, choices: (ask.choices ?? []).filter((choice) => choice !== "folder-read") };
+        }
         if (ask) {
           this.dispatch({ type: "permission_requested", request: { requestId: request.id, ...ask } });
           return;
