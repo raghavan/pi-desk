@@ -1,6 +1,6 @@
 {
   "name": "pi-desk",
-  "version": "0.1.0",
+  "version": "3.1.4",
   "description": "Local web UI for the Pi coding agent",
   "license": "MIT",
   "bin": {
