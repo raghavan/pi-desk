@@ -13,9 +13,9 @@
  * form `releases/latest/download/Pi-Desk-mac-arm64.dmg` then always gives
  * the newest build, so the link you share never changes.
  *
- * `PI_DESK_BUILD=<number>` (the release workflow sets it) is the build number:
- * Pi Desk → About then shows "Version 0.1.0 (42)", so people can tell which
- * build they have. Without it the build number is the version.
+ * `PI_DESK_VERSION=<version>` (the release workflow sets it, from
+ * `scripts/next-version.ts`) is the version the app carries and shows in
+ * Pi Desk → About. Without it, the version in package.json.
  *
  * What goes inside `Contents/Resources/app`:
  *   src/ (all but the browser UI's sources), dist/client (the built UI),
@@ -38,6 +38,7 @@ import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFile
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { electronAppSource, makeIcon, run } from "./make-mac-app.ts";
+import { isVersion } from "./next-version.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const RELEASE_DIR = join(root, "dist", "release");
@@ -156,12 +157,12 @@ function notarize(file: string): boolean {
   return true;
 }
 
-export function buildRelease(): { app: string; dmg: string; zip: string; notarized: boolean } {
+export function buildRelease(): { app: string; dmg: string; zip: string; notarized: boolean; version: string } {
   if (process.platform !== "darwin") throw new Error("The Mac app can only be built on macOS.");
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Manifest;
   const arch = process.arch;
-  const build = process.env["PI_DESK_BUILD"];
-  if (build !== undefined && !/^[0-9]+$/.test(build)) throw new Error(`PI_DESK_BUILD must be a number, not "${build}".`);
+  const version = process.env["PI_DESK_VERSION"] || manifest.version;
+  if (!isVersion(version)) throw new Error(`The version must be three numbers, like 3.1.5, not "${version}".`);
 
   console.log("  Building the UI…");
   const vite = spawnSync(process.execPath, [join(root, "node_modules", "vite", "bin", "vite.js"), "build", "--logLevel", "warn"], { cwd: root, stdio: "inherit" });
@@ -181,8 +182,8 @@ export function buildRelease(): { app: string; dmg: string; zip: string; notariz
     ["CFBundleDisplayName", "Pi Desk"],
     ["CFBundleIdentifier", BUNDLE_ID],
     ["CFBundleIconFile", "pi-desk.icns"],
-    ["CFBundleShortVersionString", manifest.version],
-    ["CFBundleVersion", build ?? manifest.version],
+    ["CFBundleShortVersionString", version],
+    ["CFBundleVersion", version],
   ] as const) {
     run("plutil", ["-replace", key, "-string", value, plist]);
   }
@@ -190,7 +191,7 @@ export function buildRelease(): { app: string; dmg: string; zip: string; notariz
   console.log("  Copying Pi Desk…");
   const appDir = join(resources, "app");
   mkdirSync(appDir);
-  writeFileSync(join(appDir, "package.json"), `${JSON.stringify({ name: "pi-desk", productName: "Pi Desk", version: build === undefined ? manifest.version : `${manifest.version}+build.${build}`, main: "main.js", type: "module" }, null, 2)}\n`);
+  writeFileSync(join(appDir, "package.json"), `${JSON.stringify({ name: "pi-desk", productName: "Pi Desk", version, main: "main.js", type: "module" }, null, 2)}\n`);
   writeFileSync(join(appDir, "main.js"), `// Written by scripts/make-release.ts.\nawait import("./src/app/main.ts");\n`);
   for (const dir of SOURCE_DIRS) cpSync(join(root, "src", dir), join(appDir, "src", dir), { recursive: true });
   cpSync(join(root, "dist", "client"), join(appDir, "dist", "client"), { recursive: true });
@@ -220,12 +221,12 @@ export function buildRelease(): { app: string; dmg: string; zip: string; notariz
   run("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", RELEASE_APP, zip]);
 
   const notarized = notarize(dmg);
-  return { app: RELEASE_APP, dmg, zip, notarized };
+  return { app: RELEASE_APP, dmg, zip, notarized, version };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { dmg, zip, notarized } = buildRelease();
+  const { dmg, zip, notarized, version } = buildRelease();
   const size = (file: string) => `${(lstatSync(file).size / 1024 / 1024).toFixed(0)} MB`;
-  console.log(`\n  Built ${relative(root, dmg)} (${size(dmg)}) and ${relative(root, zip)} (${size(zip)}).`);
+  console.log(`\n  Built Pi Desk ${version}: ${relative(root, dmg)} (${size(dmg)}) and ${relative(root, zip)} (${size(zip)}).`);
   console.log(notarized ? "  Signed and notarized." : process.env["PI_DESK_SIGN_IDENTITY"] ? "  Signed, not notarized (no Apple ID settings)." : "  Signed ad hoc: macOS will ask people to confirm the first time they open it.");
 }

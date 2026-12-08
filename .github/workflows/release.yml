@@ -1,19 +1,18 @@
 # Publishes the Mac app as a GitHub release every time something lands on main.
 #
 # Each push to main (a merged pull request, or a direct push) is tested, built,
-# checked, and published as its own release, tagged build-<number> and marked
+# checked, and published as the next version, tagged v<version> and marked
 # "Latest". The files have no version in their names, so this link always
 # gives the newest build that passed:
 #   https://github.com/raghavan/pi-desk/releases/latest/download/Pi-Desk-mac-arm64.dmg  (pii-ok: the public repository's address)
 # A push that fails its tests publishes nothing: the link keeps giving the
 # build before it. When pushes come quickly, only the newest is built.
 #
-# Versions: the app shows "Version <package.json version> (<build number>)" in
-# Pi Desk → About. Change the first part with `npm version minor` (or major,
-# patch) when it means something; the build number goes up by itself.
-#
-# Old builds: only the newest KEEP_BUILDS build releases are kept; older ones
-# are deleted, with their tags. Releases tagged any other way are left alone.
+# Versions go up by themselves, one patch at a time, from the last release:
+# after v3.1.4 comes 3.1.5, then 3.1.6 (scripts/next-version.ts). The version
+# is stamped into the app when it is built and shows in Pi Desk → About;
+# nothing is committed back. To start a new line, set it in package.json
+# (`npm version minor` or `major`): the next build is exactly that version.
 #
 # Signing (optional). Without these secrets the app is signed ad hoc and macOS
 # asks people to confirm it the first time they open it. With them it is
@@ -37,9 +36,6 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: true
-
-env:
-  KEEP_BUILDS: 10
 
 jobs:
   mac:
@@ -78,9 +74,16 @@ jobs:
           security list-keychains -d user | xargs security list-keychains -d user -s "$keychain"
           rm "$RUNNER_TEMP/cert.p12"
 
+      - name: Decide the version
+        id: version
+        run: |
+          version=$(node scripts/next-version.ts)
+          echo "Pi Desk $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Build the app
         env:
-          PI_DESK_BUILD: ${{ github.run_number }}
+          PI_DESK_VERSION: ${{ steps.version.outputs.version }}
           PI_DESK_SIGN_IDENTITY: ${{ secrets.PI_DESK_SIGN_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -94,25 +97,12 @@ jobs:
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
-          BUILD: ${{ github.run_number }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          version=$(node -p "require('./package.json').version")
-          gh release create "build-$BUILD" \
+          gh release create "v$VERSION" \
             dist/release/Pi-Desk-mac-arm64.dmg dist/release/Pi-Desk-mac-arm64.zip \
             --target "$GITHUB_SHA" --latest \
-            --title "Pi Desk $version (build $BUILD)" --generate-notes
-
-      - name: Delete old builds
-        if: github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release list --limit 200 --json tagName,createdAt \
-            --jq '[.[] | select(.tagName | test("^build-[0-9]+$"))] | sort_by(.createdAt) | reverse | .[(env.KEEP_BUILDS | tonumber):] | .[].tagName' |
-          while read -r tag; do
-            echo "Deleting $tag"
-            gh release delete "$tag" --cleanup-tag --yes
-          done
+            --title "Pi Desk $VERSION" --generate-notes
 
       - name: Keep the build (runs on other branches)
         if: github.ref != 'refs/heads/main'
