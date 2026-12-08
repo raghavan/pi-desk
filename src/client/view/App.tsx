@@ -544,7 +544,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
         </div>
         {reader.visible && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} onAskPi={askPi} cwd={cwd} />}
         {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} turn={app.timeline.filter((item) => item.kind === "user").length} onStatus={setDockStatus} />}
-        {chrome?.thread && chrome.contextShown && app !== null && <ContextDock key={chrome.thread.id} hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} canAsk={canPrompt(ui) && !busy} />}
+        {chrome?.thread && chrome.contextShown && app !== null && <ContextDock key={chrome.thread.id} hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} canAsk={canPrompt(ui) && !busy} onClose={chrome.onToggleContext} />}
       </div>
       {quickOpen && <QuickOpen files={files} onPick={(path) => openFile({ path })} onClose={() => setQuickOpen(false)} />}
     </div>

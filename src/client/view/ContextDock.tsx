@@ -4,10 +4,19 @@ import { formatTokens } from "../view-model/header.ts";
 import "./context-dock.css";
 
 /** A compact, optional view of the current thread's usage and working context. */
-export function ContextDock(props: ContextProps) {
+export function ContextDock({ onClose, ...props }: ContextProps & { onClose: () => void }) {
   const usage = props.app?.usage;
   return (
     <aside className="context-dock" aria-label="Thread context and token usage">
+      <div className="dock-bar">
+        <div className="dock-heading">
+          <h2>Dev Tools</h2>
+        </div>
+        <span className="spacer" />
+        <button type="button" className="dock-button" onClick={onClose} aria-label="Hide the Dev Tools panel" title="Hide (⌘B)">
+          ×
+        </button>
+      </div>
       <div className="context-dock-scroll">
         <section className="card context-dock-usage" aria-label="Session token totals">
           <div className="card-head"><h2>Model usage</h2><span className="panel-sub">session totals</span></div>
