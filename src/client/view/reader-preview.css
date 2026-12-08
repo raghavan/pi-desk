@@ -1,0 +1,31 @@
+.reader-preview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+
+.reader-preview > .md {
+  max-width: 860px;
+  margin: 0 auto;
+}
+
+.reader-code[hidden] {
+  display: none;
+}
+
+.markdown-document {
+  font-family: system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.markdown-document img { max-width: 100%; object-fit: contain; }
+.markdown-document pre { overflow-x: auto; padding: 16px; border: 1px solid #5555; border-radius: 6px; }
+.markdown-document code { font-family: ui-monospace, monospace; }
+.markdown-document table { display: block; overflow-x: auto; }
+.markdown-document th, .markdown-document td { min-width: 90px; }
+.markdown-document h1 { font-size: 2em; }
+.markdown-document h2 { font-size: 1.5em; }
+.markdown-document h3 { font-size: 1.2em; }

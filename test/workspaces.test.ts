@@ -1210,6 +1210,23 @@ describe("the hub: making a thread", () => {
     r.hub.removeWorkspace(id);
     expect(r.hub.state().workspaces.map((w) => w.id)).not.toContain("my-app");
   });
+
+  it("names a linked folder that was deleted, refuses it for a new thread, and lets it be unlinked", async () => {
+    const r = rig();
+    const a = dir("a");
+    const b = dir("b");
+    const id = r.hub.createWorkspace("Two", [a, b]);
+    const [realA, realB] = r.hub.state().workspaces.find((w) => w.id === id)!.folders;
+    expect(r.hub.state().workspaces.find((w) => w.id === id)!.gone).toBeUndefined();
+    rmSync(b, { recursive: true });
+    expect(r.hub.state().workspaces.find((w) => w.id === id)!.gone).toEqual([realB]);
+    await expect(r.hub.createThread({ workspaceId: id, title: "", folders: [{ path: realA!, access: "write" }, { path: realB!, access: "read" }] })).rejects.toThrow(/is gone\. Unlink it/);
+    // What the page sends once it leaves the gone one out.
+    await r.hub.createThread({ workspaceId: id, title: "", folders: [{ path: realA!, access: "write" }] });
+    r.hub.removeWorkspaceFolder(id, realB!);
+    expect(r.hub.state().workspaces.find((w) => w.id === id)).toMatchObject({ folders: [realA] });
+    expect(r.hub.state().workspaces.find((w) => w.id === id)!.gone).toBeUndefined();
+  });
 });
 
 describe("the hub: New project from the folder dialog", () => {
@@ -1299,6 +1316,36 @@ describe("the hub: folders of a running thread", () => {
     await ready(third, id);
     expect(readFolderList(third.specs[0]!.foldersFile, "new0", home)).toMatchObject({ folders: [lib], readOnly: [lib] });
     await third.hub.stop();
+  });
+
+  it("gives a folder linked to the project to the project's threads that are already there, running or not", async () => {
+    const r = rig();
+    const a = dir("app");
+    const lib = dir("lib-linked");
+    const running = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const workspaceId = r.hub.state().threads[0]!.workspaceId;
+    const asleep = await r.hub.createThread({ workspaceId, title: "Other", folders: [{ path: a, access: "write" }] });
+    const host = r.hub.enter(running);
+    await ready(r, running);
+    const home = dir("home");
+
+    r.hub.addWorkspaceFolder(workspaceId, lib);
+    for (const id of [running, asleep]) {
+      expect(r.hub.state().threads.find((t) => t.id === id)?.folders).toEqual([{ path: a, role: "primary", access: "write" }, { path: lib, role: "extra", access: "write" }]);
+    }
+    // The running Pi is told at once, and may change files there.
+    expect(host.getState().folders).toEqual([lib]);
+    expect(readFolderList(r.specs[0]!.foldersFile, "new0", home)).toMatchObject({ folders: [lib], readOnly: [] });
+
+    // Linking it again gives it back to a thread that had it taken off, and never twice to one that has it.
+    host.removeFolder(lib);
+    r.hub.addWorkspaceFolder(workspaceId, lib);
+    expect(r.store.read().threads.find((t) => t.id === running)?.extras).toEqual([{ path: lib, access: "write" }]);
+    expect(r.store.read().threads.find((t) => t.id === asleep)?.extras).toEqual([{ path: lib, access: "write" }]);
+    // The project's own folder is not added to a thread that works in it.
+    r.hub.addWorkspaceFolder(workspaceId, a);
+    expect(r.store.read().threads.find((t) => t.id === running)?.extras).toHaveLength(1);
+    await r.hub.stop();
   });
 
   it("lets Pi read the project's notes and write only in the thread's own work folder", async () => {
@@ -1634,6 +1681,22 @@ describe("a page and the hub", () => {
     // Without the cookie, nothing; from another site's page, nothing either.
     const bare = await new Promise<number>((resolve) => request({ host: "127.0.0.1", port, path: "/kb/projects/a/work/t/diagrams/flow.svg" }, (res) => resolve(res.statusCode ?? 0)).end());
     expect(bare).toBe(401);
+    ws.close();
+  });
+
+  it("archives the thread a page shows, also the only one: the page then shows none", async () => {
+    const r = rig();
+    const a = dir("a");
+    const only = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const { ws, msgs, ask } = await serve(r);
+    await until(() => msgs.some((m) => m.kind === "hub" && m.current === only));
+    expect(r.hub.state().threads.map((t) => t.id)).toEqual([only]);
+    expect(await ask({ kind: "archive_thread", threadId: only })).toMatchObject({ ok: true });
+    expect(r.hub.state().threads).toEqual([]);
+    expect(r.hub.state().archived.map((t) => t.id)).toEqual([only]);
+    const last = msgs.filter((m) => m.kind === "hub").at(-1);
+    expect(last).toMatchObject({ current: null });
+    expect(await ask({ kind: "prompt", text: "hello" })).toMatchObject({ ok: false, error: expect.stringContaining("No thread is open") });
     ws.close();
   });
 

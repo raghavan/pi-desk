@@ -2049,6 +2049,7 @@ button.icon:focus-visible,
   font: inherit;
   text-align: left;
   cursor: pointer;
+  overflow-wrap: anywhere; /* a folder's path in "Unlink …" */
 }
 
 .side-menu button:hover {

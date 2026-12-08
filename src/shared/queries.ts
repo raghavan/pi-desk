@@ -50,6 +50,7 @@ export type Query =
   | { type: "folder_facts"; path: string }
   /** The text of a file. `path` may be relative to the project folder. */
   | { type: "file"; path: string }
+  | { type: "preview_image"; path: string }
   /** The classes, functions and other named things in a file. */
   | { type: "outline"; path: string }
   | ({ type: "definition"; path: string } & CodePosition)
@@ -113,6 +114,7 @@ export interface Answers {
   sessions: SessionSummary[];
   models: ModelsAnswer;
   file: FileAnswer;
+  preview_image: { ref: string };
   outline: OutlineItem[];
   definition: CodeLocation[];
   references: ReferenceHit[];
@@ -146,6 +148,7 @@ export function parseQuery(value: unknown): Query | null {
   if (typeof path !== "string" || path === "" || path.length > MAX_PATH_CHARS) return null;
   switch (v["type"]) {
     case "file":
+    case "preview_image":
     case "outline":
     case "artifact":
     case "memory_file":

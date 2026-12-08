@@ -270,7 +270,10 @@ export class ThreadHub {
 
   state(): HubState {
     const threads = this.sorted().map((thread) => this.info(thread));
-    const workspaces: WorkspaceInfo[] = this.data.workspaces.map((w) => ({ id: w.id, name: w.name, folders: [...w.folders], kbProject: w.kbProject }));
+    const workspaces: WorkspaceInfo[] = this.data.workspaces.map((w) => {
+      const gone = w.folders.filter((folder) => !isDir(folder));
+      return { id: w.id, name: w.name, folders: [...w.folders], ...(gone.length > 0 ? { gone } : {}), kbProject: w.kbProject };
+    });
     if (threads.some((thread) => thread.workspaceId === NO_FOLDER_WORKSPACE)) workspaces.push({ id: NO_FOLDER_WORKSPACE, name: "No folder", folders: [], kbProject: NO_FOLDER_PROJECT });
     const archived = this.data.threads.filter((thread) => thread.archived).sort((a, b) => Date.parse(b.lastActive) - Date.parse(a.lastActive)).map((thread) => this.info(thread));
     return { workspaces, threads, archived, kbRoot: this.options.kbRoot, folderDialog: this.options.folderDialog };
@@ -757,7 +760,38 @@ export class ThreadHub {
       const workspace = data.workspaces.find((w) => w.id === id);
       if (workspace && !workspace.folders.includes(folder)) workspace.folders.push(folder);
     });
+    // Also when it was linked already: linking it again is how a thread that missed it gets it.
+    this.shareWorkspaceFolder(id, folder);
     void this.importSessions(id).catch(() => undefined);
+  }
+
+  /**
+   * Give a folder just linked to a project to the project's threads that do
+   * not have it, so a thread started before the link can use it too. Pi may
+   * change files in it, since that is what it was linked for; the thread's
+   * header can make it read-only. A thread that works in a worktree of it is
+   * left alone: its changes belong on its branch, not in the checkout. A
+   * running thread is told at once; any other picks it up when it starts.
+   */
+  private shareWorkspaceFolder(workspaceId: string, folder: string): void {
+    const missing = (thread: StoredThread) =>
+      thread.workspaceId === workspaceId &&
+      thread.extras.length < MAX_THREAD_FOLDERS &&
+      !(thread.cwd !== "" && ThreadHub.realFolder(thread.cwd) === folder) &&
+      thread.worktree?.repo !== folder &&
+      !thread.extras.some((extra) => extra.worktree?.repo === folder || ThreadHub.realFolder(extra.path) === folder || extra.path === folder);
+    const given = this.data.threads.filter(missing).map((thread) => thread.id);
+    if (given.length === 0) return;
+    this.change((data) => {
+      for (const thread of data.threads) if (given.includes(thread.id) && missing(thread)) thread.extras.push({ path: folder, access: "write" });
+    });
+    for (const threadId of given) {
+      try {
+        this.syncFolders(threadId);
+      } catch (err) {
+        console.error("[thread-hub] could not give a thread a newly linked folder:", err); // it gets it when it next starts
+      }
+    }
   }
 
   /** Take a folder off a workspace's list. Threads that use it keep it. */
@@ -820,7 +854,7 @@ export class ThreadHub {
     if (new Set(request.folders.map((f) => f.path)).size !== request.folders.length) throw new HostError("A folder was chosen twice.");
     for (const folder of request.folders) {
       if (!workspace?.folders.includes(folder.path)) throw new HostError(`${folder.path} is not one of the workspace's folders.`);
-      if (!isDir(folder.path)) throw new HostError(`${folder.path} is gone.`);
+      if (!isDir(folder.path)) throw new HostError(`${folder.path} is gone. Unlink it from the project with ⋯ in the sidebar.`);
       if (folder.branch !== undefined && folder.access !== "write") throw new HostError("A worktree is for changing files; a folder that is only read is used as it is.");
     }
     const title = request.title.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE_CHARS);

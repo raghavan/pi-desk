@@ -40,6 +40,8 @@ export interface WorkspaceInfo {
   name: string;
   /** Real, absolute paths. */
   folders: string[];
+  /** Those of `folders` that are no longer folders on disk (deleted, moved). A new thread leaves them out. */
+  gone?: string[];
   /** The folder name under `projects/` in the knowledge base. */
   kbProject: string;
 }

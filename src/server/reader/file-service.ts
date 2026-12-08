@@ -11,6 +11,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { relative, sep } from "node:path";
+import { sniffImageType } from "../../shared/images.ts";
 import { evaluate, resolveInProject } from "../../pi-extension/policy.ts";
 
 /** Larger files are refused: an editor pane is the wrong tool for them. */
@@ -74,6 +75,16 @@ export class FileService {
       throw new FileError(`${raw} is in a place that holds secrets, or is one of Pi Desk's own files, so the reader will not open it.`);
     }
     throw new FileError(`${raw} is outside the project folder, so the reader will not open it. Turn on "Read anywhere on this Mac" (click the project's name under the message box) to read files elsewhere.`);
+  }
+
+  /** Preview images obey the same path policy as text; active formats (SVG) are refused. */
+  readImage(raw: string): Buffer {
+    const path = this.resolve(raw);
+    const stat = statSync(path);
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) throw new FileError("Preview image is not a file or exceeds 2 MB.");
+    const bytes = readFileSync(path);
+    if (bytes.length > MAX_FILE_BYTES || sniffImageType(bytes) === null) throw new FileError("Preview supports PNG, JPEG, GIF and WebP images only.");
+    return bytes;
   }
 
   read(raw: string): ReadFile {

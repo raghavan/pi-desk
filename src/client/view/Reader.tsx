@@ -8,6 +8,8 @@ import type { ReaderAction, ReaderState, ReaderTarget } from "../state/reader-re
 import { chipLabel, outlineChips } from "../view-model/outline.ts";
 import { displayPath, plural } from "../view-model/tool-card.ts";
 import { ProposalDiff } from "./ProposalDiff.tsx";
+import { MarkdownPreview } from "./MarkdownPreview.tsx";
+import "./reader-preview.css";
 import type { ProposalInfo } from "./ProposalDiff.tsx";
 
 type Ask = Connection["query"];
@@ -90,6 +92,7 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd }: Reade
   const requests = useRef(0);
   const [monaco, setMonaco] = useState<Monaco | null>(null);
   const [loaded, setLoaded] = useState<Loaded>({ status: "loading" });
+  const [preview, setPreview] = useState(false);
   const [outline, setOutline] = useState<OutlineItem[]>([]);
   const [references, setReferences] = useState<References | null>(null);
   const target = state.current;
@@ -257,7 +260,12 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd }: Reade
   const proposal = target?.proposal !== undefined ? proposalOf(target.proposal) : null;
   const showingDiff = target?.proposal !== undefined;
   const file = !showingDiff && loaded.status === "ready" ? loaded.file : null;
-  const goTo = (to: ReaderTarget) => dispatch({ type: "open", target: to });
+  const markdown = file !== null && /\.(md|markdown)$/i.test(file.path);
+  const showingPreview = markdown && preview;
+  const goTo = (to: ReaderTarget) => {
+    setPreview(false);
+    dispatch({ type: "open", target: to });
+  };
 
   return (
     <aside className="reader" aria-label="Code reader">
@@ -273,6 +281,11 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd }: Reade
           <bdi dir="ltr">{file?.displayPath ?? displayPath(path ?? "", cwd)}</bdi>
           {showingDiff && <span className="reader-mode"> · proposed change</span>}
         </span>
+        {markdown && (
+          <button type="button" className="link" aria-pressed={preview} title="Switch between Markdown preview and source" onClick={() => setPreview((value) => !value)}>
+            {preview ? "source" : "preview"}
+          </button>
+        )}
         {showingDiff && path && (
           <button type="button" className="link" title="Leave the diff and show the file as it is on disk" onClick={() => goTo({ path })}>
             open file
@@ -308,7 +321,7 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd }: Reade
 
       {!showingDiff && loaded.status === "error" && <p className="reader-note reader-error">{loaded.message}</p>}
       {!showingDiff && (loaded.status === "loading" || !monaco) && <p className="reader-note">Opening…</p>}
-      {file && !file.navigable && <p className="reader-note">No code navigation for this file type yet. Syntax colouring only.</p>}
+      {file && !file.navigable && !showingPreview && <p className="reader-note">No code navigation for this file type yet. Syntax colouring only.</p>}
 
       {showingDiff && monaco && target?.proposal !== undefined && path !== undefined && (
         proposal ? (
@@ -317,7 +330,12 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd }: Reade
           <p className="reader-note">That tool call is no longer in this conversation.</p>
         )
       )}
-      <div className="reader-code" ref={host} hidden={showingDiff || loaded.status === "error"} />
+      {showingPreview && file && (
+        <div className="reader-preview" aria-label="Markdown preview">
+          <MarkdownPreview text={file.text} path={file.path} ask={ask} onOpenFile={goTo} />
+        </div>
+      )}
+      <div className="reader-code" ref={host} hidden={showingDiff || showingPreview || loaded.status === "error"} />
 
       {!showingDiff && references && (
         <div className="reader-refs" aria-label="References">

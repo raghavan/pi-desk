@@ -67,6 +67,7 @@ export interface WebServerOptions {
 /** The one thing the web server needs from the reader service. */
 export interface QueryAnswerer {
   answer(query: Query): Promise<unknown>;
+  readImage?(path: string): Buffer;
 }
 
 export interface RunningWebServer {
@@ -224,6 +225,17 @@ function attachClient(ws: WebSocket, options: WebServerOptions): void {
     listen(host);
   };
 
+  /** Show no thread: what a page does when the thread it shows is archived and there is no other to go to. */
+  const hide = () => {
+    if (!hub || threadId === null) return;
+    unsubscribe();
+    unsubscribe = () => undefined;
+    hub.leave(threadId);
+    threadId = null;
+    agent = null;
+    sendHub();
+  };
+
   let stopHub: () => void = () => undefined;
   if (hub) {
     const front = hub.front();
@@ -253,6 +265,7 @@ function attachClient(ws: WebSocket, options: WebServerOptions): void {
     options,
     send,
     show,
+    hide,
     agent: () => {
       if (!agent) throw new Error(NO_THREAD);
       return agent;
@@ -272,6 +285,7 @@ interface ClientContext {
   options: WebServerOptions;
   send: (msg: ServerMsg) => void;
   show: (threadId: string) => void;
+  hide: () => void;
   /** The host of the thread the page shows. Throws when it shows none. */
   agent: () => AgentHost;
   threadId: () => string | null;
@@ -336,7 +350,15 @@ async function answerQuery(reqId: string, query: Query, context: ClientContext):
         const threadId = context.threadId();
         const reader = options.hub ? (threadId !== null ? options.hub.readerOf(threadId) : undefined) : options.reader;
         if (!reader) throw new Error("The reader is not available in this server.");
-        data = await reader.answer(query);
+        if (query.type === "preview_image") {
+          const blobs = options.blobs ?? options.agent?.blobs;
+          if (!reader.readImage) throw new Error("Preview images are unavailable in this reader.");
+          const image = blobs?.put(reader.readImage(query.path));
+          if (!image) throw new Error("Preview image unavailable.");
+          data = { ref: image.ref };
+        } else {
+          data = await reader.answer(query);
+        }
       }
     }
     send({ kind: "answer", reqId, ok: true, data });
@@ -446,9 +468,19 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
       case "rename_thread":
         needHub().renameThread(msg.threadId, msg.title);
         break;
-      case "archive_thread":
-        await needHub().archiveThread(msg.threadId);
+      case "archive_thread": {
+        // The thread this page shows may be archived too (it may be the only one): the page then shows none.
+        // If the archive is refused (Pi is working in it), the page goes back to it.
+        const shown = context.threadId() === msg.threadId;
+        if (shown) context.hide();
+        try {
+          await needHub().archiveThread(msg.threadId);
+        } catch (err) {
+          if (shown) context.show(msg.threadId);
+          throw err;
+        }
         break;
+      }
       case "unarchive_thread":
         needHub().unarchiveThread(msg.threadId);
         break;

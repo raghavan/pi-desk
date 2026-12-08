@@ -105,8 +105,8 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     [connection, current],
   );
   // A new thread needs no dialog: it starts in a project (the one named, else the open thread's), with that
-  // project's folders, and its conversation is shown at once. The first folder is where Pi works; the others
-  // it may read. Its title comes from the first thing asked in it.
+  // project's folders, and its conversation is shown at once. The first folder is where Pi works; it may change
+  // files in the others too, as in a folder linked after the thread began. Its title comes from the first thing asked in it.
   const startThread = useCallback(
     (workspaceId?: string) => {
       const workspace = hub.workspaces.find((w) => w.id === (workspaceId ?? thread?.workspaceId)) ?? hub.workspaces[0];
@@ -114,7 +114,9 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
       // One that was started there and never used is the new thread: a second ⌘N does not leave empty ones behind.
       const unused = hub.threads.find((t) => t.workspaceId === target && t.title === DEFAULT_THREAD_TITLE && (t.activity === "idle" || t.activity === "asleep" || t.activity === "starting"));
       if (unused) return openThread(unused.id);
-      const folders: NewThreadFolder[] = (workspace?.folders ?? []).slice(0, MAX_THREAD_FOLDERS).map((path, index) => ({ path, access: index === 0 ? "write" : "read" }));
+      // A linked folder that was deleted or moved is left out; the first one that is there is where Pi works.
+      const there = (workspace?.folders ?? []).filter((path) => !workspace?.gone?.includes(path));
+      const folders: NewThreadFolder[] = there.slice(0, MAX_THREAD_FOLDERS).map((path) => ({ path, access: "write" }));
       setView("conversation");
       if (window.innerWidth <= 760) setSidebarShown(false);
       void connection.call({ kind: "create_thread", workspaceId: target, title: "", folders }).catch((err: unknown) => window.alert(err instanceof Error ? err.message : String(err)));
@@ -146,11 +148,11 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
         if (event.defaultPrevented || event.repeat || event.isComposing || dialogOpen() ||
           (target instanceof Element && (target.closest("input, textarea, select, [role='textbox']") || (target instanceof HTMLElement && target.isContentEditable)))) return;
         const next = nextSidebarThread(hub, expanded, current);
-        if (!current || !next || archiving.current) return;
+        if (!current || archiving.current) return;
         event.preventDefault();
         archiving.current = true;
-        // The server requires leaving the current thread before archiving it.
-        void connection.call({ kind: "open_thread", threadId: next.id })
+        // The next thread is shown first; with no other, the page shows none.
+        void (next ? connection.call({ kind: "open_thread", threadId: next.id }) : Promise.resolve())
           .then(() => {
             setView("conversation");
             return connection.call({ kind: "archive_thread", threadId: current });

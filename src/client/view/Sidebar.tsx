@@ -215,7 +215,7 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
           +
         </button>
         {!fixed && (
-          <button type="button" className="side-icon" title="Rename, link a folder, remove" aria-label={`More for ${workspace.name}`} aria-expanded={menu} onClick={() => setMenu(!menu)}>
+          <button type="button" className="side-icon" title="Rename, link or unlink a folder, remove" aria-label={`More for ${workspace.name}`} aria-expanded={menu} onClick={() => setMenu(!menu)}>
             ⋯
           </button>
         )}
@@ -241,11 +241,28 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
           >
             Link a folder…
           </button>
+          {workspace.folders.map((folder) => {
+            const gone = workspace.gone?.includes(folder) ?? false;
+            return (
+              <button
+                key={folder}
+                type="button"
+                title={`${folder}\nThreads that already use it keep it.`}
+                onClick={() => {
+                  setMenu(false);
+                  ask(connection, { kind: "remove_workspace_folder", workspaceId: workspace.id, path: folder });
+                }}
+              >
+                Unlink {tildePath(folder)}
+                {gone ? " (gone)" : ""}
+              </button>
+            );
+          })}
           <button
             type="button"
             onClick={() => {
               setMenu(false);
-              if (window.confirm(`Remove "${workspace.name}" and its threads from Pi Desk?\n\nNothing is deleted: the folders, Pi's sessions, worktrees and artifacts stay where they are.`)) void connection.call({ kind: "remove_workspace", workspaceId: workspace.id }).catch(() => undefined);
+              if (window.confirm(`Remove "${workspace.name}" and its threads from Pi Desk?\n\nNothing is deleted: the folders, Pi's sessions, worktrees and artifacts stay where they are.`)) ask(connection, { kind: "remove_workspace", workspaceId: workspace.id });
             }}
           >
             Remove from Pi Desk…
@@ -314,10 +331,9 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
                   <button
                     type="button"
                     role="menuitem"
-                    disabled={isCurrent && next === undefined}
                     title="Take it off the list. Nothing is deleted."
                     onClick={pick(() => {
-                      // The open thread cannot be archived: show another first.
+                      // The open thread: show another first, if there is one. Without one the page shows none.
                       const leave = isCurrent && next ? connection.call({ kind: "open_thread", threadId: next.id }) : Promise.resolve();
                       void leave.then(() => connection.call({ kind: "archive_thread", threadId: thread.id })).catch((err: unknown) => window.alert(err instanceof Error ? err.message : String(err)));
                     })}
