@@ -1,16 +1,93 @@
 <p align="center">
-  <img src="assets/icon.png" width="128" height="128" alt="Pi Desk logo: a green π on a dark rounded square">
+  <img src="assets/pi-logo.webp" width="180" alt="Temple inspired pi symbol" />
 </p>
 
-<h1 align="center">Pi Desk</h1>
+<h1 align="center">π desk</h1>
+
+<p align="center"><strong>An instrument for the creative programmer to stay in flow.</strong></p>
 
 <p align="center">
-  Pi Desk gives you a Mac window onto the <a href="https://pi.dev">Pi coding agent</a>.<br>
-  Read code beside the conversation, review commands that need your approval,<br>
-  and see which files Pi has read. Reopen a thread to pick up where you left off.
+  Programming is an art of creation and the best moments happen<br>
+  when the distance between imagination and implementation disappears.
 </p>
 
-## Set up Pi Desk on your Mac
+<p align="center">Pi Desk is a space for those moments.</p>
+
+<p align="center">
+  <a href="https://github.com/raghavan/pi-desk/releases/latest/download/Pi-Desk-mac-arm64.dmg">Download for Mac</a> <!-- pii-ok: the public repository's address -->
+  &nbsp;·&nbsp; <a href="#get-pi-desk">Get Pi Desk</a>
+  &nbsp;·&nbsp; <a href="#the-manual">The manual</a>
+</p>
+
+## Pi's Minimalism
+
+[Pi](https://pi.dev) embraces a remarkably simple approach to agentic computing.
+
+* Four default tools: `read`, `write`, `edit`, `bash`.
+* A minimal system prompt.
+* A model agnostic architecture.
+* An extensible agent runtime.
+* Persistent sessions with branching conversations.
+
+Instead of prescribing how intelligence should work, Pi provides the primitives and allows the programmer to compose the experience.
+
+Minimalism is not the absence of capability. It is the absence of unnecessary complexity.
+
+## Pi Desk's Dumbness
+
+Pi Desk is intentionally dumb.
+
+It is a workspace, not another intelligence layer. It should neither compete with Pi nor dictate how the programmer works.
+
+Its responsibilities are simple:
+
+* Render the agent's interactions.
+* Provide a workspace for code, conversations and artifacts.
+* Preserve the continuity of a programmer's thoughts.
+* Expose capabilities without imposing workflows.
+* Keep the programmer in control.
+
+The intelligence belongs to the model.  
+The execution belongs to Pi.  
+The experience belongs to Pi Desk.  
+The imagination belongs to you.
+
+## Flow as a Design Principle
+
+Every interface, abstraction and interaction must answer one question:
+
+Does it help the programmer stay in flow?
+
+If it does not, it does not belong here.
+
+---
+
+## Get Pi Desk
+
+Pi Desk is a Mac app. It runs on your machine, beside your code.
+
+### Download
+
+For a Mac with Apple silicon (M1 or later). No Node, Git or checkout needed.
+
+**[Download Pi Desk](https://github.com/raghavan/pi-desk/releases/latest/download/Pi-Desk-mac-arm64.dmg)** <!-- pii-ok: the public repository's address -->
+
+1. Open `Pi-Desk-mac-arm64.dmg` and drag **Pi Desk** to **Applications**.
+2. Open Pi Desk. The first time, macOS may say it cannot check the app for malicious software.
+   Open **System Settings → Privacy & Security**, scroll to the message about Pi Desk, click
+   **Open Anyway**, and confirm. (This step goes away once releases are signed with an Apple Developer ID.)
+3. Choose **Help → Sign In to a Model Provider…**. Terminal opens and asks for the provider
+   (`openai-codex` if you just press Return), then signs you in through your browser.
+
+Then press **⌘O** to choose a project folder. Try asking Pi,
+**“Where does this project start? Show me the first file I should read.”**
+
+**Updating.** The link always gives the newest version. Download it again and drag the new Pi Desk over
+the old one in Applications (choose **Replace**). Nothing you had is lost: your projects, threads and
+settings live outside the app. The new version reopens the project and thread you were in, with the window
+where you left it. **Pi Desk → About Pi Desk** shows which version you have.
+
+### Build it from source
 
 Copy this prompt into a coding agent that can run commands in Terminal on your Mac.
 
@@ -31,19 +108,30 @@ Install and open Pi Desk on this Mac.
    Tell me how to open my first project and how to launch Pi Desk again.
 ```
 
-Once the app opens, press **⌘O** to choose a project folder. Try asking Pi,
-**“Where does this project start? Show me the first file I should read.”**
-
 Prefer to run the commands yourself? See [manual setup](#run).
 
-## Why a window onto Pi?
+---
 
-Pi Desk is deliberately a “dumb” harness. Pi owns the agent loop. It calls the model,
-runs the tools that policy allows, and returns their results to the model. Pi Desk
-gives you a window onto that loop. Its job is to show what Pi is doing and give you
-controls for permissions, memory, and context. Pi Desk has no model of its own.
+## The manual
 
-### What makes Pi a useful harness?
+Everything below is reference. Read what you need, when you need it.
+
+**Working**  
+[How Pi Desk sits on Pi](#how-pi-desk-sits-on-pi) · [Projects and threads](#projects-and-threads) · [The header](#the-header) · [Keys](#keys) · [Queued messages](#queued-messages) · [Images](#images) · [Folders](#folders) · [Outcomes](#outcomes) · [The reader](#the-reader)
+
+**Trust**  
+[What leaves your machine](#what-leaves-your-machine) · [What the agent may do](#what-the-agent-may-do) · [What the app window may do](#what-the-app-window-may-do) · [Keeping personal data out of the repository](#keeping-personal-data-out-of-the-repository)
+
+**Building**  
+[Run](#run) · [Releases](#releases) · [Layout](#layout) · [License](#license)
+
+## How Pi Desk sits on Pi
+
+Pi owns the agent loop. It calls the model, runs the tools that policy allows, and returns
+their results to the model. Pi Desk gives you a window onto that loop: it shows what Pi is
+doing and gives you controls for permissions, memory, and context. Pi Desk has no model of its own.
+
+### What Pi exposes, and how Pi Desk uses it
 
 | Boundary | What Pi exposes | How Pi Desk uses it |
 | --- | --- | --- |
@@ -508,12 +596,43 @@ The Pi Desk app opens on that folder and the terminal is free again. `Enter` sen
 - `pi-desk --browser` runs the server in the terminal and uses a browser tab instead of the app.
   `pi-desk --demo` plays the recording. `pi-desk --help` lists the options.
 - The first run builds `dist/mac/Pi Desk.app` (a copy of Electron with our name and icon, pointing at this folder).
-  You can also start it from Finder or keep it in the Dock: it then opens a conversation without a folder.
-  An app started that way does not get your terminal's `PATH`, so commands Pi runs may not find all your tools;
-  starting with `pi-desk` avoids that.
+  You can also start it from Finder or keep it in the Dock: it then reopens the project and thread you had open
+  when you last quit it (or a conversation without a folder). Started that way, it asks your login shell for its
+  `PATH`, so the commands Pi runs find the same tools they would in Terminal.
 - The server's log is at `~/Library/Logs/Pi Desk/server.log` (Help → Show Server Log in Finder).
 - `npm link` makes the command point at this folder, so the folder must stay where it is. Remove the command with
   `npm unlink -g pi-desk`.
+
+### Releases
+
+`npm run app:release` builds the app that people download, in `dist/release/`. Unlike `dist/mac/Pi Desk.app`,
+it carries its own code: our `src/`, the built UI, and only the packages the server and Pi load at run time.
+`npm run app:check -- --release` copies it out of the repository and runs the self-check on it, the way the
+Dock would start it.
+
+Publishing is automatic. Every push to `main`, including a merged pull request, runs the
+[release workflow](.github/workflows/release.yml). It tests, builds and checks the app, then publishes it
+as the next version, tagged `v<version>` and marked **Latest**. The file is always named
+`Pi-Desk-mac-arm64.dmg`, so the download link at the top always gives the newest build that passed.
+A push whose tests fail publishes nothing, and the link keeps giving the build before it.
+
+- **Versions** go up by themselves, one patch at a time: after 3.1.5 comes 3.1.6
+  ([scripts/next-version.ts](scripts/next-version.ts)). The version is stamped into the app when it is built;
+  nothing is committed back. To start a new line, run `npm version minor` (or `major`): the next build is
+  exactly that version, and the ones after it count up from there.
+- **Where it builds.** On the maintainer's Mac, through a self-hosted GitHub runner, so a build waits while
+  that Mac is asleep. The repository is public, so no workflow that uses this runner may be started by a
+  pull request; the workflow file says why.
+- **Signing.** Releases are signed ad hoc for now, which is why macOS asks people to confirm the app once.
+  With an Apple Developer ID certificate in the runner Mac's keychain and the secrets the workflow lists,
+  they are signed and notarized instead.
+
+What survives a new version: everything Pi Desk keeps is outside the app bundle. Threads, projects and
+folders are in `~/Library/Application Support/Pi Desk`. That includes `app-state.json`, which records the
+open project and the window's place, and `ui-prefs.json`, which holds the sidebar width and the artifacts
+panel. Pi's sessions and sign-in are in `~/.pi`. Keep the app's name unchanged, because the data folder is
+named after it. Keep its bundle identifier unchanged too, because macOS ties the permissions people grant to it:
+`io.github.raghavan.pi-desk`. <!-- pii-ok: named after the public repository -->
 
 ### What the app window may do
 
@@ -589,6 +708,9 @@ src/app/        the Mac app (Electron main process)
   guards.ts           the lock-down rules, as plain functions
   server-process.ts   starts the server as a child process and waits for "ready"
   recents.ts          the Open Recent list
+  app-state.ts        the project and window place to come back to after a quit or an update
+  shell-path.ts       the login shell's PATH, for an app opened from the Dock
+  sign-in.ts          Help → Sign In to a Model Provider (Pi's own sign-in, in Terminal)
   image-picker.ts     makes the attach button open the Mac file dialog at the Desktop
   self-check.ts       the app testing its own lock-down
 src/server/     Node process
@@ -603,6 +725,7 @@ src/server/     Node process
   narration.ts        speaks an explainer's lines with Kokoro, offline (explainer/kokoro_tts.py)
   web-server.ts       HTTP + WebSocket on 127.0.0.1, Host/Origin/token checks; image upload and serving
   blob-store.ts       image bytes, in memory, by content hash
+  ui-prefs.ts         the page's view settings (sidebar width, …), kept in a file so they outlive the app
   folder-store.ts     folders added to a session before threads existed; read once when the session becomes a thread
   pi-launch.ts        how Pi is started (flags, tool allowlist, environment)
   startup.ts          project-folder check, opening the browser
@@ -631,7 +754,7 @@ src/client/     browser
   view-model/         what a tool card says, how a diff is laid out, which text is a file link (pure)
   reader/             loads the Monaco editor, lazily
   view/               React components (Markdown.tsx draws replies; Header.tsx has the session and model menus)
-scripts/        smoke test, app check, app bundle and icon builders, recording tools
+scripts/        smoke test, app check, app bundle, release (make-release.ts, next-version.ts) and icon builders, recording tools
   pii-check.ts        the PII check (files, staged changes, commits)
   pii/                its rules, and what it reads about this machine
   network-check.ts    watches the running app's sockets
@@ -643,3 +766,7 @@ test/           Vitest; fixtures are recorded real Pi output
 
 [MIT](LICENSE). Use it, change it and share it, for any purpose, at no cost. The dependencies keep their own
 licenses (all MIT, except TypeScript, which is Apache-2.0).
+
+---
+
+<p align="center"><em>Made for the joy of programming.</em></p>
