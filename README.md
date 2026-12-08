@@ -5,9 +5,63 @@
 <h1 align="center">Pi Desk</h1>
 
 <p align="center">
-  A local, single-user Mac app for the <a href="https://pi.dev">Pi coding agent</a>, in the style of Claude Code.<br>
-  Everything except model inference runs on this machine; the app's server listens on <code>127.0.0.1</code> only.
+  Pi Desk gives you a Mac window onto the <a href="https://pi.dev">Pi coding agent</a>.<br>
+  Read code beside the conversation, review commands that need your approval,<br>
+  and see which files Pi has read. Reopen a thread to pick up where you left off.
 </p>
+
+## Set up Pi Desk on your Mac
+
+Copy this prompt into a coding agent that can run commands in Terminal on your Mac.
+
+```text
+Install and open Pi Desk on this Mac.
+
+1. Check for macOS, Git, npm, and Node.js 24 or newer. Install any missing
+   tools using the package manager already on this Mac, if available.
+2. Use my existing Pi Desk checkout if you find one. Otherwise, clone
+   https://github.com/raghavan/pi-desk.git into ~/Developer/pi-desk.
+   Keep the checkout there because the launcher uses it.
+3. In the checkout, run `npm install`, then `npm link`.
+4. Run `npx pi auth check --provider openai-codex` in the checkout.
+   If sign in is needed, give me the exact Terminal command to run there:
+   `npx pi auth login openai-codex`. Wait for me, then check again.
+5. Once Pi reports ready, run `pi-desk --help` to verify the launcher.
+   Run `cd ~ && pi-desk` to open the app without a project folder.
+   Tell me how to open my first project and how to launch Pi Desk again.
+```
+
+Once the app opens, press **⌘O** to choose a project folder. Try asking Pi,
+**“Where does this project start? Show me the first file I should read.”**
+
+Prefer to run the commands yourself? See [manual setup](#run).
+
+## Why a window onto Pi?
+
+Pi Desk is deliberately a “dumb” harness. Pi owns the agent loop. It calls the model,
+runs the tools that policy allows, and returns their results to the model. Pi Desk
+gives you a window onto that loop. Its job is to show what Pi is doing and give you
+controls for permissions, memory, and context. Pi Desk has no model of its own.
+
+### What makes Pi a useful harness?
+
+| Boundary | What Pi exposes | How Pi Desk uses it |
+| --- | --- | --- |
+| Human input | Pi accepts prompts and stop requests through its RPC interface. It emits events as the run progresses. | Send a prompt, follow tool activity, or press Esc to stop the run. |
+| Tool execution | The `tool_call` hook runs before a tool executes. An extension can block the call and give Pi a reason. | The permission extension checks the tool and its arguments. It can allow the call, block it, or ask you to decide. |
+| Memory | Pi stores conversation history in a session that can be resumed. | Each thread maps to a Pi session. Project notes and saved diagrams live in files. Pi can use `kb_search` and `kb_read` to retrieve relevant text across threads. |
+| Context | The `before_agent_start` hook lets an extension supply context in a separate message. | Pi Desk supplies changes to the thread’s folders and memory location. The reader shows which file or selection will accompany your question. You can remove it before sending. |
+
+**Example.** If the model requests `bash` with `git push`, Pi emits a tool call.
+The Pi Desk extension pauses it and shows you the command. If you deny it, the
+extension returns a blocked result to Pi and the command never runs. Other tools
+have different rules. For example, an edit inside a writable project folder can run
+without a prompt. See [permission rules](#what-the-agent-may-do).
+
+Open **Context** with **⌘B** to inspect the active thread. It shows memory files,
+linked folders, files Pi has read, and context window usage. Pi reports the total.
+Pi Desk estimates the breakdown by category. A saved project note can be available
+for later retrieval without taking up space in every prompt.
 
 **How it works, in four minutes.** A narrated walk through the parts: what Pi does and what Pi Desk does, the
 four processes, the life of a prompt, the state, the permission gate, the code reader, and what happens when Pi
