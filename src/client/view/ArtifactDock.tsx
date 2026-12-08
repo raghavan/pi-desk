@@ -24,6 +24,7 @@ export interface ArtifactDockProps {
   signal: string;
   /** Changes when the user asks for the panel (⌘J): shown if hidden, hidden if shown. */
   toggleSignal: number;
+  onStatus: (status: { open: boolean; count: number; fresh: number }) => void;
 }
 
 /**
@@ -36,13 +37,13 @@ export interface ArtifactDockProps {
  * A card opens its artifact in the panel, with a way back to the list.
  *
  * It is a column beside the conversation, and its left edge can be dragged.
- * Close it (× or ⌘J) and what is left is a small tab on the window's edge
- * with the count; it stays closed, in this and later sessions, until you
+ * Close it (× or ⌘J) and reopen it from the header's artifacts icon;
+ * it stays closed, in this and later sessions, until you
  * open it again or Pi saves an artifact, which brings it back showing that
  * artifact (a new video, explainer or not, shows in its place at the top of the list). A thread that has saved nothing has no panel unless you ask for
  * it.
  */
-export function ArtifactDock({ thread, connection, signal, toggleSignal }: ArtifactDockProps) {
+export function ArtifactDock({ thread, connection, signal, toggleSignal, onStatus }: ArtifactDockProps) {
   const [artifacts, setArtifacts] = useState<ArtifactInfo[] | null>(null);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   /** The artifact opened in the panel, by its `rel`; null is the list. */
@@ -107,9 +108,10 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal }: Artif
   useEffect(() => {
     if (asked.current === toggleSignal) return;
     asked.current = toggleSignal;
-    setWanted(shown === "hidden");
-    setShown(shown === "hidden" ? "open" : "hidden");
-  }, [toggleSignal, shown, setShown]);
+    const visible = shown === "open" && ((artifacts?.length ?? 0) > 0 || wanted);
+    setWanted(!visible);
+    setShown(visible ? "hidden" : "open");
+  }, [toggleSignal, shown, setShown, artifacts, wanted]);
 
   const pick = (rel: string) => {
     setOpened(rel);
@@ -141,18 +143,12 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal }: Artif
   const current = opened === null ? undefined : list.find((artifact) => artifact.rel === opened);
   const now = Date.now();
 
-  if (list.length === 0 && !wanted) return null; // nothing saved yet: no panel, and nothing on the edge either
-  if (shown === "hidden") {
-    if (list.length === 0) return null;
-    return (
-      <button type="button" className={`dock-tab${fresh.size > 0 ? " dock-tab-fresh" : ""}`} onClick={() => setShown("open")} title="Show this thread's artifacts (⌘J)" aria-label={`Show this thread's ${list.length} ${list.length === 1 ? "artifact" : "artifacts"}${fresh.size > 0 ? `, ${fresh.size} new` : ""}`}>
-        <span aria-hidden="true">◂</span>
-        <span className="dock-tab-count">{list.length}</span>
-        <span className="dock-tab-label">artifacts</span>
-        {fresh.size > 0 && <span className="dock-tab-new">{fresh.size} new</span>}
-      </button>
-    );
-  }
+  const visible = shown === "open" && (list.length > 0 || wanted);
+  useEffect(() => {
+    onStatus({ open: visible, count: list.length, fresh: fresh.size });
+  }, [onStatus, visible, list.length, fresh.size]);
+
+  if (!visible) return null;
 
   return (
     <aside ref={panel} style={width === undefined ? undefined : { width }} className="dock dock-docked" aria-label="Artifacts of this thread">

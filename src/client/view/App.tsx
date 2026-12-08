@@ -378,6 +378,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
 
   // What the reader is showing goes with the next prompt, unless switched off.
   const [dockToggle, setDockToggle] = useState(0);
+  const [dockStatus, setDockStatus] = useState({ open: false, count: 0, fresh: 0 });
   const [attached, setAttached] = useState(true);
   const [focusSignal, setFocusSignal] = useState(0);
   const viewing = reader.visible && reader.current !== null && reader.current.proposal === undefined ? reader.viewing : null;
@@ -509,7 +510,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
 
   return (
     <div className={chrome ? "main" : "app"}>
-      <Header ui={ui} connection={connection} busy={busy} chrome={chrome} />
+      <Header ui={ui} connection={connection} busy={busy} chrome={chrome} artifacts={chrome?.thread && app !== null && view === "conversation" ? { ...dockStatus, onToggle: () => setDockToggle((n) => n + 1) } : undefined} />
       <Banners ui={ui} onRestart={connection.restartAgent} onDismissError={() => store.dispatch({ type: "dismiss_error" })} />
       {chrome?.thread?.review && view === "conversation" && <ReviewBar hub={chrome.hub} thread={chrome.thread} connection={connection} onOpenThread={chrome.onOpenThread} />}
       {chrome?.thread && view === "library" && <Context hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} />}
@@ -538,7 +539,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
           <Composer canSend={canPrompt(ui)} canQueue={canQueue(ui)} queue={app?.queue ?? NO_QUEUE} queuePaused={app?.queuePaused ?? false} onUnqueue={connection.unqueuePrompt} onResumeQueue={connection.resumeQueue} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} focusSignal={focusSignal} settings={<ComposerSettings ui={ui} connection={connection} busy={busy} chrome={chrome} />} />
         </div>
         {reader.visible && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} onAskPi={askPi} cwd={cwd} />}
-        {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} />}
+        {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} onStatus={setDockStatus} />}
         {chrome?.thread && chrome.contextShown && app !== null && <ContextDock key={chrome.thread.id} hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} />}
       </div>
       {quickOpen && <QuickOpen files={files} onPick={(path) => openFile({ path })} onClose={() => setQuickOpen(false)} />}
