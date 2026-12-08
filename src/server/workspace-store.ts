@@ -16,6 +16,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 import { MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, NO_FOLDER_WORKSPACE, isKbProject, isKbTopic } from "../shared/hub.ts";
 import type { FolderAccess } from "../shared/hub.ts";
+import { parseIntent } from "../shared/intent.ts";
+import type { ThreadIntent } from "../shared/intent.ts";
 
 export interface StoredWorkspace {
   id: string;
@@ -66,6 +68,8 @@ export interface StoredThread {
   queuedAt?: string;
   /** When you last saw or reviewed it. It waits for review while `queuedAt` is later than this. */
   reviewedAt?: string;
+  /** What the conversation is for (see `shared/intent.ts`). */
+  intent?: ThreadIntent;
 }
 
 export interface StoreData {
@@ -207,8 +211,11 @@ function parseThread(value: unknown): StoredThread | null {
     ...(isTime(value["turnEndedAt"]) ? { turnEndedAt: value["turnEndedAt"] } : {}),
     ...(isTime(value["queuedAt"]) ? { queuedAt: value["queuedAt"] } : {}),
     ...(isTime(value["reviewedAt"]) ? { reviewedAt: value["reviewedAt"] } : {}),
+    ...withIntent(parseIntent(value["intent"])),
   };
 }
+
+const withIntent = (intent: ThreadIntent | null) => (intent === null ? {} : { intent });
 
 function trim(data: StoreData): void {
   if (data.threads.length <= MAX_THREADS) return;

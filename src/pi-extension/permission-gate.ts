@@ -24,6 +24,7 @@ import type { GateDecision, PermissionAsk, PermissionChoice } from "../shared/pe
 import { registerBash } from "./bash-tool.ts";
 import type { BashPlan } from "./bash-tool.ts";
 import { FOLDERS_FILE_ENV, readFolderList } from "./folder-list.ts";
+import { registerIntentTool } from "./intent-tool.ts";
 import { KB_ROOT_ENV, registerKbTools } from "./kb-tools.ts";
 import type { FolderList } from "./folder-list.ts";
 import { PERMISSIONS_FILE_ENV, readPermissionSettings } from "./permission-settings.ts";
@@ -196,6 +197,8 @@ export default function permissionGate(pi: ExtensionAPI): void {
   // Looking things up in the knowledge base, when the server said where it is.
   const kbRoot = process.env[KB_ROOT_ENV];
   if (kbRoot !== undefined && kbRoot !== "") registerKbTools(pi, kbRoot);
+  // Keeping the thread's intent current; it only reports to Pi Desk.
+  registerIntentTool(pi);
   const gate = createGate({ onBash: bash.plan });
   pi.on("tool_call", (event, ctx) => gate(event, ctx));
   // The note the server left for the next prompt (added folders, the thread's memory), as a context message.

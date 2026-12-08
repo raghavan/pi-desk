@@ -4257,3 +4257,214 @@ button.icon:focus-visible,
   display: flex;
   gap: 0.5rem;
 }
+
+/* ---- The thread's intent, at the top of the artifacts panel (IntentHeader.tsx) ---- */
+
+.intent {
+  flex: none;
+  padding: 0.75rem 0.9rem 0.85rem;
+  border-bottom: 1px solid var(--border);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+}
+
+.intent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.15rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--add-bg);
+  color: var(--add);
+  font: inherit;
+  font-size: 11px;
+}
+
+.intent-chip.warn,
+.intent-chip.drifting {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+button.intent-chip {
+  cursor: pointer;
+}
+
+button.intent-chip:hover {
+  border-color: var(--warn);
+}
+
+.intent-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.intent-title {
+  display: block;
+  width: 100%;
+  margin: 0.45rem 0 0.2rem;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  text-align: left;
+  cursor: text;
+}
+
+.intent-title:hover {
+  text-decoration: underline dotted var(--faint);
+  text-underline-offset: 4px;
+}
+
+.intent-sub {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.intent-reason {
+  margin-top: 0.35rem;
+}
+
+.intent-was {
+  margin: 0;
+  color: var(--faint);
+  font-size: 12.5px;
+  text-decoration: line-through;
+}
+
+.intent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.65rem;
+}
+
+.intent-pill {
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.intent-pill:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+
+.intent-pill.primary {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+.intent-pill:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.intent-card {
+  margin-top: 0.7rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+  border-radius: 10px;
+  background: var(--warn-bg);
+}
+
+.intent-card-label {
+  color: var(--warn);
+  font-size: 11px;
+}
+
+.intent-card-text {
+  margin: 0.25rem 0 0.2rem;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.intent-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 0.75rem 0 0;
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  text-align: center;
+}
+
+.intent-stats > div + div {
+  border-left: 1px solid var(--border);
+}
+
+.intent-stats dd {
+  margin: 0;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.intent-stats dt {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.intent-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.intent-empty .intent-actions,
+.intent-empty .intent-pill {
+  margin-top: 0;
+}
+
+.intent-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 0.55rem;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.intent-field textarea,
+.intent-field input {
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  resize: vertical;
+}
+
+.intent-field textarea:focus,
+.intent-field input:focus,
+.intent-pill:focus-visible,
+.intent-title:focus-visible,
+button.intent-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.intent-error {
+  margin: 0.5rem 0 0;
+  color: var(--bad);
+  font-size: 12px;
+}

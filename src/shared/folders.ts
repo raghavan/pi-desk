@@ -16,6 +16,8 @@
  */
 
 /** `customType` of the context message that carries the notes (see `prompt-context.ts`). */
+import { stripIntentNote } from "./intent.ts";
+
 export const CONTEXT_MESSAGE_TYPE = "pi-desk/context";
 
 const OPEN = "[Folders added to this conversation: ";
@@ -105,7 +107,8 @@ export function parseMemoryNote(text: string): { memory: MemoryPaths | null; mes
 export function parsePromptNotes(text: string): { folders: string[] | null; memory: MemoryPaths | null; message: string } {
   const folders = parseFolderNote(text);
   const memory = parseMemoryNote(folders.message);
-  return { folders: folders.folders, memory: memory.memory, message: memory.message };
+  // The note about the thread's intent comes last and is not drawn on the prompt: the panel shows the intent.
+  return { folders: folders.folders, memory: memory.memory, message: stripIntentNote(memory.message) };
 }
 
 /** The last part of a path: what a folder is called on a chip. */
