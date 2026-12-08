@@ -44,8 +44,9 @@ threads, so nothing from before is lost.
 else the open thread's) and opens straight in the conversation:
 
 - It uses the folders linked to the project (the project's ⋯ menu, "Link a folder…"). The first is Pi's
-  working folder, read and write; the others are read only. Pi may still read files anywhere else on the
-  computer, except where secrets are kept.
+  working folder; Pi may change files in all of them. A folder linked later is given to the project's
+  threads that are already there too. Any of them can be made read only from the thread. Pi may still read
+  files anywhere else on the computer, except where secrets are kept.
 - Its title is the first line of the first thing you ask in it. Rename it from the bar at the top at any time.
 - A thread that was started and never used is reopened instead of making another empty one.
 
@@ -179,7 +180,7 @@ The settings of a conversation are in a row under the message box:
 
 | Part | What it does |
 |---|---|
-| Project name | A label for the folder Pi works in. Click it for "Read anywhere": what Pi may read. A conversation with no working folder also lists its added folders and **+ folder** there. See [Projects and threads](#projects-and-threads) |
+| Folder chips | The folders Pi works in, always shown under the message box: a filled dot where Pi may change files, a half one where it may only read. Click them for the folders panel: make one read only, remove it, or turn on "Read anywhere". **+ folder** adds another. See [Projects and threads](#projects-and-threads) |
 | `84% full` | Shown only once the model's context window is 80% full. Hover for the breakdown |
 | Model name | Click to choose another model, how much it thinks, and when Pi asks before it acts; also to see or remove the internet commands you said to always allow. The foot of the panel says how full the context is and the tokens used this session. See [What the agent may do](#what-the-agent-may-do) |
 

@@ -74,9 +74,9 @@ describe("what the policy offers for a path outside", () => {
     expect(evaluate("grep", { pattern: "x", path: repo, glob: "../**" }, env(), none)).toMatchObject({ action: "block" });
   });
 
-  it("asks nothing when Pi Desk cannot ask: the refusal tells Pi the user can add a folder", () => {
+  it("asks nothing when Pi Desk cannot ask: the refusal tells Pi the user can link a folder to the project", () => {
     const verdict = evaluate("read", { path: join(plain, "todo.md") }, env({ offerFolders: false }), none);
-    expect(verdict).toMatchObject({ action: "block", reason: expect.stringContaining("add a folder to this conversation") });
+    expect(verdict).toMatchObject({ action: "block", reason: expect.stringContaining("Link a folder…") });
   });
 
   it("still refuses a change in a folder added for reading only, without asking", () => {
@@ -146,7 +146,8 @@ describe("the gate asks, and checks the call again after the answer", () => {
 
   it("denies, and does not ask where the server cannot add folders", async () => {
     const denied = harness(() => "deny");
-    expect(await denied.run("read", { path: join(plain, "todo.md") })).toMatchObject({ block: true });
+    // Pi is told it may ask again by running the call again, not to send the user looking for a control.
+    expect(await denied.run("read", { path: join(plain, "todo.md") })).toMatchObject({ block: true, reason: expect.stringContaining("run the same call again") });
     expect(denied.decisions).toEqual(["denied"]);
 
     const mute = harness(() => "folder", false);

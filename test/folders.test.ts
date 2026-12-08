@@ -132,12 +132,12 @@ describe("what the policy allows once a folder is added", () => {
     expect(evaluate("write", { path: join(other, "new.md"), content: "x" }, env(), none)).toMatchObject({ action: "allow" });
   });
 
-  it("still blocks everywhere else, and tells Pi the user can add a folder", () => {
+  it("still blocks everywhere else, and tells Pi the user can link a folder to the project", () => {
     const blocked = evaluate("read", { path: join(home, ".ssh", "id") }, env(), none);
     expect(blocked).toMatchObject({ action: "block" });
     const reason = (blocked as { reason: string }).reason;
     expect(reason).toContain(other);
-    expect(reason).toContain("add a folder to this conversation");
+    expect(reason).toContain("Link a folder…");
     expect(evaluate("read", { path: join(other, "..", "..", ".ssh", "id") }, env(), none)).toMatchObject({ action: "block" });
   });
 

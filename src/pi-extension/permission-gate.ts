@@ -77,6 +77,9 @@ export interface GateOptions {
 export type GateResult = { block: true; reason: string } | undefined;
 
 const DENIED = "The user denied permission for this call. Do not retry it or try to reach the same result another way. Tell the user what you wanted to do and ask how to proceed.";
+/** A folder that was not allowed. Asked again, the user may say yes: running the call again is how they are asked. */
+const folderDenied = (folder: string) =>
+  `The user did not allow ${folder} in this conversation, so the call was not run. Do not try to reach it another way. Tell the user what you wanted to do there. If they then want to allow it, run the same call again: Pi Desk asks them again, with an "Allow folder" button.`;
 
 /**
  * Build the handler. Standing grants live in this closure — in Pi's memory,
@@ -183,7 +186,7 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
       }
       // "deny", a dismissed dialog (undefined), an answer that was not offered, or anything unexpected.
       report("denied");
-      return { block: true, reason: DENIED };
+      return { block: true, reason: verdict.kind === "folder" ? folderDenied(verdict.folder) : DENIED };
     } catch (err) {
       report("blocked");
       return { block: true, reason: `Pi Desk's permission check failed, so the call was not run: ${(err as Error).message}` };

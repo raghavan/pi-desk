@@ -411,7 +411,11 @@ function globCanLeave(glob: string): boolean {
 function outsideReason(shown: string, env: PolicyEnv): string {
   const added = env.folders ?? [];
   const where = added.length === 0 ? `inside the project folder (${env.cwd})` : `inside the project folder (${env.cwd}) and the folders the user added (${added.join(", ")})`;
-  return `Pi Desk only lets file tools work ${where}. "${shown}" is outside ${added.length === 0 ? "it" : "them"}. The user was not asked; do not retry with another spelling of the path. If the work needs that place, tell the user: they can add a folder to this conversation in Pi Desk at any time.`;
+  // Where Pi Desk can ask, a place it did not offer is one it never offers; elsewhere nobody could be asked.
+  const why = env.offerFolders
+    ? "Pi Desk does not offer that place to be added (the home folder, a place that holds secrets or is closed to Pi, or a path it cannot follow), so the user was not asked."
+    : "The user could not be asked from here.";
+  return `Pi Desk only lets file tools work ${where}. "${shown}" is outside ${added.length === 0 ? "it" : "them"}. ${why} Do not retry with another spelling of the path. If the work needs a folder there, tell the user they can link it to the project: "Link a folder…" in the project's ⋯ menu in the sidebar. Every thread of the project gets it, this one included.`;
 }
 
 const within = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
