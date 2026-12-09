@@ -6,6 +6,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { Timeline } from "../src/client/view/Timeline.tsx";
 import { ToolCard } from "../src/client/view/ToolCard.tsx";
 import type { AssistantStatus, Block, PermissionRequest, ToolRun } from "../src/shared/state/app-state.ts";
 
@@ -143,6 +144,35 @@ describe("ToolCard", () => {
     expect(text(html)).toContain("Deny ⌘D");
     expect(text(html)).toContain("Allow this exact command for the session");
     expect(text(html)).toContain("Deny");
+  });
+
+  it("says where a question stands among the step's calls", () => {
+    const command = "curl https://example.com/b";
+    const ask: PermissionRequest = { requestId: "d2", toolCallId: "c1", toolName: "bash", kind: "command", command };
+    const html = renderToStaticMarkup(createElement(ToolCard, { block: call("bash", { command }), run: undefined, messageStatus: "complete", live: true, cwd: CWD, permission: ask, onPermission: () => {}, place: "A new question." }));
+    expect(html).toContain('<p class="ask-place">A new question.</p>');
+    expect(render(call("bash", { command }), undefined, "complete", true, ask)).not.toContain("ask-place");
+  });
+
+  it("marks a question that follows an answered one in the same step", () => {
+    const calls = ["a", "b", "c"].map((id) => call("bash", { command: `curl https://example.com/${id}` }, { toolCallId: id }));
+    const tools = { a: ran("bash", { toolCallId: "a", status: "running", permission: "project" }) };
+    const ask: PermissionRequest = { requestId: "d2", toolCallId: "b", toolName: "bash", kind: "internet", command: "curl https://example.com/b", rules: ["curl"], choices: ["once", "project", "all", "deny"] };
+    const html = renderToStaticMarkup(
+      createElement(Timeline, {
+        items: [{ kind: "assistant", id: "m1", blocks: calls, status: "complete" }],
+        tools,
+        permissions: [ask],
+        cwd: CWD,
+        run: null,
+        loaded: true,
+        onPermission: () => {},
+        answering: false,
+        onOpenFile: () => {},
+        fileIndex: null,
+      }),
+    );
+    expect(text(html)).toContain("A new question: you answered 1 other in this step, and this one is different. 1 more call waits behind it and may ask too.");
   });
 
   it("asks before an edit with the path and the proposed change", () => {

@@ -59,7 +59,11 @@ export interface GateContext {
     select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>;
     setStatus(key: string, text: string | undefined): void;
   };
-  sessionManager: { getSessionId(): string };
+  sessionManager: {
+    getSessionId(): string;
+    /** The newest entry of the conversation. While a step's tools run, that is the assistant message that called them. Absent in tests. */
+    getLeafEntry?(): unknown;
+  };
 }
 
 /** What the gate needs from outside. Tests replace each; the defaults read what the server wrote. */
@@ -107,6 +111,13 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
   const canSandbox = options.canSandbox ?? sandboxAvailable();
   const canAddFolders = options.canAddFolders ?? Boolean(process.env[FOLDERS_FILE_ENV]);
   const grantsBySession = new Map<string, Set<string>>();
+  /**
+   * Calls already answered as part of a question about several commands, by tool call id: the exact command the
+   * user saw, and what they said. A call runs under it only if its command is still that command. Used once.
+   */
+  const answered = new Map<string, { command: string; decision: GateDecision }>();
+  /** Calls the user asked to decide one by one: each gets a question of its own. */
+  const alone = new Set<string>();
 
   return async function gate(event, ctx) {
     const forPiDesk = ctx.mode === undefined || ctx.mode === "rpc";
@@ -126,14 +137,14 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
       // A path outside is put to the user only where the answer can reach them and the server can add the folder.
       const offerFolders = canAddFolders && ctx.hasUI && forPiDesk;
       /** The policy's verdict, on the folders and settings as they are now: read afresh each time. */
-      const decide = () => {
+      const decide = (toolName = event.toolName, input = event.input) => {
         const added = foldersFor(sessionId);
         const { settings, sealed: settingsSealed } = settingsFor(ctx.cwd);
         const sealed = [...added.sealed, ...settingsSealed];
         const auto = settings.mode === "auto-local" && canSandbox ? { auto: { saved: new Set([...settings.projectRules, ...settings.globalRules]) } } : {};
-        const verdict = evaluate(event.toolName, event.input, { cwd: ctx.cwd, folders: added.folders, readOnly: added.readOnly ?? [], sealed, readAnywhere: settings.readAnywhere, offerFolders, ...auto }, grants);
+        const verdict = evaluate(toolName, input, { cwd: ctx.cwd, folders: added.folders, readOnly: added.readOnly ?? [], sealed, readAnywhere: settings.readAnywhere, offerFolders, ...auto }, grants);
         // Run the tool on exactly the path that was checked (see `resolveInProject`).
-        if (verdict.action === "allow" && verdict.path !== undefined && typeof event.input === "object" && event.input !== null) {
+        if (input === event.input && verdict.action === "allow" && verdict.path !== undefined && typeof event.input === "object" && event.input !== null) {
           (event.input as { path?: string }).path = verdict.path;
         }
         // Where the file tools may change things without asking: the sandbox needs it (see `SandboxOptions.writable`).
@@ -157,32 +168,82 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
         return run(verdict.standing ? "standing" : verdict.outside ? "outside" : null);
       }
 
+      // Answered already, in a question about several commands that listed this one. The policy was asked again
+      // above, so a block still blocks and nothing here widens what may run; this only spares a second question.
+      const earlier = answered.get(event.toolCallId);
+      answered.delete(event.toolCallId);
+      if (earlier !== undefined && (verdict.kind === "command" || verdict.kind === "internet") && verdict.command === earlier.command) {
+        if (earlier.decision === "denied") {
+          report("denied");
+          return { block: true, reason: DENIED };
+        }
+        return run(earlier.decision);
+      }
+
       if (!ctx.hasUI || !forPiDesk) {
         report("blocked");
         return { block: true, reason: "This call needs the user's permission and there is no way to ask." };
       }
       const asking = { toolCallId: event.toolCallId, toolName: event.toolName };
+      /**
+       * The step's later commands that would get this same question: asked about together, so that a step with
+       * four commands is one question and not four that look alike. Only commands whose answer means the same
+       * thing: the same kind, and never one that can send things out, which is always asked about by itself.
+       */
+      const together: Array<{ toolCallId: string; command: string; rules: string[]; grant?: string }> = [];
+      if ((verdict.kind === "command" || (verdict.kind === "internet" && !verdict.publish && verdict.rules.length > 0)) && !alone.has(event.toolCallId)) {
+        for (const call of laterCalls(ctx.sessionManager.getLeafEntry?.(), event.toolCallId)) {
+          if (together.length >= MAX_TOGETHER || call.name !== "bash" || answered.has(call.id)) continue;
+          const other = decide("bash", call.input).verdict;
+          if (other.action !== "ask" || other.kind !== verdict.kind) continue;
+          if (other.kind === "internet" && (other.publish || other.rules.length === 0)) continue;
+          if (other.kind === "command") together.push({ toolCallId: call.id, command: other.command, rules: [], grant: other.grant });
+          else if (other.kind === "internet") together.push({ toolCallId: call.id, command: other.command, rules: other.rules });
+        }
+      }
+      const also = together.length === 0 ? {} : { also: together.map((call) => call.command) };
       let ask: PermissionAsk;
-      if (verdict.kind === "command") ask = { ...asking, kind: "command", command: verdict.command };
+      if (verdict.kind === "command") ask = { ...asking, kind: "command", command: verdict.command, ...also, ...(together.length === 0 ? {} : { choices: ["once", "session", "each", "deny"] as PermissionChoice[] }) };
       else if (verdict.kind === "folder") {
         // A change cannot be allowed by adding the folder for reading only, so that answer is offered for reads alone.
         ask = { ...asking, kind: "folder", path: verdict.path, folder: verdict.folder, choices: verdict.write ? ["folder", "deny"] : ["folder", "folder-read", "deny"] };
       } else {
         // An answer can be saved only when there is something to save, and never for a command that sends things out.
-        const choices: PermissionChoice[] = verdict.publish || verdict.rules.length === 0 ? ["once", "deny"] : ["once", "project", "all", "deny"];
-        ask = { ...asking, kind: "internet", command: verdict.command, publish: verdict.publish, names: verdict.names, rules: verdict.rules, choices };
+        const choices: PermissionChoice[] = verdict.publish || verdict.rules.length === 0 ? ["once", "deny"] : together.length > 0 ? ["once", "project", "all", "each", "deny"] : ["once", "project", "all", "deny"];
+        // What "always" saves is every listed command's own rule: the server saves `rules` before it passes the answer on.
+        const rules = [...new Set([...verdict.rules, ...together.flatMap((call) => call.rules)])];
+        ask = { ...asking, kind: "internet", command: verdict.command, publish: verdict.publish, names: verdict.names, rules, ...also, choices };
       }
       const choices = ask.choices ?? DEFAULT_CHOICES;
       const answer = await ctx.ui.select(encodeAsk(ask), [...choices], ctx.signal ? { signal: ctx.signal } : {});
       const offered = choices.find((choice) => choice === answer);
+      /** The answer was for the listed commands too: remember it for when their calls come. */
+      const forAll = (decision: GateDecision) => {
+        for (const call of together) answered.set(call.toolCallId, { command: call.command, decision });
+      };
 
-      if (offered === "once") return run("once");
+      if (offered === "each") {
+        // One question each, starting with this call again. (`alone` stops the listed calls from being gathered up again.)
+        alone.add(event.toolCallId);
+        for (const call of together) alone.add(call.toolCallId);
+        return await gate(event, ctx);
+      }
+      alone.delete(event.toolCallId);
+      if (offered === "once") {
+        forAll("once");
+        return run("once");
+      }
       if (offered === "session" && "grant" in verdict) {
         grants.add(verdict.grant);
+        for (const call of together) if (call.grant !== undefined) grants.add(call.grant);
+        forAll("session");
         return run("session");
       }
       // Saved by the server before it passed the answer on; the next call reads it from the settings file.
-      if (offered === "project" || offered === "all") return run(offered);
+      if (offered === "project" || offered === "all") {
+        forAll(offered);
+        return run(offered);
+      }
       if ((offered === "folder" || offered === "folder-read") && verdict.kind === "folder") {
         // The server added the folder before it passed the answer on. Nothing is taken on trust: the call is
         // checked again against the list as it now is, and runs only if the policy now allows it outright.
@@ -196,6 +257,8 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
         return { block: true, reason: "The run was stopped before the user answered." };
       }
       // "deny", a dismissed dialog (undefined), an answer that was not offered, or anything unexpected.
+      // A plain "deny" of several commands denies them all; a dismissed dialog leaves the others to be asked about.
+      if (offered === "deny") forAll("denied");
       report("denied");
       return { block: true, reason: verdict.kind === "folder" ? folderDenied(verdict.folder) : DENIED };
     } catch (err) {
@@ -203,6 +266,23 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
       return { block: true, reason: `Pi Desk's permission check failed, so the call was not run: ${(err as Error).message}` };
     }
   };
+}
+
+/** How many other commands one question may list. More than this and the rest are asked about afterwards. */
+const MAX_TOGETHER = 11;
+
+/**
+ * The tool calls that come after `toolCallId` in the assistant message `entry` holds. Empty if `entry` is not the
+ * message that made this call (then nothing is known about the step, and each call is asked about by itself).
+ */
+function laterCalls(entry: unknown, toolCallId: string): Array<{ id: string; name: string; input: unknown }> {
+  const message = (entry as { type?: unknown; message?: { role?: unknown; content?: unknown } } | undefined)?.message;
+  if (message?.role !== "assistant" || !Array.isArray(message.content)) return [];
+  const calls = (message.content as Array<{ type?: unknown; id?: unknown; name?: unknown; arguments?: unknown }>).flatMap((block) =>
+    block?.type === "toolCall" && typeof block.id === "string" && typeof block.name === "string" ? [{ id: block.id, name: block.name, input: block.arguments }] : [],
+  );
+  const at = calls.findIndex((call) => call.id === toolCallId);
+  return at === -1 ? [] : calls.slice(at + 1);
 }
 
 export default function permissionGate(pi: ExtensionAPI): void {

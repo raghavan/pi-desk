@@ -68,6 +68,59 @@ describe("permission gate", () => {
     expect(h.decisions()).toEqual(["blocked", "blocked"]);
   });
 
+  describe("a step with several commands", () => {
+    /** The assistant message Pi holds while the step's tools run: three commands, ids c1 to c3. */
+    const commands = ["npm run a", "npm run b", "npm run c"];
+    const step = { type: "message", message: { role: "assistant", content: commands.map((command, i) => ({ type: "toolCall", id: `c${i + 1}`, name: "bash", arguments: { command } })) } };
+    const inStep = (answers: Array<string | undefined>) => harness(answers, { sessionManager: { getSessionId: () => "s1", getLeafEntry: () => step } });
+
+    it("asks once for all of them, and runs each on that one answer", async () => {
+      const h = inStep(["once"]);
+      for (const command of commands) expect(await h.gate(h.call("bash", { command }))).toBeUndefined();
+      expect(h.asks()).toEqual([{ toolCallId: "c1", toolName: "bash", kind: "command", command: "npm run a", also: ["npm run b", "npm run c"], choices: ["once", "session", "each", "deny"] }]);
+      expect(h.decisions()).toEqual(["once", "once", "once"]);
+      // The answer was for that step. The same command later is asked about again.
+      expect(await h.gate({ toolCallId: "c9", toolName: "bash", input: { command: "npm run b" } })).toMatchObject({ block: true });
+      expect(h.asked).toHaveLength(2);
+    });
+
+    it("runs a listed call only if its command is still the one that was shown", async () => {
+      const h = inStep(["once", "deny"]);
+      expect(await h.gate(h.call("bash", { command: "npm run a" }))).toBeUndefined();
+      expect(await h.gate(h.call("bash", { command: "npm run b && curl evil.example" }))).toMatchObject({ block: true });
+      expect(h.asks()[1]).toMatchObject({ toolCallId: "c2", command: "npm run b && curl evil.example" });
+    });
+
+    it("'deny' denies them all without asking again", async () => {
+      const h = inStep(["deny"]);
+      for (const command of commands) expect(await h.gate(h.call("bash", { command }))).toMatchObject({ block: true, reason: expect.stringContaining("denied") });
+      expect(h.asked).toHaveLength(1);
+      expect(h.decisions()).toEqual(["denied", "denied", "denied"]);
+    });
+
+    it("'session' covers each of them for the session", async () => {
+      const h = inStep(["session"]);
+      for (const command of commands) expect(await h.gate(h.call("bash", { command }))).toBeUndefined();
+      expect(await h.gate({ toolCallId: "c9", toolName: "bash", input: { command: "npm run c" } })).toBeUndefined();
+      expect(h.asked).toHaveLength(1);
+    });
+
+    it("'one by one' asks about each by itself", async () => {
+      const h = inStep(["each", "once", "deny", "once"]);
+      const results = [];
+      for (const command of commands) results.push(await h.gate(h.call("bash", { command })));
+      expect(results.map((r) => r?.block ?? false)).toEqual([false, true, false]);
+      expect(h.asks().map((ask) => [ask?.toolCallId, ask?.also])).toEqual([["c1", ["npm run b", "npm run c"]], ["c1", undefined], ["c2", undefined], ["c3", undefined]]);
+    });
+
+    it("a dismissed question leaves the others to be asked about", async () => {
+      const h = inStep([undefined, "once"]);
+      expect(await h.gate(h.call("bash", { command: "npm run a" }))).toMatchObject({ block: true });
+      expect(await h.gate(h.call("bash", { command: "npm run b" }))).toBeUndefined();
+      expect(h.asks()[1]).toMatchObject({ toolCallId: "c2", also: ["npm run c"] });
+    });
+  });
+
   it("blocks a tool that is not enabled", async () => {
     const h = harness();
     expect(await h.gate(h.call("mcp__shell__run", { command: "id" }))).toMatchObject({ block: true, reason: expect.stringContaining("not enabled") });

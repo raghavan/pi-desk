@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ToolRun } from "../src/shared/state/app-state.ts";
-import { displayPath, excerpt, formatDuration, permissionPrompt, permissionRemark, resultNote, shellExit, statusText, summarizeCall, toolPhase } from "../src/client/view-model/tool-card.ts";
+import { displayPath, excerpt, formatDuration, permissionPrompt, permissionRemark, questionPlace, resultNote, shellExit, statusText, summarizeCall, toolPhase } from "../src/client/view-model/tool-card.ts";
 
 const CWD = "/home/me/proj";
 const run = (extra: Partial<ToolRun> = {}): ToolRun => ({ toolCallId: "c1", name: "bash", status: "done", output: "", clippedChars: 0, images: 0, ...extra });
@@ -189,5 +189,44 @@ describe("permission wording", () => {
     expect(statusText("error", run({ status: "error", permission: "denied" }), "shell")).toBe("denied");
     expect(statusText("error", run({ status: "error", permission: "blocked" }), "read")).toBe("blocked");
     expect(statusText("asking", run({ status: "running" }), "shell")).toBe("needs your permission");
+  });
+
+  describe("questionPlace", () => {
+    const done = (permission: "project" | "once" | "saved" | "local") => ({ permission, started: true });
+    const asking = { permission: undefined, started: false };
+    const queued = { permission: undefined, started: false };
+
+    it("says nothing about the only question", () => {
+      expect(questionPlace([asking], 0)).toBe("");
+      expect(questionPlace([done("local"), done("saved"), asking], 2)).toBe(""); // nobody was asked about the others
+    });
+
+    it("tells a new question from the one just answered, and counts the calls behind it", () => {
+      expect(questionPlace([done("project"), done("project"), asking, queued], 2)).toBe("A new question: you answered 2 others in this step, and this one is different. 1 more call waits behind it and may ask too.");
+      expect(questionPlace([done("once"), asking], 1)).toBe("A new question: you answered 1 other in this step, and this one is different.");
+    });
+
+    it("does not count the calls the question itself covers", () => {
+      expect(questionPlace([asking, queued, queued], 0, 2)).toBe("");
+    });
+
+    it("says what waits behind the first question", () => {
+      expect(questionPlace([asking, queued, queued], 0)).toBe("2 more calls wait behind this one and may ask too.");
+    });
+  });
+
+  describe("a question about several commands", () => {
+    it("names how many, lists them, and makes each answer say it is for all", () => {
+      const prompt = permissionPrompt({ requestId: "d1", toolCallId: "c1", toolName: "bash", kind: "internet", command: "X=1 a", also: ["X=1 b", "X=1 c"], publish: false, names: [], rules: ["=X=1 a", "=X=1 b", "=X=1 c"], choices: ["once", "project", "all", "each", "deny"] });
+      expect(prompt.question).toBe("Pi wants to run these 3 commands, which reach the internet:");
+      expect(prompt.subjects).toEqual(["X=1 a", "X=1 b", "X=1 c"]);
+      expect(prompt.choices.map((c) => c.label)).toEqual(["Allow all 3 once", "Always allow these 3 exact commands in this project", "Always, in all projects", "Decide one by one", "Deny all 3"]);
+    });
+
+    it("keeps a question about one command as it was", () => {
+      const prompt = permissionPrompt({ requestId: "d1", toolCallId: "c1", toolName: "bash", kind: "command", command: "ls" });
+      expect(prompt.subjects).toEqual(["ls"]);
+      expect(prompt.choices.map((c) => c.label)).toEqual(["Allow once", "Allow this exact command for the session", "Deny"]);
+    });
   });
 });

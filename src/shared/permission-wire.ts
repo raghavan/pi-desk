@@ -27,8 +27,10 @@ export const GATE_READY = "ready/1";
  *  - `project`, `all`: this internet command from now on, in this project or in every project. Saved to disk.
  *  - `folder`, `folder-read`: add the folder the question names to the conversation, for reading and changing,
  *    or for reading only. The server adds it before the gate hears the answer; the gate then checks the call again.
+ *  - `each`: offered only by a question about several commands (`PermissionAsk.also`): ask about them one at a time instead.
+ * On a question about several commands, every other answer is for all of them.
  */
-export const PERMISSION_CHOICES = ["once", "session", "project", "all", "folder", "folder-read", "deny"] as const;
+export const PERMISSION_CHOICES = ["once", "session", "project", "all", "folder", "folder-read", "each", "deny"] as const;
 export type PermissionChoice = (typeof PERMISSION_CHOICES)[number];
 
 /** The answers offered when a question does not say which it offers. */
@@ -76,6 +78,12 @@ export interface PermissionAsk {
   names?: string[];
   /** Kind "internet": what a `project` or `all` answer saves (see `internet.ts`). */
   rules?: string[];
+  /**
+   * Kinds "command" and "internet": the commands of the step's other calls that would be asked about in the same
+   * way, in order. The answer is for `command` and all of these. Each runs only if it is, character for character,
+   * what is listed here. Absent or empty: the question is about `command` alone.
+   */
+  also?: string[];
   /** Kind "folder": the folder a `folder` or `folder-read` answer adds to the conversation. `path` is inside it. */
   folder?: string;
 }
@@ -100,12 +108,16 @@ export function decodeAsk(title: unknown): PermissionAsk | null {
     choices = { choices: [...new Set(given)] };
   }
   if (kind === "change" && typeof path === "string" && path !== "") return { toolCallId, toolName, kind, path, ...choices };
-  if (kind === "command" && typeof command === "string" && command !== "") return { toolCallId, toolName, kind, command, ...choices };
+  // The other commands a question covers. "Decide one by one" only makes sense where there are several.
+  const others = value["also"] === undefined ? [] : stringList(value["also"]);
+  if (others === null || others.some((entry) => entry === "") || (others.length === 0 && choices.choices?.includes("each"))) return null;
+  const also = others.length === 0 ? {} : { also: others };
+  if (kind === "command" && typeof command === "string" && command !== "") return { toolCallId, toolName, kind, command, ...also, ...choices };
   if (kind === "internet" && typeof command === "string" && command !== "") {
     const names = stringList(value["names"]);
     const rules = stringList(value["rules"]);
     if (names === null || rules === null || typeof value["publish"] !== "boolean") return null;
-    return { toolCallId, toolName, kind, command, publish: value["publish"], names, rules, ...choices };
+    return { toolCallId, toolName, kind, command, publish: value["publish"], names, rules, ...also, ...choices };
   }
   if (kind === "folder" && typeof path === "string" && path !== "" && typeof value["folder"] === "string" && value["folder"] !== "") {
     // Only the folder answers and "deny": a folder question has no "once".

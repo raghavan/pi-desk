@@ -3,6 +3,7 @@ import { folderName, parsePromptNotes } from "../../shared/folders.ts";
 import { blobPath } from "../../shared/images.ts";
 import type { ImageRef } from "../../shared/images.ts";
 import type { PermissionChoice } from "../../shared/permission-wire.ts";
+import { questionPlace } from "../view-model/tool-card.ts";
 import type { AssistantItem, Block, PermissionRequest, RunState, TimelineItem, ToolRun } from "../../shared/state/app-state.ts";
 import { describeViewing, parseViewing } from "../../shared/viewing.ts";
 import type { ReaderTarget } from "../state/reader-reducer.ts";
@@ -196,6 +197,14 @@ function UserBody({ text, note: given, images, onOpenFile }: { text: string; not
 function Assistant({ item, tools, permissions, onPermission, answering, onOpenFile, fileIndex, cwd, live }: ItemProps & { item: AssistantItem }) {
   const visible = item.blocks.filter((b) => b.type !== "text" || b.text !== "");
   const toolsOnly = visible.length > 0 && visible.every((b) => b.type === "toolCall");
+  // The step's calls in order, for telling a new question from the one just answered.
+  const calls = item.blocks.flatMap((b) => (b.type === "toolCall" ? [{ id: b.toolCallId, run: Object.hasOwn(tools, b.toolCallId) ? tools[b.toolCallId] : undefined }] : []));
+  const placeOf = (request: PermissionRequest) =>
+    questionPlace(
+      calls.map(({ run }) => ({ permission: run?.permission, started: run !== undefined })),
+      calls.findIndex((c) => c.id === request.toolCallId),
+      request.also?.length ?? 0,
+    );
   return (
     <div className={`msg msg-assistant is-${item.status}${toolsOnly ? " tools-only" : ""}`}>
       <span className="gutter" aria-hidden="true">
@@ -212,6 +221,7 @@ function Assistant({ item, tools, permissions, onPermission, answering, onOpenFi
               live={live}
               cwd={cwd}
               permission={permissions.find((p) => p.toolCallId === block.toolCallId)}
+              place={permissions.filter((p) => p.toolCallId === block.toolCallId).map(placeOf)[0]}
               onPermission={onPermission}
               answering={answering}
               onOpenFile={onOpenFile}

@@ -412,6 +412,43 @@ body {
   padding: 0.75rem 0.7rem 0.7rem;
 }
 
+/* A question that took the place of the one just answered: say so, and show for a moment that it changed. */
+.ask-place {
+  margin: 0 0 0.5rem;
+  font-size: 12.5px;
+}
+
+.ask {
+  animation: ask-arrive 0.7s ease-out;
+}
+
+@keyframes ask-arrive {
+  from {
+    box-shadow: inset 0 0 0 2px #ffd800;
+  }
+  to {
+    box-shadow: inset 0 0 0 2px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ask {
+    animation: none;
+  }
+}
+
+/* Several commands under one question: a numbered list, each as it will run. */
+.ask-subjects {
+  margin: 0 0 0.6rem;
+  padding-left: 1.6rem;
+  display: grid;
+  gap: 0.3rem;
+}
+
+.ask-subjects .ask-subject {
+  margin: 0;
+}
+
 .ask-question {
   margin: 0 0 0.45rem;
   font-weight: 600;

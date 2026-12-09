@@ -130,6 +130,8 @@ export interface PermissionRequest {
   /** Exactly what will run if allowed, as the gate checked it. */
   path?: string;
   command?: string;
+  /** The commands of the step's other calls that this one question also covers (see `PermissionAsk.also`). */
+  also?: string[];
   /** The answers offered. Absent: allow once, allow for the session, deny. */
   choices?: PermissionChoice[];
   /** For a command that reaches the internet: can it send things out, what in it reaches out, and what "always allow" would save. */

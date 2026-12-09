@@ -56,6 +56,8 @@ export interface PermissionPrompt {
   question: string;
   /** The exact thing being approved: the whole command, or the absolute path. */
   subject: string;
+  /** Every command the answer is for, in order, when the question is about several; else just `subject`. */
+  subjects: string[];
   /** Why it is being asked, when that needs saying. Empty otherwise. */
   note: string;
   /** Button labels. Each says precisely what it grants. */
@@ -63,6 +65,14 @@ export interface PermissionPrompt {
 }
 
 export function permissionPrompt(request: PermissionRequest): PermissionPrompt {
+  const prompt = promptFor(request);
+  return { ...prompt, subjects: prompt.subjects.length > 0 ? prompt.subjects : [prompt.subject] };
+}
+
+function promptFor(request: PermissionRequest): Omit<PermissionPrompt, "subjects"> & { subjects: string[] } {
+  // One question can be about several commands of the same step: every answer but "one by one" is then for all of them.
+  const subjects = request.also !== undefined && request.also.length > 0 ? [request.command ?? "", ...request.also] : [];
+  const n = subjects.length;
   const offered = request.choices ?? DEFAULT_CHOICES;
   const choices = (labels: Partial<Record<PermissionChoice, string>>) =>
     offered.flatMap((choice) => {
@@ -74,24 +84,27 @@ export function permissionPrompt(request: PermissionRequest): PermissionPrompt {
     const rules = request.rules ?? [];
     // What "always" covers: the program and subcommand ("npm install …"), or this one command when that is all that can be said.
     const exact = rules.some((rule) => rule.startsWith("="));
-    const covered = exact ? "this exact command" : listOf(rules.map(describeRule));
+    const covered = exact ? (n > 0 ? `these ${n} exact commands` : "this exact command") : listOf(rules.map(describeRule));
     return {
-      question: request.publish ? "Pi wants to run this command, which can send things to the internet:" : "Pi wants to run this command, which reaches the internet:",
+      subjects,
+      question: n > 0 ? `Pi wants to run these ${n} commands, which reach the internet:` : request.publish ? "Pi wants to run this command, which can send things to the internet:" : "Pi wants to run this command, which reaches the internet:",
       subject: request.command ?? "",
       note:
-        (names.length > 0 ? `Reaches the internet: ${listOf(names)}.` : "Pi asked for the internet for this command.") +
+        (n > 0 ? "One answer for all of them. Each runs only as written here." : names.length > 0 ? `Reaches the internet: ${listOf(names)}.` : "Pi asked for the internet for this command.") +
         (request.publish ? " A command that can send things out is asked about every time." : ""),
       choices: choices({
-        once: "Allow once",
+        once: n > 0 ? `Allow all ${n} once` : "Allow once",
         project: `Always allow ${covered} in this project`,
         all: "Always, in all projects",
-        deny: "Deny",
+        each: "Decide one by one",
+        deny: n > 0 ? `Deny all ${n}` : "Deny",
       }),
     };
   }
   if (request.kind === "folder") {
     const write = request.toolName === "write" || request.toolName === "edit";
     return {
+      subjects,
       question: write ? "Pi wants to change a file outside this conversation's folders. Allow this folder?" : "Pi wants to read outside this conversation's folders. Allow this folder?",
       subject: request.folder ?? "",
       note: `For ${request.path ?? "a path in it"}. Allowing adds the folder to this conversation: Pi can then work anywhere in it without asking, until you remove it.`,
@@ -100,18 +113,43 @@ export function permissionPrompt(request: PermissionRequest): PermissionPrompt {
   }
   if (request.kind === "command") {
     return {
-      question: "Pi wants to run this command:",
+      subjects,
+      question: n > 0 ? `Pi wants to run these ${n} commands:` : "Pi wants to run this command:",
       subject: request.command ?? "",
-      note: "",
-      choices: choices({ once: "Allow once", session: "Allow this exact command for the session", deny: "Deny" }),
+      note: n > 0 ? "One answer for all of them. Each runs only as written here." : "",
+      choices: choices({
+        once: n > 0 ? `Allow all ${n} once` : "Allow once",
+        session: n > 0 ? `Allow these ${n} exact commands for the session` : "Allow this exact command for the session",
+        each: "Decide one by one",
+        deny: n > 0 ? `Deny all ${n}` : "Deny",
+      }),
     };
   }
   return {
+    subjects,
     question: request.toolName === "write" ? "Pi wants to write this file:" : "Pi wants to change this file:",
     subject: request.path ?? "",
     note: "",
     choices: choices({ once: "Allow once", session: "Allow all file changes in this project for the session", deny: "Deny" }),
   };
+}
+
+/** Decisions that mean the user answered a question about the call. */
+const ANSWERED: readonly GateDecision[] = ["once", "session", "project", "all", "folder", "folder-read", "denied"];
+
+/**
+ * Where a question stands among the calls of one step, so that a question which takes the place of the one
+ * just answered is not mistaken for the same one still open. `permission` is each call's decision so far
+ * (`undefined` before it has one), `started` whether the call has begun; `at` is the call being asked about, and
+ * `covered` how many of the waiting calls the question itself is also about (they will not ask).
+ * Empty when it is the only one.
+ */
+export function questionPlace(calls: ReadonlyArray<{ permission: GateDecision | undefined; started: boolean }>, at: number, covered = 0): string {
+  const answered = calls.filter((call, index) => index !== at && call.permission !== undefined && ANSWERED.includes(call.permission)).length;
+  const waiting = Math.max(0, calls.filter((call, index) => index !== at && !call.started && call.permission === undefined).length - covered);
+  const behind = waiting === 0 ? "" : `${waiting} more ${plural(waiting, "call")} ${waiting === 1 ? "waits" : "wait"} behind ${answered > 0 ? "it" : "this one"} and may ask too.`;
+  if (answered > 0) return `A new question: you answered ${answered} other${answered === 1 ? "" : "s"} in this step, and this one is different.${behind === "" ? "" : ` ${behind}`}`;
+  return behind;
 }
 
 /** "a", "a and b", "a, b and c". */

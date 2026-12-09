@@ -27,7 +27,7 @@ const GLYPH: Record<ToolPhase, string> = {
 const EXIT_GLYPH = "○";
 
 /** The keys that answer a permission question (handled in `App.tsx`). */
-const KEY_HINT: Record<PermissionChoice, string> = { once: "⌘↵", session: "⇧⌘↵", project: "⇧⌘↵", all: "", folder: "⌘↵", "folder-read": "", deny: "⌘D" };
+const KEY_HINT: Record<PermissionChoice, string> = { once: "⌘↵", session: "⇧⌘↵", project: "⇧⌘↵", all: "", folder: "⌘↵", "folder-read": "", each: "", deny: "⌘D" };
 
 /** Rows of a diff shown before the reader asks for all of them. */
 const DIFF_PREVIEW_ROWS = 40;
@@ -49,6 +49,8 @@ export interface ToolCardProps {
   /** The open permission question for this call, if Pi is waiting on one. */
   permission?: PermissionRequest | undefined;
   onPermission?: ((requestId: string, choice: PermissionChoice) => void) | undefined;
+  /** Where the question stands among this step's calls (see `questionPlace`). Empty or left out when it is the only one. */
+  place?: string | undefined;
   /** An answer is on its way to the server and has no result yet. Left out, a clicked answer counts as sent. */
   answering?: boolean | undefined;
   /** Show a file in the reader pane. When absent, file names are plain text. */
@@ -56,7 +58,7 @@ export interface ToolCardProps {
 }
 
 export function ToolCard(props: ToolCardProps) {
-  const { block, run, messageStatus, live, cwd, permission, onPermission, answering, onOpenFile } = props;
+  const { block, run, messageStatus, live, cwd, permission, onPermission, answering, onOpenFile, place } = props;
   const [showArgs, setShowArgs] = useState(false);
 
   const name = run?.name || block.name || "tool";
@@ -115,7 +117,7 @@ export function ToolCard(props: ToolCardProps) {
 
       {showArgs && <pre className="tool-args">{args === undefined ? block.argsText || "(none)" : JSON.stringify(args, null, 2)}</pre>}
 
-      {permission && <PermissionBox request={permission} onPermission={onPermission} answering={answering} />}
+      {permission && <PermissionBox key={permission.requestId} request={permission} onPermission={onPermission} answering={answering} place={place} />}
 
       {rows && rows.length > 0 && (
         <>
@@ -152,7 +154,7 @@ export function ToolCard(props: ToolCardProps) {
  * the exact command or path that will run — not this card's own reading of
  * the arguments, so what you approve is what runs.
  */
-function PermissionBox({ request, onPermission, answering }: { request: PermissionRequest; onPermission: ToolCardProps["onPermission"]; answering: boolean | undefined }) {
+function PermissionBox({ request, onPermission, answering, place }: { request: PermissionRequest; onPermission: ToolCardProps["onPermission"]; answering: boolean | undefined; place: string | undefined }) {
   // Remember which question was answered: if the card is reused for a later
   // question, its buttons must be live again.
   const [answered, setAnswered] = useState<string | null>(null);
@@ -162,8 +164,19 @@ function PermissionBox({ request, onPermission, answering }: { request: Permissi
   const prompt = permissionPrompt(request);
   return (
     <div className="ask" role="group" aria-label="Permission needed">
+      {place !== undefined && place !== "" && <p className="ask-place">{place}</p>}
       <p className="ask-question">{prompt.question}</p>
-      <pre className="ask-subject">{prompt.subject}</pre>
+      {prompt.subjects.length > 1 ? (
+        <ol className="ask-subjects">
+          {prompt.subjects.map((subject, index) => (
+            <li key={index}>
+              <pre className="ask-subject">{subject}</pre>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <pre className="ask-subject">{prompt.subject}</pre>
+      )}
       {prompt.note !== "" && <p className="ask-note">{prompt.note}</p>}
       <div className="ask-buttons">
         {prompt.choices.map(({ choice, label }) => (
