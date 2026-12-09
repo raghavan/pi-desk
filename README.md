@@ -349,7 +349,6 @@ Sessions and the model cannot be changed while Pi is working. Sessions are store
 | ⌘B | Show and hide the context view |
 | ⇧⌘S | Dock and hide the sidebar. Hidden, it shows while the pointer is at the left edge of the window |
 | ⌘P | Open a file by name |
-| ⌘L | Ask Pi about what the reader shows |
 | ⌘\ | Hide and show the reader |
 
 Pi's replies are drawn as Markdown: headings, lists, code blocks, tables. A file name in a reply opens in the reader.
@@ -474,8 +473,6 @@ One file at a time, no tabs.
 | Jump within the file | Click a chip in the outline above the code, or ⌘⇧O |
 | See a type and its doc comment | Hover over a name |
 | Go back and forward | The ← → buttons, or ⌃- and ⌃⇧- |
-| Ask Pi about what you are looking at | ⌘L, or the "ask Pi" button, then type your question |
-| Have the reader show each file Pi touches | The "follow Pi" button (off unless you turn it on) |
 | Hide and show the reader | ⌘\ |
 
 **What you are viewing goes with your prompt.** While the reader is open, a chip above the prompt box says what

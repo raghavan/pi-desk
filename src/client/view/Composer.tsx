@@ -28,8 +28,6 @@ interface ComposerProps {
   /** Will `viewing` go with the next prompt? */
   attached: boolean;
   onToggleAttached: () => void;
-  /** Changes whenever something asks for the prompt box to take the keyboard ("ask Pi about this"). */
-  focusSignal: number;
   /** Does the current model take images? `undefined` when Pi does not say. */
   imageInput?: boolean | undefined;
   /** The conversation's settings (folders, permissions, model), shown under the box. */
@@ -38,7 +36,7 @@ interface ComposerProps {
 
 const carriesFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes("Files") ?? false;
 
-export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onResumeQueue, busy, stopping, onSend, onStop, viewing, attached, onToggleAttached, focusSignal, imageInput, settings }: ComposerProps) {
+export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onResumeQueue, busy, stopping, onSend, onStop, viewing, attached, onToggleAttached, imageInput, settings }: ComposerProps) {
   const [text, setText] = useState("");
   const [attachments, dispatch] = useReducer(attachReducer, noAttachments);
   const [dropping, setDropping] = useState(false);
@@ -63,10 +61,6 @@ export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onR
     const active = document.activeElement;
     if ((active === null || active === document.body) && document.querySelector('[role="dialog"]') === null) input.current?.focus();
   }, [busy]);
-
-  useEffect(() => {
-    if (focusSignal > 0) input.current?.focus();
-  }, [focusSignal]);
 
   /** Files from the picker, the clipboard or a drop all come through here. */
   const attach = useCallback((files: readonly File[]) => {

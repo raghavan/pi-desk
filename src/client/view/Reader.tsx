@@ -20,7 +20,7 @@ type Editor = ReturnType<Monaco["editor"]["create"]>;
  * outlive any one Reader, so they reach the current connection and the current
  * "open this" function through this holder rather than through a closure.
  */
-const bridge: { ask: Ask | null; open: ((target: ReaderTarget) => void) | null; askPi: (() => void) | null } = { ask: null, open: null, askPi: null };
+const bridge: { ask: Ask | null; open: ((target: ReaderTarget) => void) | null } = { ask: null, open: null };
 let hooksRegistered = false;
 
 function registerHooks(monaco: Monaco): void {
@@ -77,8 +77,6 @@ export interface ReaderProps {
   ask: Ask;
   /** The tool call whose proposed change is being shown, looked up by its id. */
   proposalOf: (toolCallId: string) => ProposalInfo | null;
-  /** "Ask Pi about this": move to the prompt box with the current view attached. */
-  onAskPi: () => void;
   /** The project folder, to show paths relative to it. */
   cwd: string;
   /** Changes whenever Pi may have changed files: a tool that writes finished, or a run ended. The open file is read again. */
@@ -93,7 +91,19 @@ function followColourScheme(monaco: Monaco): () => void {
   return () => query.removeEventListener("change", apply);
 }
 
-export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd, changeSignal }: ReaderProps) {
+/** Shown in place of "Opening…" when the editor's code could not be fetched. Reloading fetches the page as it is now. */
+export function EditorFailed({ onReload }: { onReload: () => void }) {
+  return (
+    <p className="reader-note reader-error" role="alert">
+      The reader's editor did not load. Pi Desk was probably rebuilt while this window was open.{" "}
+      <button type="button" className="link" onClick={onReload}>
+        Reload the window
+      </button>
+    </p>
+  );
+}
+
+export function Reader({ state, dispatch, ask, proposalOf, cwd, changeSignal }: ReaderProps) {
   const host = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
   /** Set while this component moves the cursor itself, so that is not mistaken for a jump made inside the editor. */
@@ -101,6 +111,7 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd, changeS
   /** Counts navigations, to tell a late answer from a current one. */
   const requests = useRef(0);
   const [monaco, setMonaco] = useState<Monaco | null>(null);
+  const [editorFailed, setEditorFailed] = useState(false);
   const [loaded, setLoaded] = useState<Loaded>({ status: "loading" });
   const [preview, setPreview] = useState(false);
   const [outline, setOutline] = useState<OutlineItem[]>([]);
@@ -117,14 +128,16 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd, changeS
 
   bridge.ask = ask;
   bridge.open = (to) => dispatch({ type: "open", target: to });
-  bridge.askPi = onAskPi;
 
   // Fetch the editor code the first time a reader is shown.
   useEffect(() => {
     let alive = true;
-    void import("../reader/monaco-setup.ts").then((module) => {
-      if (alive) setMonaco(module.monaco);
-    });
+    import("../reader/monaco-setup.ts").then(
+      (module) => alive && setMonaco(module.monaco),
+      // The editor's code is a file of its own, named after its contents. A build made while this page was
+      // open renames it, so the page asks for a file that is gone: say so, rather than "Opening…" for ever.
+      () => alive && setEditorFailed(true),
+    );
     return () => {
       alive = false;
     };
@@ -196,7 +209,6 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd, changeS
     };
     const actions = [
       editor.addAction({ id: "pi-desk.references", label: "Find References", keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.F12], contextMenuGroupId: "navigation", contextMenuOrder: 2, run: findReferences }),
-      editor.addAction({ id: "pi-desk.ask", label: "Ask Pi About This", keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyL], contextMenuGroupId: "navigation", contextMenuOrder: 1, run: () => bridge.askPi?.() }),
       editor.addAction({ id: "pi-desk.back", label: "Go Back", keybindings: [monaco.KeyMod.WinCtrl | monaco.KeyCode.Minus], run: () => dispatch({ type: "back" }) }),
       editor.addAction({ id: "pi-desk.forward", label: "Go Forward", keybindings: [monaco.KeyMod.WinCtrl | monaco.KeyMod.Shift | monaco.KeyCode.Minus], run: () => dispatch({ type: "forward" }) }),
     ];
@@ -339,14 +351,6 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd, changeS
             open file
           </button>
         )}
-        <button type="button" className="link" aria-pressed={state.follow} title="Show each file Pi reads or changes, as it happens" onClick={() => dispatch({ type: "toggle_follow" })}>
-          {state.follow ? "following Pi" : "follow Pi"}
-        </button>
-        {file && (
-          <button type="button" className="link" title="Ask Pi about what is selected, or where the cursor is (⌘L)" onClick={onAskPi}>
-            ask Pi
-          </button>
-        )}
         {file?.navigable && (
           <button type="button" className="link" title="References to the name under the cursor (⇧F12)" onClick={() => editorRef.current?.getAction("pi-desk.references")?.run()}>
             references
@@ -368,7 +372,8 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd, changeS
       )}
 
       {!showingDiff && loaded.status === "error" && <p className="reader-note reader-error">{loaded.message}</p>}
-      {!showingDiff && (loaded.status === "loading" || !monaco) && <p className="reader-note">Opening…</p>}
+      {editorFailed && <EditorFailed onReload={() => window.location.reload()} />}
+      {!editorFailed && !showingDiff && (loaded.status === "loading" || !monaco) && <p className="reader-note">Opening…</p>}
       {file && !file.navigable && !showingPreview && <p className="reader-note">No code navigation for this file type yet. Syntax colouring only.</p>}
 
       {showingDiff && monaco && target?.proposal !== undefined && path !== undefined && (

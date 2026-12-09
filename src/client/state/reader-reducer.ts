@@ -30,8 +30,6 @@ export interface ReaderState {
   visit: number;
   /** What the cursor or selection is on, for attaching to a prompt. `null` when nothing is shown. */
   viewing: Viewing | null;
-  /** Should the reader show each file Pi reads or changes? Off unless you turn it on. */
-  follow: boolean;
 }
 
 export type ReaderAction =
@@ -44,13 +42,12 @@ export type ReaderAction =
   /** The server said what the path really is (absolute, normalized). */
   | { type: "resolved"; path: string }
   | { type: "viewing"; viewing: Viewing | null }
-  | { type: "toggle_follow" }
   | { type: "hide" }
   | { type: "toggle" };
 
 export const MAX_HISTORY = 100;
 
-export const initialReaderState: ReaderState = { visible: false, current: null, back: [], forward: [], visit: 0, viewing: null, follow: false };
+export const initialReaderState: ReaderState = { visible: false, current: null, back: [], forward: [], visit: 0, viewing: null };
 
 export function readerReducer(state: ReaderState, action: ReaderAction): ReaderState {
   switch (action.type) {
@@ -87,8 +84,6 @@ export function readerReducer(state: ReaderState, action: ReaderAction): ReaderS
       return state.current === null || state.current.path === action.path ? state : { ...state, current: { ...state.current, path: action.path } };
     case "viewing":
       return { ...state, viewing: action.viewing };
-    case "toggle_follow":
-      return { ...state, follow: !state.follow };
     case "hide":
       return state.visible ? { ...state, visible: false } : state;
     case "toggle":

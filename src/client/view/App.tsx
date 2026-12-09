@@ -14,7 +14,7 @@ import { mayAnswerQuestion, mayArchive, mayStopRun } from "../view-model/keys.ts
 import type { KeyFacts, KeyPlace } from "../view-model/keys.ts";
 import { buildFileIndex } from "../view-model/linkify.ts";
 import { nextSidebarThread, numberedThreads } from "../view-model/hub.ts";
-import { cardFile, parseOpenHash } from "../view-model/links.ts";
+import { parseOpenHash } from "../view-model/links.ts";
 import { frontPanel, panelOrder } from "../view-model/panels.ts";
 import type { SidePanel } from "../view-model/panels.ts";
 import type { UiAction, UiState } from "../state/ui-reducer.ts";
@@ -266,7 +266,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
           {peek && sidebar}
         </div>
       )}
-      {/* A new thread is a new window onto another conversation: the reader, the draft and what was followed start again. */}
+      {/* A new thread is a new window onto another conversation: the reader and the draft start again. */}
       <Workbench key={current ?? "none"} store={store} connection={connection} chrome={chrome} />
       {artifact && <ArtifactView artifact={artifact} connection={connection} onClose={() => setArtifact(null)} onOpenThread={openThread} />}
     </div>
@@ -336,7 +336,6 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
   }, []);
   const [dockStatus, setDockStatus] = useState({ open: false, count: 0, fresh: 0 });
   const [attached, setAttached] = useState(true);
-  const [focusSignal, setFocusSignal] = useState(0);
   const viewing = reader.visible && reader.current !== null && reader.current.proposal === undefined ? reader.viewing : null;
   // While Pi works, what you send waits in the conversation's queue instead.
   const send = useCallback(
@@ -347,10 +346,6 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
       ),
     [connection, viewing, attached, busy],
   );
-  const askPi = useCallback(() => {
-    setAttached(true);
-    setFocusSignal((n) => n + 1);
-  }, []);
 
   // A change Pi asks permission for is shown as a diff straight away: you should see it before you answer.
   const permissions = app?.permissions ?? NO_PERMISSIONS;
@@ -381,25 +376,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
     [app],
   );
 
-  // "Follow Pi": show each file Pi reads or changes as it starts on it. Only
-  // calls that begin after this was switched on, and only while the reader is open.
   const tools = app?.tools ?? NO_TOOLS;
-  const followed = useRef<Set<string> | null>(null);
-  useEffect(() => {
-    if (!reader.follow) {
-      followed.current = null;
-      return;
-    }
-    const first = followed.current === null;
-    const seen = (followed.current ??= new Set<string>());
-    for (const run of Object.values(tools)) {
-      if (seen.has(run.toolCallId)) continue;
-      seen.add(run.toolCallId);
-      if (first || !reader.visible || run.status !== "running") continue; // calls from before, or nothing to show them in
-      const target = cardFile(run.name, run.args, cwd);
-      if (target) openFile(target);
-    }
-  }, [tools, reader.follow, reader.visible, cwd, openFile]);
 
   // A place in the code can be named in the page address (`#open=src/a.ts:12`).
   // It is consumed once and removed, so a reload does not reopen it.
@@ -518,9 +495,9 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
             run={app?.run ?? null}
             loaded={app !== null}
           />
-          <Composer canSend={canPrompt(ui)} canQueue={canQueue(ui)} queue={app?.queue ?? NO_QUEUE} queuePaused={app?.queuePaused ?? false} onUnqueue={connection.unqueuePrompt} onResumeQueue={connection.resumeQueue} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} focusSignal={focusSignal} settings={<ComposerSettings ui={ui} connection={connection} busy={busy} chrome={chrome} />} />
+          <Composer canSend={canPrompt(ui)} canQueue={canQueue(ui)} queue={app?.queue ?? NO_QUEUE} queuePaused={app?.queuePaused ?? false} onUnqueue={connection.unqueuePrompt} onResumeQueue={connection.resumeQueue} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} settings={<ComposerSettings ui={ui} connection={connection} busy={busy} chrome={chrome} />} />
         </div>
-        {readerShown && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} onAskPi={askPi} cwd={cwd} changeSignal={fileChanges} />}
+        {readerShown && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} cwd={cwd} changeSignal={fileChanges} />}
         {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} turn={app.timeline.filter((item) => item.kind === "user").length} onStatus={setDockStatus} />}
         {contextShown && chrome?.thread && app !== null && <ContextDock key={chrome.thread.id} hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} canAsk={canAsk} onClose={chrome.onToggleContext} />}
       </div>

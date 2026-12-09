@@ -215,7 +215,7 @@ describe("applyEdits: the file after a proposed edit", () => {
 
 // ---- reader state additions ---------------------------------------------------------------
 
-describe("readerReducer: proposals, viewing and follow", () => {
+describe("readerReducer: proposals and viewing", () => {
   const run = (...actions: ReaderAction[]) => actions.reduce(readerReducer, initialReaderState);
   const viewing = { path: "a.ts", startLine: 3, endLine: 3 };
 
@@ -234,12 +234,5 @@ describe("readerReducer: proposals, viewing and follow", () => {
     expect(readerReducer(s, { type: "open", target: { path: "a.ts", proposal: "c1" } }).viewing).toBeNull();
     s = readerReducer(readerReducer(s, { type: "open", target: { path: "b.ts" } }), { type: "viewing", viewing: { ...viewing, path: "b.ts" } });
     expect(readerReducer(s, { type: "back" }).viewing).toBeNull();
-  });
-
-  it("does not follow Pi unless asked to", () => {
-    expect(initialReaderState.follow).toBe(false);
-    const on = readerReducer(initialReaderState, { type: "toggle_follow" });
-    expect(on.follow).toBe(true);
-    expect(readerReducer(on, { type: "toggle_follow" }).follow).toBe(false);
   });
 });
