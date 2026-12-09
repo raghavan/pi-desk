@@ -3927,20 +3927,28 @@ button.icon:focus-visible,
 
 /* ---- review queue: threads Pi finished that you have not seen ---- */
 
+/* A button with a word, not a count: the numbers belong to the threads below it. */
 .review-chip {
+  display: inline-flex;
   flex: none;
-  min-width: 1.35rem;
-  height: 1.15rem;
+  align-items: center;
+  gap: 0.25rem;
+  height: 1.3rem;
   margin-right: 0.35rem;
-  padding: 0 0.4rem;
-  border: 0;
+  padding: 0 0.5rem;
+  border: 1px solid var(--accent);
   border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: transparent;
+  color: var(--accent);
   font: inherit;
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
+}
+
+.review-chip:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .review-chip:focus-visible {

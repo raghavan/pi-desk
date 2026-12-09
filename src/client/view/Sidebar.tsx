@@ -112,7 +112,10 @@ export function Sidebar(props: SidebarProps) {
             aria-label={`${queue.length} ${queue.length === 1 ? "thread waits" : "threads wait"} for review. Open the one that has waited longest.`}
             onClick={() => props.onOpenThread(queue[0]!.id)}
           >
-            {queue.length}
+            Review
+            <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
+              <path d="M2.5 6h7M6.5 3l3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
           </button>
         )}
         <button type="button" className="side-icon side-dock" title={props.docked ? "Hide the sidebar (⇧⌘S). Point at the left edge to see it again." : "Keep the sidebar open (⇧⌘S)"} aria-label={props.docked ? "Hide the sidebar" : "Keep the sidebar open"} aria-pressed={props.docked} onClick={props.onToggleDock}>
