@@ -494,7 +494,7 @@ const ROLE_ABOUT: Record<OverviewFolder["role"], string> = {
   primary: "Pi's working folder: where it starts, and where its commands run.",
   extra: "A folder added to this thread, beside the working folder.",
   notes: "The project's notes in the knowledge base. Pi may read them; it is not handed them.",
-  work: "This thread's own place in the knowledge base: its artifacts, snapshots and explainer are saved here.",
+  work: "This thread's own place in the knowledge base: its artifacts and explainer are saved here.",
 };
 
 /** A folder: where it is, what Pi may do there, and what it holds that matters here. */
@@ -546,7 +546,7 @@ function FolderDetail({ folder, overview, hub, thread, connection, onOpenArtifac
           </span>
         )}
         {folder.role === "work" && memory === null && (
-          <button type="button" className="btn btn-quiet" onClick={changeMemory} title="Keep this thread's notes, artifacts and snapshots in another project or work folder of the knowledge base">
+          <button type="button" className="btn btn-quiet" onClick={changeMemory} title="Keep this thread's notes and artifacts in another project or work folder of the knowledge base">
             Change…
           </button>
         )}

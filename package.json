@@ -20,7 +20,6 @@
     "ci": "npm run check:pii && npm run typecheck && npm test && npm run check:network",
     "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true",
     "check:network": "node scripts/network-check.ts",
-    "app:tour": "node scripts/app-tour.ts",
     "app:release": "node scripts/make-release.ts"
   },
   "type": "module",

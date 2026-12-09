@@ -411,9 +411,7 @@ async function start(): Promise<void> {
       answerFolderDialog: (answer: (() => string | null) | null) => void (folderStandIn = answer),
       answerImageDialog: (answer: ((options: OpenDialogOptions) => string[]) | null) => void (dialogStandIn = answer),
     };
-    // The same hidden start serves the recorded tour (`npm run app:tour`), which drives the window instead of checking it.
-    const tourDir = process.env["PI_DESK_TOUR_DIR"];
-    const passed = opened && (tourDir ? await (await import("./tour.ts")).runTour(window, tourDir) : await runSelfCheck(window, ses, hooks, reportFile, reportFile.replace(/\.json$/, ".png")));
+    const passed = opened && (await runSelfCheck(window, ses, hooks, reportFile, reportFile.replace(/\.json$/, ".png")));
     quitting = true;
     await stopServer();
     app.exit(passed ? 0 : 1);

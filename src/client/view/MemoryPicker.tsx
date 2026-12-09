@@ -101,7 +101,7 @@ export function MemoryPicker({ places, kbRoot, defaultProject, defaultLabel, new
         </label>
       </div>
       <div className="dialog-info">
-        <span className="panel-sub">Notes, artifacts and snapshots of this thread are kept in</span>
+        <span className="panel-sub">Notes and artifacts of this thread are kept in</span>
         <span className="dialog-path">{project === "" ? "Give the new project a name." : `${tildePath(kbRoot)}/projects/${project}/work/${value.topic ?? newTopic}/`}</span>
         {project !== "" && (
           <span className="panel-sub">
