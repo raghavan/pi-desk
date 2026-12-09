@@ -236,6 +236,20 @@ describe("the wire and the store", () => {
     expect(runIntentTool("tc3", { change: "same" }, { ...ctx, mode: "tui" })).toMatch(/only in Pi Desk/);
     expect(reports).toHaveLength(1);
   });
+
+  it("keeps an intent to 12 words: Pi is asked to try again, your edit is refused, and the wire cuts the rest", () => {
+    const reports: Array<[string, string | undefined]> = [];
+    const ctx = { mode: "rpc", ui: { setStatus: (key: string, text: string | undefined) => void reports.push([key, text]) } };
+    const twelve = "one two three four five six seven eight nine ten eleven twelve";
+    const thirteen = `${twelve} thirteen`;
+    expect(runIntentTool("tc1", { change: "set", intent: thirteen }, ctx)).toMatch(/13 words.*12 words or fewer/);
+    expect(reports).toHaveLength(0);
+    expect(runIntentTool("tc2", { change: "set", intent: twelve }, ctx)).toMatch(/^Recorded/);
+    expect(reports).toHaveLength(1);
+    expect(normalizeIntentCall({ change: "set", intent: thirteen })?.intent).toBe(`${twelve}…`);
+    expect(() => applyIntentAction(undefined, { action: "edit", text: thirteen }, 1)).toThrow(/12 words/);
+    expect(applyIntentAction(undefined, { action: "edit", text: twelve }, 1).text).toBe(twelve);
+  });
 });
 
 // ---- the whole path, with a scripted Pi --------------------------------------------------

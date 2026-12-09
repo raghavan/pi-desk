@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ThreadInfo } from "../../shared/hub.ts";
-import { MAX_DONE_WHEN_CHARS, MAX_INTENT_CHARS } from "../../shared/intent.ts";
+import { MAX_DONE_WHEN_CHARS, MAX_INTENT_CHARS, MAX_INTENT_WORDS, countWords } from "../../shared/intent.ts";
 import type { IntentAction, ThreadIntent } from "../../shared/intent.ts";
 import type { Connection } from "../net/connection.ts";
 
@@ -218,8 +218,10 @@ function IntentEditor({ intent, busy, error, onSave, onCancel }: { intent: Threa
     first.current?.focus();
     first.current?.select();
   }, []);
+  const words = countWords(text);
+  const tooLong = words > MAX_INTENT_WORDS;
   const save = () => {
-    if (busy || text.trim() === "") return;
+    if (busy || text.trim() === "" || tooLong) return;
     onSave(text.trim(), doneWhen.trim());
   };
   const keys = (event: React.KeyboardEvent) => {
@@ -240,7 +242,9 @@ function IntentEditor({ intent, busy, error, onSave, onCancel }: { intent: Threa
   return (
     <section className="intent editing" aria-label="Write the intent of this thread">
       <label className="intent-field">
-        <span>What this thread is for</span>
+        <span>
+          What this thread is for ({words}/{MAX_INTENT_WORDS} words)
+        </span>
         <textarea ref={first} rows={2} maxLength={MAX_INTENT_CHARS} value={text} onChange={(event) => setText(event.target.value)} onKeyDown={keys} />
       </label>
       <label className="intent-field">
@@ -249,7 +253,7 @@ function IntentEditor({ intent, busy, error, onSave, onCancel }: { intent: Threa
       </label>
       <p className="intent-sub">Once you write it, it is yours: Pi can point out drift but never rewrites it.</p>
       <div className="intent-actions">
-        <button type="button" className="intent-pill primary" disabled={busy || text.trim() === ""} onClick={save}>
+        <button type="button" className="intent-pill primary" disabled={busy || text.trim() === "" || tooLong} onClick={save}>
           Save
         </button>
         <button type="button" className="intent-pill" onClick={onCancel}>

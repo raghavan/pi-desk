@@ -9,7 +9,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { INTENT_GUIDELINES, INTENT_STATUS_KEY, INTENT_TOOL, MAX_DONE_WHEN_CHARS, MAX_INTENT_CHARS, MAX_OPTIONS, MAX_QUESTION_CHARS, MAX_REASON_CHARS, encodeIntentCall, normalizeIntentCall } from "../shared/intent.ts";
+import { INTENT_GUIDELINES, INTENT_STATUS_KEY, INTENT_TOOL, MAX_DONE_WHEN_CHARS, MAX_INTENT_CHARS, MAX_INTENT_WORDS, MAX_OPTIONS, MAX_QUESTION_CHARS, MAX_REASON_CHARS, countWords, encodeIntentCall, normalizeIntentCall } from "../shared/intent.ts";
 
 /** The parts of Pi's tool context this uses. Tests pass plain objects of this shape. */
 export interface IntentToolContext {
@@ -22,6 +22,11 @@ export function runIntentTool(toolCallId: string, params: unknown, ctx: IntentTo
   const call = normalizeIntentCall(params);
   if (call === null) {
     return 'Nothing was recorded: "set", "refined" and "shifted" need intent, "unclear" needs question.';
+  }
+  const raw = (params as Record<string, unknown>)["intent"];
+  const words = typeof raw === "string" ? countWords(raw) : 0;
+  if (words > MAX_INTENT_WORDS) {
+    return `Nothing was recorded: the intent has ${words} words. Call ${INTENT_TOOL} again with the intent in ${MAX_INTENT_WORDS} words or fewer.`;
   }
   if (ctx.mode !== undefined && ctx.mode !== "rpc") return "Nothing was recorded: the intent is shown only in Pi Desk.";
   ctx.ui.setStatus(INTENT_STATUS_KEY, encodeIntentCall(call, toolCallId));
@@ -41,7 +46,7 @@ export function registerIntentTool(pi: Pick<ExtensionAPI, "registerTool">): void
       change: Type.Union([Type.Literal("set"), Type.Literal("same"), Type.Literal("refined"), Type.Literal("shifted"), Type.Literal("unclear")], {
         description: '"set": the first intent. "refined": the same goal, narrower or clearer. "shifted": the work moved to another goal. "unclear": you cannot tell what the user wants. "same": checked, it still holds.',
       }),
-      intent: Type.Optional(Type.String({ maxLength: MAX_INTENT_CHARS * 2, description: "The intent, one plain sentence. Needed for set, refined and shifted; with unclear, your best guess." })),
+      intent: Type.Optional(Type.String({ maxLength: MAX_INTENT_CHARS * 2, description: `The intent, one plain sentence of at most ${MAX_INTENT_WORDS} words. Needed for set, refined and shifted; with unclear, your best guess.` })),
       done_when: Type.Optional(Type.String({ maxLength: MAX_DONE_WHEN_CHARS * 2, description: "What finished looks like, in a few words." })),
       reason: Type.Optional(Type.String({ maxLength: MAX_REASON_CHARS * 2, description: "For shifted: one line on what the recent work was about." })),
       question: Type.Optional(Type.String({ maxLength: MAX_QUESTION_CHARS * 2, description: "For unclear: the one question the user should answer." })),

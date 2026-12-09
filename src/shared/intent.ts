@@ -29,6 +29,8 @@ export const INTENT_STATUS_KEY = "pi-desk/intent";
 const WIRE_PREFIX = "intent/1:";
 
 export const MAX_INTENT_CHARS = 200;
+/** An intent is a short headline: at most this many words. */
+export const MAX_INTENT_WORDS = 12;
 export const MAX_DONE_WHEN_CHARS = 200;
 export const MAX_REASON_CHARS = 240;
 export const MAX_QUESTION_CHARS = 240;
@@ -107,13 +109,26 @@ const clean = (value: unknown, max: number): string | undefined => {
   return `${kept.trimEnd()}…`;
 };
 
+/** How many words a text has (runs of non-space). */
+export function countWords(text: string): number {
+  return text.split(/\s+/).filter((word) => word !== "").length;
+}
+
+/** The text cut to `MAX_INTENT_WORDS` words, with "…" when something was cut. */
+function capWords(text: string | undefined): string | undefined {
+  if (text === undefined) return undefined;
+  const words = text.split(" ");
+  return words.length <= MAX_INTENT_WORDS ? text : `${words.slice(0, MAX_INTENT_WORDS).join(" ").replace(/[\s.,;:!?…-]+$/, "")}…`;
+}
+
 /** A call as the tool's parameters give it, checked and trimmed; null when it says nothing usable. */
 export function normalizeIntentCall(value: unknown): IntentCall | null {
   if (typeof value !== "object" || value === null) return null;
   const record = value as Record<string, unknown>;
   const change = record["change"];
   if (typeof change !== "string" || !(INTENT_CHANGES as readonly string[]).includes(change)) return null;
-  const intent = clean(record["intent"], MAX_INTENT_CHARS);
+  // The tool asks Pi to rewrite a longer intent (`runIntentTool`); this cut is the last guard.
+  const intent = capWords(clean(record["intent"], MAX_INTENT_CHARS));
   const doneWhen = clean(record["doneWhen"] ?? record["done_when"], MAX_DONE_WHEN_CHARS);
   const reason = clean(record["reason"], MAX_REASON_CHARS);
   const question = clean(record["question"], MAX_QUESTION_CHARS);
@@ -206,6 +221,7 @@ export function applyIntentAction(current: ThreadIntent | undefined, action: Int
   if (action.action === "edit") {
     const text = clean(action.text, MAX_INTENT_CHARS);
     if (text === undefined) throw new Error("An intent needs a sentence.");
+    if (countWords(text) > MAX_INTENT_WORDS) throw new Error(`Keep the intent to ${MAX_INTENT_WORDS} words or fewer.`);
     const doneWhen = clean(action.doneWhen, MAX_DONE_WHEN_CHARS);
     const { keptTurn: _kept, doneWhen: _old, areas: _areas, newArea: _new, ...rest } = settled(current ?? { text: "", by: "you", setTurn: turn, checkedTurn: turn });
     return { ...rest, text, ...(doneWhen !== undefined ? { doneWhen } : {}), by: "you", setTurn: turn, areas: [] };
@@ -323,7 +339,7 @@ export function stripIntentNote(text: string): string {
 /** How Pi is told to use the tool: in its system prompt, through the tool's guidelines. */
 export const INTENT_GUIDELINES: readonly string[] = [
   `Pi Desk shows the intent of this conversation (one sentence on what it is trying to achieve) at the top of its artifacts panel. You keep it current with ${INTENT_TOOL}. Every prompt comes with a note saying what the intent is now.`,
-  `Call ${INTENT_TOOL} with change "set" once you understand what the user wants, usually after the first message. Write the intent as a goal in plain words, at most one sentence ("Show the chat's intent at the top of the artifacts panel"), not as a task list. Add done_when when it is clear what finished looks like.`,
+  `Call ${INTENT_TOOL} with change "set" once you understand what the user wants, usually after the first message. Write the intent as a goal in plain words, one sentence of at most ${MAX_INTENT_WORDS} words ("Show the chat's intent at the top of the artifacts panel"), not as a task list. Add done_when when it is clear what finished looks like.`,
   `After that, call it only when something changed, at the end of a turn, at most once a turn: "refined" when the goal got narrower or clearer, "shifted" when the work moved to a different goal (give a one-line reason naming what the recent work was about), "unclear" when you cannot tell what the user wants (give a question and two or three short answers to choose from, then carry on with your best guess: never stop to wait). Call "same" only when the note asks you to check and the intent still holds. Do not call it when nothing changed.`,
   `Never mention the tool or the note in your answer unless the user asks about them.`,
 ];
