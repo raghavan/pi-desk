@@ -773,15 +773,6 @@ textarea::placeholder {
   color: var(--faint);
 }
 
-.hints {
-  display: flex;
-  gap: 1.25rem;
-  margin-top: 0.4rem;
-  padding-left: 0.2rem;
-  color: var(--muted);
-  font-size: 11.5px;
-}
-
 kbd {
   font: inherit;
   color: var(--muted);

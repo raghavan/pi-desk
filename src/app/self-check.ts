@@ -193,7 +193,7 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
       ready = await inPage<boolean>(isReady).catch(() => false);
       text = await inPage<string>("document.body.innerText").catch(() => "");
     }
-    check("the window shows the Pi Desk UI, connected to its server", ready && /Enter send/.test(text.replace(/\s+/g, " ")), text.split("\n").slice(0, 4).join(" | "));
+    check("the window shows the Pi Desk UI, connected to its server", ready && /\bSend\b/.test(text), text.split("\n").slice(0, 4).join(" | "));
 
     // The server and the agent are helpers, not apps. (Opened from the Dock, the app
     // once ran them on its own program file; macOS then listed the agent as a second

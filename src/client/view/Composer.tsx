@@ -293,31 +293,6 @@ export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onR
           )}
         </div>
         {settings}
-        <div className="hints">
-          <span>
-            <kbd>Enter</kbd> send, or queue while Pi works
-          </span>
-          <span>
-            {busy ? (
-              <>
-                <kbd>Shift</kbd>+<kbd>Enter</kbd> queue · <kbd>⌥</kbd>+<kbd>Enter</kbd> new line
-              </>
-            ) : (
-              <>
-                <kbd>Shift</kbd>+<kbd>Enter</kbd> new line
-              </>
-            )}
-          </span>
-          <span>
-            <kbd>Esc</kbd> stop
-          </span>
-          <span>
-            <kbd>⌘P</kbd> open file
-          </span>
-          <span>
-            <kbd>⌘V</kbd> or drop: attach an image
-          </span>
-        </div>
       </div>
       {dropping && (
         <div className="drop-veil" aria-hidden="true">

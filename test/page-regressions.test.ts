@@ -151,9 +151,8 @@ function textColourOf(selector: string): string | null {
 describe("contrast of small text that carries information (WCAG AA: 4.5:1)", () => {
   // What these say: "You allowed this once." / "Blocked by Pi Desk's rules. You were not asked." (.tool-remark),
   // "Stopped by you." / "The response was cut off." (.ending), "Paused after Pi stopped." (.queue-state),
-  // the keyboard hints under the message box (.hints), the first line of an empty thread (.empty),
-  // the intent Pi replaced (.intent-was).
-  for (const selector of [".tool-remark", ".ending", ".queue-state", ".hints", ".empty", ".intent-was"]) {
+  // the first line of an empty thread (.empty), the intent Pi replaced (.intent-was).
+  for (const selector of [".tool-remark", ".ending", ".queue-state", ".empty", ".intent-was"]) {
     it(`${selector} can be read on the page background, in the dark and the light scheme`, () => {
       const variable = textColourOf(selector);
       expect(variable).not.toBeNull();
