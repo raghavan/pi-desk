@@ -19,7 +19,6 @@
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
 import { collectIdentity } from "./pii/identity.ts";
 import { isPublishableCommitEmail, parseAllowList, scanText } from "./pii/rules.ts";
 import type { AllowEntry, Finding, IdentityTerm } from "./pii/rules.ts";
@@ -102,12 +101,16 @@ class Scanner {
     for (const finding of result.findings) this.found.push({ ...finding, line: finding.line + lineOffset, where });
   }
 
+  /** The name can leak as much as the contents ("notes-for-<name>.md"). */
+  name(path: string, where = path): void {
+    for (const finding of scanText(path, { file: path, identity: this.identity, denylist: this.denylist, allow: this.allow }).findings) {
+      this.found.push({ ...finding, line: 0, where, message: `${finding.message} (in the file name)` });
+    }
+  }
+
   file(path: string, bytes: Buffer): void {
     this.scanned++;
-    // The name can leak as much as the contents ("notes-for-<name>.md").
-    for (const finding of scanText(path, { file: path, identity: this.identity, denylist: this.denylist, allow: this.allow }).findings) {
-      this.found.push({ ...finding, line: 0, where: path, message: `${finding.message} (in the file name)` });
-    }
+    this.name(path);
     if (bytes.length > MAX_FILE_BYTES || isBinary(bytes)) return;
     this.text(bytes.toString("utf8"), path);
   }
@@ -135,20 +138,65 @@ class Scanner {
     }
 
     // Added lines only: what a commit removes is not published by it.
-    const patch = git(["log", "-p", "--no-color", "--no-ext-diff", "--unified=0", "--format=commit %H", ...revs]).toString();
+    // "--cc": a merge is shown too, by the lines it has that neither side had (git shows nothing for a merge otherwise).
+    // "core.quotePath=false": a name with letters beyond ASCII is written as it is, not in escapes.
+    const patch = git(["-c", "core.quotePath=false", "log", "-p", "--cc", "--no-color", "--no-ext-diff", "--unified=0", "--format=commit %H", ...revs]).toString();
     let sha = "";
     let file = "";
     let line = 0;
+    // A file's part starts with header rows ("diff …", "+++ b/<file>") and goes on, from its first "@@", with content
+    // rows. Which of the two a row is has to be known: an added line "++ x" is the row "+++ x", just like a header.
+    let header = false;
+    let columns = 1; // how many marker characters start a content row: one, or in a merge one for each side
+    let named = ""; // a file whose name is still to be checked, once it is known that the commit keeps the file
+    const checkName = () => {
+      if (named !== "") this.name(named, `${named} (in commit ${sha})`);
+      named = "";
+    };
     for (const row of patch.split("\n")) {
-      if (row.startsWith("commit ")) sha = row.slice(7, 14);
-      else if (row.startsWith("+++ ")) file = row.startsWith("+++ b/") ? row.slice(6) : "";
-      else if (row.startsWith("@@")) line = Number(/\+(\d+)/.exec(row)?.[1] ?? 1) - 1;
-      else if (row.startsWith("+") && file !== "") {
-        line++;
-        this.scanned++;
-        this.text(row.slice(1), file, `${file} (in commit ${sha})`, line - 1);
+      if (row === "") continue; // between a commit and its first file; an added empty line is the row "+"
+      if (header || !/^[-+ \\]/.test(row)) {
+        // Not a content row: those start with a marker (or "\ No newline at end of file").
+        if (row.startsWith("commit ")) {
+          checkName();
+          sha = row.slice(7, 14);
+          file = "";
+          continue;
+        }
+        if (row.startsWith("diff ")) {
+          checkName();
+          header = true;
+          file = "";
+          // "diff --git a/<name> b/<name>", or for a merge "diff --cc <name>". A file added empty has no "+++" row, so the name is read here.
+          const pair = /^diff --git a\/(.+) b\/\1$/.exec(row);
+          named = pair?.[1] ?? /^diff --(?:cc|combined) (.+)$/.exec(row)?.[1] ?? "";
+          continue;
+        }
       }
+      if (header) {
+        if (row.startsWith("@@")) {
+          header = false;
+          columns = (/^@+/.exec(row)?.[0].length ?? 2) - 1;
+          line = Number(/\+(\d+)/.exec(row)?.[1] ?? 1) - 1;
+          checkName();
+        } else if (row.startsWith("+++ ")) file = row.startsWith("+++ b/") ? row.slice(6).replace(/\t$/, "") : ""; // git ends a name that has a space with a tab
+        else if (row.startsWith("rename to ") || row.startsWith("copy to ")) named = row.slice(row.indexOf(" to ") + 4);
+        else if (row.startsWith("deleted file mode")) named = ""; // the commit removes it: its name was checked where it was added
+        continue;
+      }
+      if (row.startsWith("@@")) {
+        columns = (/^@+/.exec(row)?.[0].length ?? 2) - 1;
+        line = Number(/\+(\d+)/.exec(row)?.[1] ?? 1) - 1;
+        continue;
+      }
+      const marks = row.slice(0, columns);
+      if (file === "" || marks.includes("-") || marks.startsWith("\\")) continue; // a removed line is not in the file
+      line++;
+      if (!marks.includes("+")) continue; // in a merge: a line both sides had
+      this.scanned++;
+      this.text(row.slice(columns), file, `${file} (in commit ${sha})`, line - 1);
     }
+    checkName();
   }
 }
 
@@ -225,6 +273,6 @@ console.error(`
 What to do with a finding:
   - Remove it, or replace it with a placeholder (a home folder named "me", an address at example.com).
   - If it is meant to be published, record it in pii-allow.json with a reason.
-  - For a single line, end the line with a comment containing "pii-ok: <reason>".
+  - For a single line, end the line with a comment containing "pii-ok: <reason>" (a key or token is not silenced that way).
 `);
 process.exit(1);

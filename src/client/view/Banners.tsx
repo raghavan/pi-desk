@@ -9,8 +9,9 @@ export function Banners({ ui, onRestart, onDismissError }: { ui: UiState; onRest
     <>
       {ui.conn === "closed" && (
         <div className="banner banner-bad" role="alert">
-          <strong>Disconnected from the Pi Desk server.</strong> Retrying… If you restarted the server, open the new link it printed in the
-          terminal.
+          {/* Worded to be true in the Mac app too, where there is no terminal to look at. */}
+          <strong>Disconnected from the Pi Desk server.</strong> Retrying… If you started the server from a terminal and restarted it, open the new link
+          it printed there.
         </div>
       )}
       {agent?.phase === "crashed" && (

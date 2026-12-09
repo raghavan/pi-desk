@@ -9,8 +9,9 @@
 # build before it. When pushes come quickly, only the newest is built.
 #
 # A push that changes nothing in the app publishes nothing either: see
-# `paths-ignore` below. That covers documentation and this folder. To try a
-# change to this workflow, run it by hand from the Actions tab.
+# `paths-ignore` below. That covers documentation, the tests, the settings of
+# the PII check and of git and Claude, and this folder. To try a change to
+# this workflow, run it by hand from the Actions tab.
 #
 # Versions go up by themselves, one patch at a time, from the last release:
 # after v3.1.4 comes 3.1.5, then 3.1.6 (scripts/next-version.ts). The version
@@ -46,6 +47,11 @@ on:
       - "LICENSE"
       - "assets/pi-logo.webp"
       - ".github/**"
+      - "test/**"
+      - ".gitignore"
+      - "pii-allow.json"
+      - ".pii-denylist.example"
+      - ".claude/**"
   # Run it by hand from the Actions tab. On main it publishes; on another branch it only keeps the build as a download.
   workflow_dispatch:
 

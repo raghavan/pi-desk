@@ -6,13 +6,16 @@
  * may be opened (inside the project, a text file, not too large).
  */
 import type { ReaderTarget } from "../state/reader-reducer.ts";
+import { isRecord } from "../../shared/is-record.ts";
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
-/** Join a tool's base folder and a path it printed. An absolute path stands on its own. */
+/**
+ * Join a tool's base folder and a path it printed. An absolute path stands on its own, and so does one in
+ * the home folder ("~", "~/notes/a.md"): Pi's tools and the reader both read "~" as home, not as a folder's name.
+ */
 export function joinPath(base: string, relative: string): string {
-  if (relative.startsWith("/")) return relative;
+  if (relative.startsWith("/") || relative === "~" || relative.startsWith("~/")) return relative;
   const parts = `${base}/${relative}`.split("/");
   const out: string[] = [];
   for (const part of parts) {
@@ -58,7 +61,9 @@ export function outputLineLink(toolName: string, args: unknown, line: string, cw
     return { target: { path: joinPath(base, name) }, start, end: start + name.length };
   }
   if (toolName === "grep") {
-    const match = /^(.+?)[:-](\d+)[:-]/.exec(line);
+    // A matching line ("path:12:") is tried first. Only when the line is not one is it read as a context
+    // line ("path-12-"): a name like "2026-01-15-notes.md" would otherwise be cut at its first "-digits-".
+    const match = /^(.+?):(\d+):/.exec(line) ?? /^(.+?)-(\d+)-/.exec(line);
     if (!match || match[1] === undefined || match[2] === undefined) return null;
     const file = match[1];
     // When grep was pointed at a single file, it prints that file's name, not a path below it.

@@ -48,7 +48,9 @@ export class ReaderService {
   /** The project's files by relative path, then each added folder's by full path. */
   private async listFiles(): Promise<string[]> {
     const lists = await Promise.all([listProjectFiles(this.projectDir), ...this.folders.map(async (folder) => (await listProjectFiles(folder)).map((file) => join(folder, file)))]);
-    return lists.flat();
+    // A file in a sealed place cannot be opened, so it is not offered by name either.
+    const sealed = this.files.sealedTest();
+    return lists.flat().filter((file) => !sealed(file));
   }
 
   async answer<Q extends ReaderQuery>(query: Q): Promise<Answers[Q["type"]]>;

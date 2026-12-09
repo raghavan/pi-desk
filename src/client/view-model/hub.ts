@@ -1,6 +1,6 @@
 /** Wording and ordering for the sidebar and the knowledge base. Pure functions. */
 import { folderName } from "../../shared/folders.ts";
-import { ARTIFACT_CONTENT_ORDER, ARTIFACT_KIND_LABEL, primaryFolder, slugify } from "../../shared/hub.ts";
+import { ARTIFACT_CONTENT_ORDER, primaryFolder } from "../../shared/hub.ts";
 import type { ArtifactContent, ArtifactInfo, HubState, ThreadActivity, ThreadFolder, ThreadInfo, WorkspaceInfo } from "../../shared/hub.ts";
 
 export const ACTIVITY_LABEL: Record<ThreadActivity, string> = {

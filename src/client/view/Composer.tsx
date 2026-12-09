@@ -56,9 +56,12 @@ export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onR
     el.style.height = `${el.scrollHeight}px`;
   }, [text]);
 
-  // Return focus to the box when a run ends, so you can keep typing.
+  // Return focus to the box when a run ends, so you can keep typing. Only when the focus is nowhere:
+  // not out of a rename box, the intent editor or a dialog you are in the middle of.
   useEffect(() => {
-    if (!busy) input.current?.focus();
+    if (busy) return;
+    const active = document.activeElement;
+    if ((active === null || active === document.body) && document.querySelector('[role="dialog"]') === null) input.current?.focus();
   }, [busy]);
 
   useEffect(() => {
@@ -236,6 +239,9 @@ export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onR
               // queue the message, and Option+Enter makes the new line instead.
               // Ignore Enter while an input method (e.g. for Japanese) is composing a character.
               if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              // ⌘↵ with nothing written is not a message: it is left for the window, where it answers an open
+              // permission question. With a draft it sends the draft, and the window leaves the question alone.
+              if ((event.metaKey || event.ctrlKey) && !written) return;
               if (event.altKey) {
                 event.preventDefault();
                 const el = event.currentTarget;

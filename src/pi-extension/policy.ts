@@ -39,7 +39,7 @@
  *      that asks for it, is put to the user, unless an answer they saved
  *      covers it. It then runs as it would have before, with the internet.
  */
-import { existsSync, lstatSync, statSync, realpathSync as realpathAsWritten } from "node:fs";
+import { accessSync, existsSync, lstatSync, statSync, realpathSync as realpathAsWritten } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,6 +47,7 @@ import { classifyCommand, coveredBySaved } from "./internet.ts";
 import { checkFolder } from "./folder-list.ts";
 import { containsSecrets, secretReason } from "./secrets.ts";
 import { THREAD_TOOLS } from "../shared/thread-tool-wire.ts";
+import { isRecord } from "../shared/is-record.ts";
 
 /**
  * The real location of a path, in the spelling the disk has. On a Mac's usual
@@ -155,15 +156,17 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
     } else if (typeof raw !== "string") {
       return block(`The path given to "${toolName}" is not text.`);
     } else {
-      const checked = resolveInProject(raw, env);
+      // `read` alone opens another spelling of a path that is not there, so it is judged by the file it will open.
+      const asRead = toolName === "read";
+      const checked = resolveInProject(raw, env, asRead);
       if (checked.inside) path = checked.path;
       else if (rule.class === "read" && env.readAnywhere) {
-        const far = resolveOutside(raw, env, toolName === "grep" || toolName === "find");
+        const far = resolveOutside(raw, env, toolName === "grep" || toolName === "find", asRead);
         if (!far.ok) return block(far.reason);
         path = far.path;
         outside = true;
       } else {
-        const folder = env.offerFolders ? folderToOffer(raw, env) : null;
+        const folder = env.offerFolders ? folderToOffer(raw, env, asRead) : null;
         if (folder === null) return block(outsideReason(checked.shown, env));
         offer = { path: checked.shown, folder };
       }
@@ -176,6 +179,14 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
     }
   }
   if (offer !== null) return { action: "ask", kind: "folder", path: offer.path, folder: offer.folder, write: rule.class === "change" };
+  // A search walks everything below where it starts. Neither tool can be told to leave a folder out, so one that
+  // would walk into a closed place is not run. (`ls` shows one folder's names and goes no deeper.)
+  if (toolName === "grep" || toolName === "find") {
+    const closed = sealedBelow(path ?? env.cwd, env);
+    if (closed !== null) {
+      return block(`"${path ?? env.cwd}" has a folder inside it that is closed to Pi (${closed}), and a search there would read into it. Search the files and folders beside that one instead, one at a time: "ls" lists them. The user was not asked.`);
+    }
+  }
 
   switch (rule.class) {
     case "read":
@@ -238,7 +249,7 @@ export type PathCheck =
  *    The location is judged by `realpath`, not by spelling. For a file that
  *    does not exist yet, the deepest folder that does exist is what counts.
  */
-export function resolveInProject(raw: string, env: PolicyEnv): PathCheck {
+export function resolveInProject(raw: string, env: PolicyEnv, asRead = false): PathCheck {
   let absolute: string;
   try {
     absolute = normalizeLikePi(raw, env.cwd, env.home ?? homedir());
@@ -247,7 +258,7 @@ export function resolveInProject(raw: string, env: PolicyEnv): PathCheck {
   }
   if (absolute.includes("\0")) return { inside: false, shown: raw };
   try {
-    const real = realLocation(absolute);
+    const real = realLocation(asRead ? whatReadOpens(absolute) : absolute);
     if (real === null) return { inside: false, shown: absolute };
     if ((env.sealed ?? []).some((place) => within(real, realOrSelf(place)))) return { inside: false, shown: real };
     // The project folder, then each folder the user added. Each is judged by where it really is.
@@ -257,6 +268,19 @@ export function resolveInProject(raw: string, env: PolicyEnv): PathCheck {
     // Could not examine the filesystem (permissions, a loop of links): not provably inside.
     return { inside: false, shown: absolute };
   }
+}
+
+/** The sealed place that lies below the folder `absolute`, if there is one: a search of that folder would walk into it. */
+function sealedBelow(absolute: string, env: PolicyEnv): string | null {
+  const sealed = (env.sealed ?? []).map(realOrSelf);
+  if (sealed.length === 0) return null;
+  let real: string;
+  try {
+    real = realLocation(absolute) ?? absolute;
+  } catch {
+    real = absolute;
+  }
+  return sealed.find((place) => place !== real && within(place, real)) ?? null;
 }
 
 /**
@@ -289,12 +313,12 @@ function readOnlyRoot(absolute: string, env: PolicyEnv): string | null {
  * be one that may not be added (the home folder, or one with secrets inside).
  * The answer adds a whole folder, so the folder, not only the path, must pass.
  */
-function folderToOffer(raw: string, env: PolicyEnv): string | null {
+function folderToOffer(raw: string, env: PolicyEnv, asRead = false): string | null {
   const home = realOrSelf(env.home ?? homedir());
   let real: string | null;
   try {
     const absolute = normalizeLikePi(raw, env.cwd, env.home ?? homedir());
-    real = absolute.includes("\0") ? null : realLocation(absolute);
+    real = absolute.includes("\0") ? null : realLocation(asRead ? whatReadOpens(absolute) : absolute);
   } catch {
     return null;
   }
@@ -338,7 +362,7 @@ function isDirectory(path: string): boolean {
  * is a folder with such a place inside it. Judged by where the path really
  * is, like everything else here.
  */
-function resolveOutside(raw: string, env: PolicyEnv, search: boolean): { ok: true; path: string } | { ok: false; reason: string } {
+function resolveOutside(raw: string, env: PolicyEnv, search: boolean, asRead = false): { ok: true; path: string } | { ok: false; reason: string } {
   const home = realOrSelf(env.home ?? homedir());
   const closed = (why: string): { ok: false; reason: string } => ({
     ok: false,
@@ -348,7 +372,7 @@ function resolveOutside(raw: string, env: PolicyEnv, search: boolean): { ok: tru
   let real: string | null;
   try {
     absolute = normalizeLikePi(raw, env.cwd, env.home ?? homedir());
-    real = absolute.includes("\0") ? null : realLocation(absolute);
+    real = absolute.includes("\0") ? null : realLocation(asRead ? whatReadOpens(absolute) : absolute);
   } catch {
     return closed("where it leads cannot be made out");
   }
@@ -370,6 +394,35 @@ function normalizeLikePi(raw: string, cwd: string, home: string): string {
   else if (path.startsWith("~/")) path = join(home, path.slice(2));
   if (/^file:\/\//.test(path)) path = fileURLToPath(path);
   return isAbsolute(path) ? resolve(path) : resolve(cwd, path);
+}
+
+/**
+ * The file Pi's `read` opens when given `absolute`. When nothing is there, `read`
+ * (and no other tool) tries the spellings macOS gives its own file names: a
+ * narrow no-break space before "AM."/"PM.", accents written apart (NFD), a
+ * curly apostrophe. One of those can be a link that leaves the project, so the
+ * check has to follow the same one. The same steps, in the same order, as Pi's
+ * `resolveReadPath` (`core/tools/path-utils.js`); the gate still hands `read`
+ * the path as asked, and Pi arrives at this spelling by itself.
+ */
+function whatReadOpens(absolute: string): string {
+  if (canOpen(absolute)) return absolute;
+  const nfd = absolute.normalize("NFD");
+  const curly = (path: string): string => path.replace(/'/g, "\u2019");
+  for (const variant of [absolute.replace(/ (AM|PM)\./gi, "\u202F$1."), nfd, curly(absolute), curly(nfd)]) {
+    if (variant !== absolute && canOpen(variant)) return variant;
+  }
+  return absolute;
+}
+
+/** Is something there, links followed? Pi's own test for "exists". */
+function canOpen(path: string): boolean {
+  try {
+    accessSync(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -433,8 +486,4 @@ function realOrSelf(path: string): string {
 
 function block(reason: string): Verdict {
   return { action: "block", reason };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

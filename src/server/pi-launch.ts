@@ -82,6 +82,8 @@ export function buildPiLaunch(options: PiLaunchOptions): PiLaunch {
     args,
     // PI_OFFLINE stops Pi's startup calls to pi.dev (version check, model
     // catalog refresh). Model inference is then the only outbound traffic.
+    // Passed on with the rest of this process's environment: the port of the server's own web server
+    // (`SERVER_PORT_ENV`, set by `web-server.ts` once it listens), which the sandbox closes to unasked commands.
     env: { ...process.env, PI_OFFLINE: "1", [THREAD_TOOLS_ENV]: options.threadTools ? "1" : "0", ...(kb ? { [KB_ROOT_ENV]: options.kbRoot } : {}) },
   };
 }

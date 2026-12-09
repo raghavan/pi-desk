@@ -22,6 +22,7 @@
  * Pure: no I/O. The server applies `editOutcome`; the page and the tests use
  * the same functions.
  */
+import { isRecord } from "./is-record.ts";
 
 export type OutcomeStatus = "proposed" | "attempted" | "verified" | "accepted";
 
@@ -162,7 +163,6 @@ export type OutcomeEdit =
   | { op: "workflow-advance"; evidence: string }
   | { op: "workflow-stop" };
 
-const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 const text = (x: unknown, required = true): x is string => typeof x === "string" && x.length <= MAX_OUTCOME_TEXT && (!required || x.trim() !== "");
 const isId = (x: unknown): x is string => typeof x === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(x);
 const oneOf = <T extends string>(x: unknown, values: readonly T[]): x is T => typeof x === "string" && (values as readonly string[]).includes(x);
@@ -202,6 +202,21 @@ export function parseOutcomeEdit(x: unknown): OutcomeEdit | null {
 /** Thrown for an edit that is well formed but not allowed now. The message is for the owner. */
 export class OutcomeError extends Error {
   override readonly name = "OutcomeError";
+}
+
+/**
+ * Close every receipt that still says "running", in place, as an interrupted run. For when no run is going on:
+ * the server quit or was killed mid-run, and nothing wrote the end. When it ended is not known, so `ended`
+ * stays null; the run can then be reviewed and scored like any other. Returns whether anything changed.
+ */
+export function interruptRunning(record: OutcomeRecord): boolean {
+  let changed = false;
+  for (const receipt of record.receipts) {
+    if (receipt.result !== "running") continue;
+    receipt.result = "interrupted";
+    changed = true;
+  }
+  return changed;
 }
 
 /**

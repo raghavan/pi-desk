@@ -31,8 +31,6 @@ type Selection = { kind: "outcome" } | { kind: "context" } | { kind: "part"; lab
 const same = (a: Selection | null, b: Selection): boolean => a !== null && a.kind === b.kind && ("label" in a ? a.label === (b as typeof a).label : "path" in a ? a.path === (b as typeof a).path : true);
 
 export interface ContextProps {
-  /** Dock rows open their details in a centered pane, not inside the narrow column. */
-  overlayDetails?: boolean;
   hub: HubState;
   thread: ThreadInfo;
   connection: Connection;
@@ -58,7 +56,7 @@ export interface ContextProps {
  * What the thread has saved is not here: that is the artifacts panel, beside
  * the conversation.
  */
-export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifact, overlayDetails = false, canAsk = false }: ContextProps) {
+export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifact, canAsk = false }: ContextProps) {
   const outcome = useOutcome(connection, thread.id, refreshKey);
   const [overview, setOverview] = useState<OverviewAnswer | null>(null);
   const [error, setError] = useState("");
@@ -172,9 +170,9 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
         <p className="card-note">{tildePath(hub.kbRoot)} · on this Mac only</p>
       </aside>
 
-      <ContextDetails overlay={overlayDetails} open={selection !== null} onClose={() => setSelection(null)}>
+      <ContextDetails open={selection !== null} onClose={() => setSelection(null)}>
       <section className="ctx-detail" aria-live="polite">
-        {overlayDetails && file && <button type="button" className="dock-back" onClick={() => { openInReader({ path: file.path }); setSelection(null); }}>Open in code reader</button>}
+        {file && <button type="button" className="dock-back" onClick={() => { openInReader({ path: file.path }); setSelection(null); }}>Open in code reader</button>}
         {error !== "" && <p className="panel-note panel-error">{error}</p>}
         {overview === null ? (
           error === "" && selection !== null && <p className="reader-note">Reading the thread…</p>
@@ -195,15 +193,14 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
   );
 }
 
-function ContextDetails({ overlay, open, onClose, children }: { overlay: boolean; open: boolean; onClose: () => void; children: React.ReactNode }) {
+function ContextDetails({ open, onClose, children }: { open: boolean; onClose: () => void; children: React.ReactNode }) {
   const pane = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!overlay || !open) return;
+    if (!open) return;
     const previous = document.activeElement;
     pane.current?.focus();
     return () => { if (previous instanceof HTMLElement) previous.focus(); };
-  }, [overlay, open]);
-  if (!overlay) return children;
+  }, [open]);
   if (!open) return null;
   return createPortal(
     <div className="quick-open context-detail-overlay" role="dialog" aria-modal="true" aria-label="Context details"
@@ -656,7 +653,7 @@ function FolderDetail({ folder, overview, hub, thread, connection, onOpenArtifac
           <h2 className="ctx-heading">
             Saved here <span className="panel-sub">{overview.artifacts.length}</span>
           </h2>
-          {overview.artifacts.length === 0 ? <p className="ctx-text">Nothing yet. Ask for an explainer or a diagram under the conversation, or save a snapshot.</p> : <ArtifactsByContent artifacts={overview.artifacts} onOpen={onOpenArtifact} now={now} />}
+          {overview.artifacts.length === 0 ? <p className="ctx-text">Nothing yet. Ask Pi in the message box for an explainer, a diagram or a summary: Pi saves it here.</p> : <ArtifactsByContent artifacts={overview.artifacts} onOpen={onOpenArtifact} now={now} />}
         </>
       )}
     </>

@@ -26,6 +26,9 @@ export function buildFileIndex(files: readonly string[], cwd: string): FileIndex
   return { paths: new Set(files), byName, cwd };
 }
 
+/** What may stand right before a file name: white space, an opening bracket or quote, or the punctuation that ends a clause. */
+const OPENS = /[\s([{<"'`“‘«*+=,;|>!?—–-]/;
+
 export type Segment = string | { text: string; target: ReaderTarget };
 
 // Something that could be a path: path characters ending in ".ext", optionally followed by ":line" and ":column".
@@ -73,9 +76,10 @@ export function linkifyText(text: string, index: FileIndex | null): Segment[] {
   let last = 0;
   for (const match of text.matchAll(CANDIDATE)) {
     const whole = match[0];
-    // Part of a web address (after "https:" and its slashes) or of a longer word: not a file name.
+    // Part of a web address (after "https:" and its slashes) or of a longer word: not a file name. A word may be
+    // in any script ("日本/src/a.ts" is not "/src/a.ts"), so only a space or opening punctuation may come before.
     const before = match.index > 0 ? text[match.index - 1] : "";
-    if (before !== undefined && /[A-Za-z0-9_:/~]/.test(before)) continue;
+    if (before !== undefined && before !== "" && !OPENS.test(before)) continue;
     const { written, line, column } = parseRef(whole);
     const path = resolveRef(written, usable);
     if (path === null) continue;

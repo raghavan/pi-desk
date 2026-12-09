@@ -5,7 +5,9 @@
   --surface-2: #26262e;
   --border: #33333d;
   --text: #e4e2dd;
-  --muted: #8d8b93;
+  /* Text people must read: at least 4.5:1 on every surface, in both schemes (`test/page-regressions.test.ts`). */
+  --muted: #93919a;
+  /* Decoration only (rules, marks, disabled controls): too faint for text that says something. */
   --faint: #5f5d66;
   --accent: #6fc2a4;
   --accent-ink: #0f1a16;
@@ -203,7 +205,7 @@ body {
 }
 
 .empty {
-  color: var(--faint);
+  color: var(--muted);
   margin: 3rem 0;
   text-align: center;
 }
@@ -614,7 +616,7 @@ button.link:focus-visible {
   margin: 0;
   padding: 0.3rem 0.7rem;
   border-top: 1px solid var(--border);
-  color: var(--faint);
+  color: var(--muted);
   font-size: 12px;
 }
 
@@ -647,7 +649,7 @@ button.link:focus-visible {
   width: 4ch;
   padding-right: 1ch;
   text-align: right;
-  color: var(--faint);
+  color: var(--muted);
   user-select: none;
 }
 
@@ -680,12 +682,12 @@ button.link:focus-visible {
 
 .diff-row.gap {
   padding: 0.1rem 0.7rem;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .ending {
   margin-top: 0.4rem;
-  color: var(--faint);
+  color: var(--muted);
   font-size: 12px;
 }
 
@@ -776,7 +778,7 @@ textarea::placeholder {
   gap: 1.25rem;
   margin-top: 0.4rem;
   padding-left: 0.2rem;
-  color: var(--faint);
+  color: var(--muted);
   font-size: 11.5px;
 }
 
@@ -944,7 +946,7 @@ button.icon:focus-visible,
 .reader-note {
   margin: 0;
   padding: 0.3rem 0.6rem;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .reader-error {
@@ -1067,12 +1069,12 @@ button.icon:focus-visible,
 }
 
 .viewing-chip.detached {
-  color: var(--faint);
+  color: var(--muted);
   text-decoration: line-through;
 }
 
 .viewing-chip.detached .viewing-label {
-  color: var(--faint);
+  color: var(--muted);
   text-decoration: none;
   display: inline-block;
 }
@@ -1142,7 +1144,7 @@ button.icon:focus-visible,
 }
 
 .qo-folder {
-  color: var(--faint);
+  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1219,7 +1221,7 @@ button.icon:focus-visible,
 .panel-heading {
   margin: 0;
   padding: 0.4rem 0.75rem 0.1rem;
-  color: var(--faint);
+  color: var(--muted);
   font-size: 11px;
 }
 
@@ -1297,14 +1299,14 @@ button.icon:focus-visible,
 }
 
 .panel-sub {
-  color: var(--faint);
+  color: var(--muted);
   font-size: 11px;
 }
 
 .panel-note {
   margin: 0;
   padding: 0.35rem 0.75rem;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .panel-error {
@@ -1433,7 +1435,7 @@ button.icon:focus-visible,
 }
 
 .md-lang {
-  color: var(--faint);
+  color: var(--muted);
   font-size: 11px;
   user-select: none;
 }
@@ -1443,7 +1445,7 @@ button.icon:focus-visible,
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--surface);
-  color: var(--faint);
+  color: var(--muted);
   font: inherit;
   font-size: 11px;
   line-height: 1.5;
@@ -1512,7 +1514,7 @@ button.icon:focus-visible,
 
 .ask-key {
   margin-left: 0.5rem;
-  color: var(--faint);
+  color: var(--muted);
   font: inherit;
   font-size: 11px;
   font-weight: 400;
@@ -1598,7 +1600,7 @@ button.icon:focus-visible,
 }
 
 .attachment-size {
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .attachment-remove {
@@ -1655,7 +1657,7 @@ button.icon:focus-visible,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .queue-resume {
@@ -1689,7 +1691,7 @@ button.icon:focus-visible,
 .queued-index,
 .queued-images {
   flex: none;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .queued-text {
@@ -1840,10 +1842,6 @@ button.icon:focus-visible,
 }
 
 /* ---- permissions: the mode in the header, and the note on a question --------------- */
-
-.mode-auto-local {
-  color: var(--accent);
-}
 
 .panel-wrap .panel-sub {
   white-space: normal;
@@ -2054,8 +2052,7 @@ button.icon:focus-visible,
   text-overflow: ellipsis;
 }
 
-.side-icon,
-.side-archive {
+.side-icon {
   flex: none;
   width: 1.5rem;
   height: 1.5rem;
@@ -2068,8 +2065,7 @@ button.icon:focus-visible,
   cursor: pointer;
 }
 
-.side-icon:hover,
-.side-archive:hover {
+.side-icon:hover {
   background: var(--surface-2);
   color: var(--text);
 }
@@ -2164,7 +2160,7 @@ button.icon:focus-visible,
 .side-note {
   margin: 0;
   padding: 0.2rem 0.5rem;
-  color: var(--faint);
+  color: var(--muted);
   font-size: 11.5px;
 }
 
@@ -2255,16 +2251,6 @@ button.icon:focus-visible,
   color: var(--bad);
 }
 
-.side-archive {
-  visibility: hidden;
-  margin-right: 0.15rem;
-}
-
-.side-thread:hover .side-archive,
-.side-archive:focus-visible {
-  visibility: visible;
-}
-
 .side-more {
   margin-left: 1.45rem;
   padding: 0.1rem 0;
@@ -2311,17 +2297,14 @@ button.icon:focus-visible,
 
 .side-action:focus-visible,
 .side-icon:focus-visible,
-.side-archive:focus-visible,
 .side-thread-open:focus-visible,
 .side-more:focus-visible,
 .side-menu button:focus-visible,
 .link-button:focus-visible,
-.segmented button:focus-visible,
 .filter:focus-visible,
 .artifact-card:focus-visible,
 .explainer-play:focus-visible,
 .explainer-scenes button:focus-visible,
-.dialog-add:focus-visible,
 .folder-access-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -2370,17 +2353,6 @@ button.icon:focus-visible,
   margin: 0.1rem 0;
 }
 
-/* Folder chips of a thread: the branch, and what Pi may do there. */
-.folder-chip-primary {
-  border-color: var(--accent);
-}
-
-.folder-chip-kb {
-  padding-right: 0.5rem;
-  border-style: dashed;
-  color: var(--muted);
-}
-
 .folder-chip {
   flex: none;
   max-width: none;
@@ -2403,18 +2375,14 @@ button.icon:focus-visible,
   font-size: 10.5px;
 }
 
-.folder-chip-primary .folder-access {
-  margin-right: 0.35rem;
-}
-
-/* "read only" on a folder: faint while Pi may change files there, lit when it may not. */
+/* "read only" on a folder: muted while Pi may change files there, lit when it may not. */
 .folder-access.on {
   color: var(--accent);
 }
 
 .folder-access-button:not(.on) {
   background: none;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .folder-access-button {
@@ -2445,47 +2413,6 @@ button.icon:focus-visible,
 
 .devtools-label {
   font-weight: 600;
-}
-
-.devtools-eyebrow {
-  margin: 0 0 0.15rem;
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-/* A row of buttons of which one is on. */
-.segmented {
-  display: inline-flex;
-  flex: none;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  overflow: hidden;
-}
-
-.segmented button {
-  padding: 0.1rem 0.6rem;
-  border: 0;
-  background: none;
-  color: var(--muted);
-  font: inherit;
-  cursor: pointer;
-}
-
-.segmented button + button {
-  border-left: 1px solid var(--border);
-}
-
-.segmented button.current {
-  background: var(--surface-2);
-  color: var(--text);
-}
-
-.segmented button:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 
 .link-button {
@@ -2560,84 +2487,9 @@ button.icon:focus-visible,
   gap: 0.2rem;
 }
 
-.field > span,
-.dialog-folders legend {
+.field > span {
   color: var(--muted);
   font-size: 11.5px;
-}
-
-.field-wide {
-  flex: 3 1 18rem;
-}
-
-.field-inline {
-  flex: 1 1 12rem;
-  flex-direction: row;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.field-inline input {
-  color: var(--accent);
-}
-
-.dialog-folders {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.dialog-folders legend {
-  padding: 0 0 0.3rem;
-}
-
-.dialog-folder {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-  padding: 0.5rem 0.7rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
-}
-
-.dialog-folder.used {
-  border-color: var(--accent);
-}
-
-.dialog-folder-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
-}
-
-.dialog-folder-head input {
-  width: 1rem;
-  height: 1rem;
-  accent-color: var(--accent);
-}
-
-.dialog-folder-name {
-  flex: 1 1 12rem;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.dialog-folder-head select {
-  width: auto;
-}
-
-.dialog-folder-more {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  padding-left: 1.6rem;
 }
 
 .dialog-help {
@@ -2645,17 +2497,6 @@ button.icon:focus-visible,
   margin: 0;
   color: var(--muted);
   font-size: 11.5px;
-}
-
-.dialog-add {
-  align-self: flex-start;
-  padding: 0.2rem 0.6rem;
-  border: 1px dashed var(--border);
-  border-radius: 4px;
-  background: none;
-  color: var(--accent);
-  font: inherit;
-  cursor: pointer;
 }
 
 .dialog-info {
@@ -2672,13 +2513,6 @@ button.icon:focus-visible,
   flex-direction: column;
   gap: 0.5rem;
   min-width: 0;
-}
-
-.memory-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.2rem 0.6rem;
 }
 
 .memory-form {
@@ -2700,10 +2534,6 @@ button.icon:focus-visible,
   gap: 0.6rem;
 }
 
-.dialog-foot-note {
-  flex: 1 1 12rem;
-}
-
 .dialog .panel-note {
   padding: 0;
 }
@@ -2714,13 +2544,6 @@ button.icon:focus-visible,
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-}
-
-.library-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 0.7rem;
 }
 
 .library-title {
@@ -2738,41 +2561,6 @@ button.icon:focus-visible,
   margin: 0;
 }
 
-/* What Pi is working from, beside what the thread has saved. */
-.library-context {
-  display: flex;
-  flex: 1 1 19rem;
-  flex-direction: column;
-  gap: 0.7rem;
-  min-width: 0;
-  max-width: 24rem;
-}
-
-/* Type filters in a row, over the artifacts of one thread. */
-.library-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem;
-  font-size: 12.5px;
-}
-
-.library-bar .library-search {
-  flex: 0 1 14rem;
-  width: auto;
-  margin: 0 0.4rem 0 0;
-}
-
-.library-section-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.2rem 1rem;
-  margin-top: 0.3rem;
-  font-size: 12px;
-}
-
-.library-section-head h2,
 .library-group-head h2 {
   margin: 0;
   color: var(--muted);
@@ -2787,11 +2575,6 @@ button.icon:focus-visible,
   border-radius: 6px;
   background: var(--surface);
   font-size: 12.5px;
-}
-
-.card-flush {
-  padding: 0;
-  overflow: hidden;
 }
 
 .card-head {
@@ -2816,25 +2599,6 @@ button.icon:focus-visible,
   margin-top: 0.7rem;
 }
 
-.card-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.6rem;
-  padding: 0.2rem 0;
-  border-top: 1px solid var(--border);
-}
-
-.card-row-plain {
-  padding: 0;
-  border-top: 0;
-}
-
-.card-folder {
-  margin-top: 0.4rem;
-  padding-top: 0.4rem;
-  border-top: 1px solid var(--border);
-}
-
 .context-bar {
   display: flex;
   gap: 2px;
@@ -2843,20 +2607,6 @@ button.icon:focus-visible,
   border-radius: 3px;
   background: var(--border);
   overflow: hidden;
-}
-
-.context-legend {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.2rem 1rem;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.context-legend > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.5rem;
 }
 
 .figure {
@@ -3008,20 +2758,6 @@ button.icon:focus-visible,
   font-size: 11.5px;
 }
 
-.explainer-empty {
-  display: grid;
-  place-content: center;
-  gap: 0.4rem;
-  min-height: 14rem;
-  padding: 1.5rem;
-  text-align: center;
-}
-
-.explainer-empty p {
-  max-width: 34rem;
-  margin: 0 auto;
-}
-
 /* ---- artifacts ---------------------------------------------------------------------- */
 
 .artifact-grid {
@@ -3134,7 +2870,6 @@ button.icon:focus-visible,
   transform-origin: 0 0;
 }
 
-.artifact-body .card-flush,
 .artifact-body .explainer {
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -3268,11 +3003,6 @@ button.icon:focus-visible,
   align-items: center;
 }
 
-/* Reachable by keyboard too: a hidden button is not in the tab order, so it shows whenever its row has the focus. */
-.side-thread:focus-within .side-archive {
-  visibility: visible;
-}
-
 /* A very long branch or workspace name gives way instead of pushing the header out of the window. */
 .header-hub .folder-chip {
   flex: 0 1 auto;
@@ -3307,31 +3037,13 @@ button.icon:focus-visible,
   font-size: 12.5px;
 }
 
-/* Docked: a column of its own, beside the conversation. */
+/* Docked: a column of its own, beside the conversation. It gives way before it would push anything off the edge. */
 .dock-docked {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   width: min(30rem, 42%);
   max-width: max(0px, calc(100% - 24rem));
   border-left: 1px solid var(--border);
-}
-
-/* Floating: over the right edge of the conversation, taking no room from it. */
-.dock-floating {
-  position: absolute;
-  z-index: 12;
-  top: 0.75rem;
-  right: 0.75rem;
-  bottom: 0.75rem;
-  width: min(30rem, calc(100% - 1.5rem));
-  max-width: calc(100% - 1.5rem);
-  border: 1px solid var(--accent);
-  border-radius: 10px;
-  box-shadow:
-    0 0 0 1px rgb(111 194 164 / 0.12),
-    0 0 28px rgb(111 194 164 / 0.16),
-    0 18px 48px rgb(0 0 0 / 0.45);
-  overflow: hidden;
-  animation: dock-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .dock-resize {
@@ -3359,13 +3071,6 @@ button.icon:focus-visible,
   user-select: none;
 }
 
-@keyframes dock-in {
-  from {
-    opacity: 0;
-    transform: translateX(1.5rem);
-  }
-}
-
 .dock-bar {
   display: flex;
   flex: none;
@@ -3390,15 +3095,6 @@ button.icon:focus-visible,
   letter-spacing: 0;
 }
 
-.dock-sub {
-  margin: 0.15rem 0 0;
-  color: var(--muted);
-  font-size: 11.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .dock-button {
   min-height: 1.6rem;
   padding: 0 0.5rem;
@@ -3417,8 +3113,7 @@ button.icon:focus-visible,
   color: var(--text);
 }
 
-.artifact-new,
-.dock-tab-new {
+.artifact-new {
   flex: none;
   padding: 0 0.3rem;
   border-radius: 3px;
@@ -3592,73 +3287,10 @@ button.icon:focus-visible,
   }
 }
 
-/* How long it stays when nobody touches it: a line that runs out along the bottom. */
-.dock-timer {
-  flex: none;
-  height: 2px;
-  background: var(--accent);
-  transform-origin: left;
-  animation: dock-timer 12s linear forwards;
-}
-
-@keyframes dock-timer {
-  to {
-    transform: scaleX(0);
-  }
-}
-
-/* What is left when it is away: a tab on the window's edge. */
-.dock-tab {
-  position: absolute;
-  z-index: 11;
-  top: 0.9rem;
-  right: 0;
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  min-height: 2rem;
-  padding: 0 0.6rem 0 0.5rem;
-  border: 1px solid var(--border);
-  border-right: 0;
-  border-radius: 8px 0 0 8px;
-  background: var(--surface);
-  color: var(--muted);
-  font: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-
-.dock-tab:hover {
-  border-color: var(--accent);
-  color: var(--text);
-}
-
-.dock-tab-count {
-  color: var(--accent);
-  font-weight: 700;
-}
-
-.dock-tab-fresh {
-  border-color: var(--accent);
-  box-shadow: 0 0 16px rgb(111 194 164 / 0.25);
-}
-
 .dock-button:focus-visible,
-.dock-back:focus-visible,
-.dock-tab:focus-visible {
+.dock-back:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .dock-floating {
-    animation: none;
-  }
-
-  .dock-timer {
-    animation: none;
-    transform: scaleX(0);
-  }
 }
 
 /* With the reader and a docked panel both open, the conversation keeps a readable width; the reader gives way. */
@@ -3669,6 +3301,24 @@ button.icon:focus-visible,
 .reader {
   min-width: 0;
   flex-shrink: 1;
+}
+
+/* The row never grows wider than the window: the conversation keeps its width, every side panel can shrink,
+   and nothing is laid out past the right edge. */
+.split {
+  container: split / inline-size;
+  overflow-x: clip;
+}
+
+/* Too narrow for the conversation and several panels side by side: only the panel opened last (`data-front`,
+   see `view-model/panels.ts`) stays beside the conversation. The others are still open and come back when
+   it is closed or the window is widened. */
+@container split (max-width: 64rem) {
+  .split[data-front="reader"] > :is(.dock-docked, .context-dock),
+  .split[data-front="dock"] > :is(.reader, .context-dock),
+  .split[data-front="context"] > :is(.reader, .dock-docked) {
+    display: none;
+  }
 }
 
 .library-name-note {
@@ -4431,7 +4081,7 @@ button.intent-chip:hover {
 
 .intent-was {
   margin: 0;
-  color: var(--faint);
+  color: var(--muted);
   font-size: 12.5px;
   text-decoration: line-through;
 }

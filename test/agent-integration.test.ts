@@ -45,7 +45,7 @@ describe("viewing header", () => {
     const parsed = parseViewing(formatViewing({ ...viewing, selection: sneaky }, "ok"));
     expect(parsed.viewing?.path).toBe("src/reader.ts");
     expect(parsed.message).toBe("ok");
-    expect(parsed.viewing?.selection).not.toContain("````");
+    expect(parsed.viewing?.selection).toBe(sneaky); // kept as selected: the fence around it is made longer instead
   });
 
   it("cuts a very long selection and says so", () => {

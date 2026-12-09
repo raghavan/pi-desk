@@ -192,7 +192,7 @@ function ArtifactPage({ src, title }: { src: string; title: string }) {
 /** One artifact, opened over the page. */
 export function ArtifactView({ artifact, connection, onClose, onOpenThread }: { artifact: ArtifactInfo; connection: Connection; onClose: () => void; onOpenThread?: ((threadId: string) => void) | undefined }) {
   return (
-    <div className="quick-open" role="dialog" aria-label={artifact.title} onMouseDown={(event) => event.target === event.currentTarget && onClose()} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), onClose())}>
+    <div className="quick-open" role="dialog" aria-modal="true" aria-label={artifact.title} onMouseDown={(event) => event.target === event.currentTarget && onClose()} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), onClose())}>
       <div className="dialog artifact-view">
         <div className="dialog-head">
           <h1>{artifact.title}</h1>

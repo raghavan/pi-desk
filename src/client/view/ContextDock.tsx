@@ -28,7 +28,7 @@ export function ContextDock({ onClose, ...props }: ContextProps & { onClose: () 
             <p className="card-note">Cumulative model traffic, not current context size.</p>
           </> : <p className="card-note">Usage is not available yet.</p>}
         </section>
-        <Context {...props} overlayDetails />
+        <Context {...props} />
       </div>
     </aside>
   );

@@ -58,7 +58,7 @@ export interface ScanResult {
   suppressed: number;
 }
 
-/** Put this, followed by a reason, on a line to silence the check for that line. */
+/** Put this, followed by a reason, on a line to silence the check for that line. It does not silence the `secret` rule: see `scanText`. */
 export const SUPPRESS = "pii-ok:";
 
 interface Rule {
@@ -123,7 +123,7 @@ const RULES: readonly Rule[] = [
     id: "secret",
     message: "what looks like a key or access token",
     pattern:
-      /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b|\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+      /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b|\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b[sr]k_live_[A-Za-z0-9]{16,}\b|\bAIza[A-Za-z0-9_-]{35,}|\bhf_[A-Za-z0-9]{30,}\b|\bglpat-[A-Za-z0-9_-]{20,}|\bnpm_[A-Za-z0-9]{36}\b/g, // the last five: Stripe, Google, Hugging Face, GitLab, npm
   },
   {
     id: "ip-address",
@@ -188,7 +188,9 @@ export function scanText(text: string, context: ScanContext): ScanResult {
         }
         if (rule.keep && !rule.keep(match)) continue;
         if (context.allow.some((entry) => allowed(entry, rule.id, match[0], context.file))) continue;
-        if (silenced) {
+        // A key or token is never silenced by a comment: the comment would publish it all the same.
+        // (A made-up one in a test is written in pieces, or recorded in pii-allow.json with its reason.)
+        if (silenced && rule.id !== "secret") {
           suppressed++;
           continue;
         }

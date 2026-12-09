@@ -23,7 +23,14 @@ describe("the next version to publish", () => {
   });
 
   it("ignores tags that are not releases of this line", () => {
-    expect(nextVersion("3.1.4", ["v3.1.4", "v4.0.0", "v3.0.9", "build-12", "v3.1.5-beta", "3.1.9", ""])).toBe("3.1.5");
+    expect(nextVersion("3.1.4", ["v3.1.4", "v3.0.9", "build-12", "v3.1.5-beta", "v4.0.0-rc", "3.1.9", ""])).toBe("3.1.5");
+  });
+
+  it("never goes back below a line that is already released", () => {
+    // package.json says 3.1.4 again (a revert of the bump) after v3.2.0 and v3.2.1 went out.
+    expect(nextVersion("3.1.4", ["v3.1.4", "v3.1.5", "v3.2.0", "v3.2.1"])).toBe("3.2.2");
+    expect(nextVersion("3.1.4", ["v3.1.4", "v4.0.0"])).toBe("4.0.1");
+    expect(nextVersion("3.9.0", ["v3.10.2"])).toBe("3.10.3"); // by number, not by spelling
   });
 
   it("refuses a version that is not three numbers", () => {

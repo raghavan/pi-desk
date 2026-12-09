@@ -28,13 +28,15 @@ export interface TimelineProps {
   run: RunState | null;
   loaded: boolean;
   onPermission: OnPermission;
+  /** An answer to a permission question is on its way to the server and has no result yet. */
+  answering: boolean;
   onOpenFile: OnOpenFile;
   /** The project's files, for recognising file names in replies. `null` until listed. */
   fileIndex: FileIndex | null;
 }
 
 export function Timeline(props: TimelineProps) {
-  const { items, tools, permissions, cwd, run, loaded, onPermission, onOpenFile, fileIndex, noFolder } = props;
+  const { items, tools, permissions, cwd, run, loaded, onPermission, answering, onOpenFile, fileIndex, noFolder } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
 
@@ -50,8 +52,18 @@ export function Timeline(props: TimelineProps) {
     return () => el.removeEventListener("scroll", onScroll);
   }, []);
 
+  // Your own new message is always shown: sending while scrolled up goes back to the end and follows again.
+  let newestOwn: string | undefined;
+  for (let i = items.length - 1; i >= 0 && newestOwn === undefined; i--) if (items[i]?.kind === "user") newestOwn = items[i]?.id;
+  const shownOwn = useRef(newestOwn);
+
   useLayoutEffect(() => {
     const el = scroller.current;
+    // Only once the conversation is on screen: a thread that is still loading has not "sent" what it then shows.
+    if (shownOwn.current !== newestOwn) {
+      if (shownOwn.current !== undefined) following.current = true;
+      shownOwn.current = newestOwn;
+    }
     if (el && following.current) el.scrollTop = el.scrollHeight;
   });
 
@@ -64,7 +76,7 @@ export function Timeline(props: TimelineProps) {
       <div className="column" role="log" aria-live="polite">
         {loaded && items.length === 0 && <p className="empty">{noFolder ? "Ask Pi anything to begin. Add a folder under the message box when Pi should work with files." : "Ask Pi something about this project to begin."}</p>}
         {items.map((item) => (
-          <Item key={item.id} item={item} tools={tools} permissions={permissions} cwd={cwd} live={busy && item.id === lastId} onPermission={onPermission} onOpenFile={onOpenFile} fileIndex={fileIndex} />
+          <Item key={item.id} item={item} tools={tools} permissions={permissions} cwd={cwd} live={busy && item.id === lastId} onPermission={onPermission} answering={answering} onOpenFile={onOpenFile} fileIndex={fileIndex} />
         ))}
         {waiting && run && <RunLine run={run} asking={permissions.length > 0} />}
       </div>
@@ -77,6 +89,7 @@ interface ItemProps {
   tools: Tools;
   permissions: PermissionRequest[];
   onPermission: OnPermission;
+  answering: boolean;
   onOpenFile: OnOpenFile;
   fileIndex: FileIndex | null;
   cwd: string;
@@ -91,7 +104,7 @@ interface ItemProps {
  * is enough — a long conversation does not re-render on every token or on
  * every line of a command's output.
  */
-const Item = memo(function Item({ item, tools, permissions, onPermission, onOpenFile, fileIndex, cwd, live }: ItemProps) {
+const Item = memo(function Item({ item, tools, permissions, onPermission, answering, onOpenFile, fileIndex, cwd, live }: ItemProps) {
   switch (item.kind) {
     case "user":
       return (
@@ -103,7 +116,7 @@ const Item = memo(function Item({ item, tools, permissions, onPermission, onOpen
         </div>
       );
     case "assistant":
-      return <Assistant item={item} tools={tools} permissions={permissions} onPermission={onPermission} onOpenFile={onOpenFile} fileIndex={fileIndex} cwd={cwd} live={live} />;
+      return <Assistant item={item} tools={tools} permissions={permissions} onPermission={onPermission} answering={answering} onOpenFile={onOpenFile} fileIndex={fileIndex} cwd={cwd} live={live} />;
     case "notice":
       return <div className={`notice notice-${item.level}`}>{item.text}</div>;
   }
@@ -112,7 +125,7 @@ const Item = memo(function Item({ item, tools, permissions, onPermission, onOpen
 function sameItem(a: ItemProps, b: ItemProps): boolean {
   if (a.item !== b.item || a.live !== b.live || a.cwd !== b.cwd) return false;
   // Questions open and close a few times per run, not per token: no need to be clever.
-  if (a.permissions !== b.permissions || a.onPermission !== b.onPermission || a.onOpenFile !== b.onOpenFile || a.fileIndex !== b.fileIndex) return false;
+  if (a.permissions !== b.permissions || a.onPermission !== b.onPermission || a.answering !== b.answering || a.onOpenFile !== b.onOpenFile || a.fileIndex !== b.fileIndex) return false;
   if (a.tools === b.tools || a.item.kind !== "assistant") return true;
   return a.item.blocks.every((block) => block.type !== "toolCall" || a.tools[block.toolCallId] === b.tools[block.toolCallId]);
 }
@@ -133,7 +146,7 @@ function Lightbox({ image, onClose }: { image: ImageRef; onClose: () => void }) 
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
   return (
-    <div className="lightbox" role="dialog" aria-label="Attached image" onClick={onClose}>
+    <div className="lightbox" role="dialog" aria-modal="true" aria-label="Attached image" onClick={onClose}>
       <img src={blobPath(image.ref)} alt="Attached image, enlarged" />
     </div>
   );
@@ -180,7 +193,7 @@ function UserBody({ text, note: given, images, onOpenFile }: { text: string; not
   );
 }
 
-function Assistant({ item, tools, permissions, onPermission, onOpenFile, fileIndex, cwd, live }: ItemProps & { item: AssistantItem }) {
+function Assistant({ item, tools, permissions, onPermission, answering, onOpenFile, fileIndex, cwd, live }: ItemProps & { item: AssistantItem }) {
   const visible = item.blocks.filter((b) => b.type !== "text" || b.text !== "");
   const toolsOnly = visible.length > 0 && visible.every((b) => b.type === "toolCall");
   return (
@@ -200,6 +213,7 @@ function Assistant({ item, tools, permissions, onPermission, onOpenFile, fileInd
               cwd={cwd}
               permission={permissions.find((p) => p.toolCallId === block.toolCallId)}
               onPermission={onPermission}
+              answering={answering}
               onOpenFile={onOpenFile}
             />
           ) : (

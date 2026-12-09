@@ -7,9 +7,9 @@
  * and git answers from its index without walking the tree. Elsewhere it falls
  * back to a bounded walk that skips the usual generated folders.
  */
-import { execFile } from "node:child_process";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { runGit } from "../worktrees.ts";
 
 export const MAX_FILES = 20_000;
 const SKIPPED_FOLDERS: ReadonlySet<string> = new Set(["node_modules", ".git", "dist", "build", "out", "target", ".next", ".venv", "venv", "__pycache__", "DerivedData", ".build", "coverage"]);
@@ -24,7 +24,8 @@ export async function listProjectFiles(projectDir: string): Promise<string[]> {
 function gitFiles(projectDir: string): Promise<string[] | null> {
   return new Promise((resolve) => {
     // -c: tracked, -o: untracked, --exclude-standard: honour .gitignore, -z: names separated by NUL (safe for any name).
-    execFile("git", ["ls-files", "-co", "--exclude-standard", "-z"], { cwd: projectDir, maxBuffer: 64 * 1024 * 1024, timeout: 5000 }, (err, stdout) => {
+    // Through `runGit`, so that nothing the repository's own settings name is run (see `worktrees.ts`).
+    runGit(["-C", projectDir, "ls-files", "-co", "--exclude-standard", "-z"], { maxBuffer: 64 * 1024 * 1024, timeoutMs: 5000 }, (err, stdout) => {
       if (err) return resolve(null); // not a repository, or no git: use the walk
       resolve(stdout.split("\0").filter((name) => name !== ""));
     });

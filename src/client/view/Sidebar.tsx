@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { NO_FOLDER_WORKSPACE, reviewQueue } from "../../shared/hub.ts";
 import type { HubState, ThreadInfo, WorkspaceInfo } from "../../shared/hub.ts";
 import type { Connection } from "../net/connection.ts";
 import { getPref, setPref } from "../net/prefs.ts";
 import { relativeTime } from "../view-model/header.ts";
+import { useDismiss } from "./dismiss.ts";
 import { ACTIVITY_LABEL, THREADS_SHOWN, activityTone, numberedThreads, sidebarGroups, threadWhere, tildePath, visibleThreads } from "../view-model/hub.ts";
 
 export interface SidebarProps {
@@ -27,6 +28,8 @@ export interface SidebarProps {
 const WIDTH_KEY = "pi-desk.sidebar-width";
 const MIN_WIDTH = 200;
 const MAX_WIDTH = 560;
+/** What the stylesheet gives it (17.5rem) until it is dragged. */
+const DEFAULT_WIDTH = 280;
 
 const rememberedWidth = (): number | undefined => {
   const saved = getPref(WIDTH_KEY);
@@ -66,6 +69,9 @@ export function Sidebar(props: SidebarProps) {
         role="separator"
         aria-label="Resize the sidebar"
         aria-orientation="vertical"
+        aria-valuemin={MIN_WIDTH}
+        aria-valuemax={MAX_WIDTH}
+        aria-valuenow={width ?? DEFAULT_WIDTH}
         aria-valuetext={width === undefined ? "Default width" : `${width} pixels`}
         tabIndex={0}
         title="Drag to resize; double-click to reset"
@@ -91,7 +97,7 @@ export function Sidebar(props: SidebarProps) {
         onKeyDown={(event) => {
           if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
           event.preventDefault();
-          resize((nav.current?.getBoundingClientRect().width ?? 280) + (event.key === "ArrowRight" ? 32 : -32));
+          resize((nav.current?.getBoundingClientRect().width ?? DEFAULT_WIDTH) + (event.key === "ArrowRight" ? 32 : -32));
         }}
       />
       {resizing && <div className="dock-resize-shield" />}
@@ -178,14 +184,11 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
   const [renaming, setRenaming] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
   const [threadMenu, setThreadMenu] = useState<string | null>(null);
-  useEffect(() => {
-    if (threadMenu === null) return;
-    const close = (event: MouseEvent) => {
-      if (!(event.target instanceof Element) || !event.target.closest(".side-menu")) setThreadMenu(null);
-    };
-    document.addEventListener("click", close);
-    return () => document.removeEventListener("click", close);
-  }, [threadMenu]);
+  // Both menus close on Esc and on a press anywhere else, as the header's menus do. Esc is theirs alone:
+  // neither menu ever has the focus, so a handler on the menu itself would not hear it, and the window would stop Pi's run.
+  const more = useRef<HTMLButtonElement>(null);
+  useDismiss(menu, () => setMenu(false), (target) => target.closest(".side-menu") !== null || more.current?.contains(target) === true);
+  useDismiss(threadMenu !== null, () => setThreadMenu(null), (target) => target.closest(".side-menu") !== null);
   const fixed = workspace.id === NO_FOLDER_WORKSPACE;
   return (
     <section className="side-workspace" aria-label={workspace.name}>
@@ -208,7 +211,7 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
           +
         </button>
         {!fixed && (
-          <button type="button" className="side-icon" title="Rename, link or unlink a folder, remove" aria-label={`More for ${workspace.name}`} aria-expanded={menu} onClick={() => setMenu(!menu)}>
+          <button ref={more} type="button" className="side-icon" title="Rename, link or unlink a folder, remove" aria-label={`More for ${workspace.name}`} aria-expanded={menu} onClick={() => setMenu(!menu)}>
             ⋯
           </button>
         )}
@@ -320,7 +323,7 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
                 </button>
               </div>
               {menuOpen && (
-                <div className="side-menu side-thread-menu" role="menu" aria-label={`Actions for ${thread.title}`} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), setThreadMenu(null))}>
+                <div className="side-menu side-thread-menu" role="menu" aria-label={`Actions for ${thread.title}`}>
                   <button
                     type="button"
                     role="menuitem"

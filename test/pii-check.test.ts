@@ -76,9 +76,15 @@ describe("shapes anyone can recognise", () => {
       j("xo", "xb-", "1234567890-abcdef"),
       j("-----BEGIN RSA PRIV", "ATE KEY-----"),
       j("ey", "J", "a".repeat(12), ".", "ey", "J", "b".repeat(12), ".", "c".repeat(12)),
+      // Shapes this check has to know itself: gitleaks is not always installed.
+      j("sk", "_live_", "E".repeat(24)),
+      j("AI", "za", "F".repeat(35)),
+      j("h", "f_", "G".repeat(34)),
+      j("gl", "pat-", "H".repeat(20)),
+      j("np", "m_", "I".repeat(36)),
     ];
     for (const text of samples) expect(rules(`token = "${text}"`), text.slice(0, 8)).toEqual(["secret"]);
-    expect(rules("const sk = skills; task-runner; AKIDA")).toEqual([]);
+    expect(rules("const sk = skills; task-runner; AKIDA; npm_config_registry; npm_package_json; sk_live_; half_way")).toEqual([]);
   });
 
   it("flags a public IP address, and not local, reserved or version-like numbers", () => {
@@ -148,6 +154,12 @@ describe("what is meant to be there", () => {
     const result = scan(`${path} // ${SUPPRESS} the example in the docs\n${path}`);
     expect(result.findings.map((f) => f.line)).toEqual([2]);
     expect(result.suppressed).toBe(1);
+  });
+
+  it("never silences a key or token that way", () => {
+    const result = scan(`const key = "${j("gh", "p_", "A".repeat(36))}"; // ${SUPPRESS} a fixture`);
+    expect(result.findings.map((f) => f.rule)).toEqual(["secret"]);
+    expect(result.suppressed).toBe(0);
   });
 
   it("is allowed by rule, by what matched, and by file", () => {
@@ -277,6 +289,70 @@ describe("pii-check, the command", () => {
     const history = push(clean);
     expect(history.code).toBe(1); // …the history is not
     expect(history.out).toContain("src/b.ts (in commit");
+  }, 60_000);
+
+  it("--history reads every added line, also after one that looks like a diff header, and in files with a space in the name", () => {
+    const dir = repo();
+    writeFileSync(join(dir, "src/a.ts"), `++ not a header\n--- nor this\n${leak()}`);
+    writeFileSync(join(dir, "src/my notes.ts"), `// header\n${leak()}`);
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "first");
+    const result = check(dir, "--history");
+    expect(result.code).toBe(1);
+    expect(result.out).toMatch(/src\/a\.ts \(in commit [0-9a-f]{7}\)\n\s+line 3:/);
+    expect(result.out).toMatch(/src\/my notes\.ts \(in commit [0-9a-f]{7}\)\n\s+line 2:/);
+  }, 30_000);
+
+  it("--history checks what only a merge adds, once", () => {
+    const dir = repo();
+    writeFileSync(join(dir, "src/a.ts"), "export const a = 1;\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "first");
+    git(dir, "checkout", "-q", "-b", "side");
+    writeFileSync(join(dir, "src/b.ts"), "export const b = 1;\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "side");
+    git(dir, "checkout", "-q", "main");
+    writeFileSync(join(dir, "src/c.ts"), "export const c = 1;\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "main");
+    git(dir, "merge", "-q", "--no-ff", "--no-commit", "side");
+    expect(check(dir, "--history").code).toBe(0); // nothing wrong on either side
+    writeFileSync(join(dir, "src/a.ts"), `export const a = 1;\n${leak()}`); // slipped in while merging
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "merge side");
+    const result = check(dir, "--history");
+    expect(result.code).toBe(1);
+    expect(result.out).toMatch(/1 finding in 1 place/);
+    expect(result.out).toMatch(/src\/a\.ts \(in commit [0-9a-f]{7}\)\n\s+line 2:/);
+  }, 30_000);
+
+  it("--history checks the names of files a commit adds or renames (an empty file too), not of those it removes", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".pii-denylist"), "secret-project\n");
+    writeFileSync(join(dir, ".gitignore"), ".pii-denylist\n");
+    writeFileSync(join(dir, "src/notes-secret-project.md"), "");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "first");
+    const added = check(dir, "--history");
+    expect(added.code).toBe(1);
+    expect(added.out).toMatch(/1 finding in 1 place/);
+    expect(added.out).toMatch(/src\/notes-secret-project\.md \(in commit [0-9a-f]{7}\)/);
+    expect(added.out).toContain("in the file name");
+    git(dir, "rm", "-q", "src/notes-secret-project.md");
+    git(dir, "commit", "-q", "-m", "remove");
+    expect(check(dir, "--history").out).toMatch(/1 finding in 1 place/); // the removal is no second finding
+
+    const renamed = repo();
+    writeFileSync(join(renamed, ".pii-denylist"), "secret-project\n");
+    writeFileSync(join(renamed, ".gitignore"), ".pii-denylist\n");
+    writeFileSync(join(renamed, "src/notes.md"), "nothing personal in here\n");
+    git(renamed, "add", ".");
+    git(renamed, "commit", "-q", "-m", "first");
+    expect(check(renamed, "--history").code).toBe(0);
+    git(renamed, "mv", "src/notes.md", "src/notes-secret-project.md");
+    git(renamed, "commit", "-q", "-m", "rename");
+    expect(check(renamed, "--history").out).toMatch(/src\/notes-secret-project\.md \(in commit [0-9a-f]{7}\)/);
   }, 60_000);
 
   it("--push checks commit messages too", () => {

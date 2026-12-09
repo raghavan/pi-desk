@@ -334,7 +334,7 @@ describe("sandbox profile", () => {
   it("switches the internet off, keeps this machine reachable, and protects what runs by itself", () => {
     const profile = sandboxProfile({ sealed: [state], home: "/Users/someone" });
     expect(profile).not.toContain("(allow network* "); // a broad allow would let connections by address out
-    for (const line of ["(deny network*)", '(allow network-outbound (remote ip "localhost:*"))', "(deny lsopen)", "(deny appleevent-send)", '(literal "/Users/someone/.zshrc")', '(subpath "/Users/someone/Library/LaunchAgents")', `(subpath "${state}")`]) {
+    for (const line of ["(deny network*)", '(allow network-outbound (remote tcp "localhost:*") (remote udp "localhost:*"))', "(deny lsopen)", "(deny appleevent-send)", '(literal "/Users/someone/.zshrc")', '(subpath "/Users/someone/Library/LaunchAgents")', `(subpath "${state}")`]) {
       expect(profile).toContain(line);
     }
   });

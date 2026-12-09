@@ -31,34 +31,48 @@ export function createJsonlFramer(options: JsonlFramerOptions): JsonlFramer {
   const maxLineChars = options.maxLineChars ?? DEFAULT_MAX_LINE_CHARS;
   // StringDecoder keeps multi-byte UTF-8 sequences intact across chunk boundaries.
   const decoder = new StringDecoder("utf8");
-  let buffer = "";
+  // The line so far, as the pieces it arrived in. They are joined once, when the line ends: a long line (a whole
+  // history with its images is one record) comes in thousands of chunks, and searching or copying what is
+  // already held for every chunk would make the work grow with the square of the line's length.
+  let parts: string[] = [];
+  let held = 0;
   /** True while we are discarding the remainder of an oversized line. */
   let skipping = false;
   let skipped = 0;
 
   function consume(text: string): void {
-    buffer += text;
-    let newline = buffer.indexOf("\n");
+    // Only the text that just arrived is searched: what is held has no line end in it.
+    let start = 0;
+    let newline = text.indexOf("\n");
     while (newline !== -1) {
-      const raw = buffer.slice(0, newline);
-      buffer = buffer.slice(newline + 1);
+      const tail = text.slice(start, newline);
       if (skipping) {
-        options.onOverflow?.(skipped + raw.length);
+        options.onOverflow?.(skipped + tail.length);
         skipping = false;
         skipped = 0;
       } else {
-        const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-        options.onLine(line);
+        const raw = parts.length === 0 ? tail : parts.join("") + tail;
+        parts = [];
+        held = 0;
+        options.onLine(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
       }
-      newline = buffer.indexOf("\n");
+      start = newline + 1;
+      newline = text.indexOf("\n", start);
     }
+    const rest = start === 0 ? text : text.slice(start);
     if (skipping) {
-      skipped += buffer.length;
-      buffer = "";
-    } else if (buffer.length > maxLineChars) {
+      skipped += rest.length;
+      return;
+    }
+    if (rest.length > 0) {
+      parts.push(rest);
+      held += rest.length;
+    }
+    if (held > maxLineChars) {
       skipping = true;
-      skipped = buffer.length;
-      buffer = "";
+      skipped = held;
+      parts = [];
+      held = 0;
     }
   }
 
@@ -68,8 +82,9 @@ export function createJsonlFramer(options: JsonlFramerOptions): JsonlFramer {
     },
     end() {
       consume(decoder.end());
-      const rest = buffer;
-      buffer = "";
+      const rest = parts.join("");
+      parts = [];
+      held = 0;
       if (skipping) {
         options.onOverflow?.(skipped);
         skipping = false;

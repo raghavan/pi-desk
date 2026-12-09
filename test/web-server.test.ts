@@ -36,7 +36,7 @@ async function boot(reader?: { answer(query: Query): Promise<unknown> }, prefsFi
   await agent.start();
   running = await startWebServer({ port: 0, agent, clientDir, dev: false, token: TOKEN, ...(reader ? { reader } : {}), ...(prefsFile ? { prefsFile } : {}) });
   const origin = `http://127.0.0.1:${running.port}`;
-  return { agent, spawner, origin, port: running.port, cookie: `pidesk_${running.port}=${TOKEN}` };
+  return { agent, spawner, origin, port: running.port, cookie: `pidesk_${running.port}=${running.session}` };
 }
 
 /** Plain HTTP GET that lets us set any header, including a hostile Host. */
@@ -90,9 +90,31 @@ describe("web server: who may talk to it", () => {
     expect(res.status).toBe(302);
     expect(res.headers.location).toBe("/");
     const setCookie = String(res.headers["set-cookie"]);
-    expect(setCookie).toContain(`pidesk_${port}=${TOKEN}`);
+    // The cookie is a value of its own, not the token the address carried.
+    expect(setCookie).toContain(`pidesk_${port}=${running?.session}`);
+    expect(setCookie).not.toContain(TOKEN);
     expect(setCookie).toContain("HttpOnly");
     expect(setCookie).toContain("SameSite=Strict");
+  });
+
+  it("takes the link once: afterwards it signs nobody else in, and a browser already signed in is sent on", async () => {
+    const { port, cookie } = await boot();
+    expect((await get(port, `/?t=${TOKEN}`)).status).toBe(302);
+    // A second browser: told what happened and what to do, not just "forbidden".
+    const second = await get(port, `/?t=${TOKEN}`);
+    expect(second.status).toBe(403);
+    expect(second.body).toMatch(/already used, in another browser or window.*Go back to that window, or quit Pi Desk and start it again/);
+    expect((await get(port, "/?t=wrong")).body).toContain("Forbidden: wrong or expired link."); // a guess learns nothing
+    // The same browser going straight to the page, with no link: told where the link is and that it works once.
+    const bare = await get(port, "/");
+    expect(bare.status).toBe(401);
+    expect(bare.body).toMatch(/not signed in.*link printed in the terminal.*works once/);
+    // The token itself is no cookie.
+    expect((await get(port, "/", { Cookie: `pidesk_${port}=${TOKEN}` })).status).toBe(401);
+    // Signed in already (the app loading its link again, a second click on it): no new cookie, on to the page.
+    const again = await get(port, `/?t=${TOKEN}`, { Cookie: cookie });
+    expect(again.status).toBe(302);
+    expect(again.headers["set-cookie"]).toBeUndefined();
   });
 
   it("serves the app with the cookie, with a restrictive Content-Security-Policy", async () => {

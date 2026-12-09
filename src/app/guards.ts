@@ -47,6 +47,10 @@ export function mayRequest(url: string, origin: string | null): boolean {
  *    does not exist (port 9 on this machine, the "discard" port, where nothing
  *    listens). That also covers a request made to a bare IP address, which
  *    needs no name looked up.
+ * `force-webrtc-ip-handling-policy`: WebRTC sends UDP packets, which no proxy
+ * setting covers. With this it may use only what goes through the proxy, and
+ * the proxy is the dead one above, so a page (a served `.html` artifact, say)
+ * cannot use it to send anything out.
  * The rest switch off background services that would otherwise try, including
  * crash reporting.
  *
@@ -60,6 +64,7 @@ export const CHROMIUM_SWITCHES: ReadonlyArray<readonly [name: string, value?: st
   ["host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"],
   ["proxy-server", DEAD_PROXY],
   ["proxy-bypass-list", "127.0.0.1;localhost"],
+  ["force-webrtc-ip-handling-policy", "disable_non_proxied_udp"],
   ["disable-crash-reporter"],
   ["disable-breakpad"],
   ["disable-background-networking"],

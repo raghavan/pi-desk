@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { OUTCOME_STATUS_LABEL, WORKFLOW_STAGES, compareEvaluations, evaluationAdvice, receiptTotals } from "../../shared/outcomes.ts";
 import type { EvalCase, MemoryLesson, OutcomeAnswer, OutcomeEdit, OutcomeStatus, RunReceipt } from "../../shared/outcomes.ts";
 import type { Connection } from "../net/connection.ts";
@@ -46,28 +46,45 @@ export function OutcomeSummary({ answer }: { answer: OutcomeAnswer | null }) {
  */
 export function OutcomeDetail({ answer, connection, canAsk, onChanged }: { answer: OutcomeAnswer; connection: Connection; canAsk: boolean; onChanged: () => void }) {
   const [error, setError] = useState("");
+  // One change at a time: a second click while the first is still on its way is dropped, so nothing is saved
+  // twice. The form it came from stays as it is (the promise is rejected, like a refusal, but with no message).
+  const inFlight = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const once = <T,>(call: () => Promise<T>): Promise<T> => {
+    if (inFlight.current) return Promise.reject(new Error("Another change is still being saved."));
+    inFlight.current = true;
+    setBusy(true);
+    return call().finally(() => {
+      inFlight.current = false;
+      setBusy(false);
+    });
+  };
   const send = (edit: OutcomeEdit) =>
-    connection.call({ kind: "outcome_edit", edit }).then(
-      () => {
-        setError("");
-        onChanged();
-      },
-      (err: Error) => {
-        setError(err.message);
-        throw err;
-      },
+    once(() =>
+      connection.call({ kind: "outcome_edit", edit }).then(
+        () => {
+          setError("");
+          onChanged();
+        },
+        (err: Error) => {
+          setError(err.message);
+          throw err;
+        },
+      ),
     );
   const ask = (msg: { kind: "run_workflow_stage" } | { kind: "run_eval_case"; caseId: string } | { kind: "brief_lessons" }) =>
-    connection.call(msg).then(
-      () => {
-        setError("");
-        onChanged();
-      },
-      (err: Error) => setError(err.message),
-    );
+    once(() =>
+      connection.call(msg).then(
+        () => {
+          setError("");
+          onChanged();
+        },
+        (err: Error) => setError(err.message),
+      ),
+    ).catch(() => undefined);
 
   return (
-    <div className="outcome">
+    <div className="outcome" aria-busy={busy}>
       <header className="ctx-detail-head">
         <div>
           <h1>Outcome</h1>

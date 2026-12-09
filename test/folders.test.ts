@@ -382,7 +382,7 @@ describe("who may name the folder", () => {
     writeFileSync(join(clientDir, "index.html"), "<!doctype html>");
     running = await startWebServer({ port: 0, agent, clientDir, dev: false, token: "tok", ...(chooseFolder ? { chooseFolder } : {}) });
     const port = running.port;
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { Origin: `http://127.0.0.1:${port}`, Cookie: `pidesk_${port}=tok` } });
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { Origin: `http://127.0.0.1:${port}`, Cookie: `pidesk_${port}=${running.session}` } });
     const results = new Map<string, (msg: { ok: boolean; error?: string }) => void>();
     ws.on("message", (data) => {
       const msg = JSON.parse(data.toString()) as { kind: string; reqId?: string; ok: boolean; error?: string };

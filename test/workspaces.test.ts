@@ -685,7 +685,7 @@ function rig(options: { maxLive?: number; grace?: number; legacy?: Record<string
         foldersFile: spec.foldersFile,
         folderStore: spec.folderStore,
         readOnlyFolders: spec.readOnlyFolders,
-        grantFolder: spec.grantFolder,
+        sealedFolders: spec.sealedFolders,
         onFolders: spec.onFolders,
         memory: spec.memory,
         spawn: spawner.spawn,
@@ -1265,13 +1265,13 @@ describe("the hub: making a thread", () => {
     r.hub.addWorkspaceFolder("a", plain);
     const count = () => r.store.read().threads.length;
     const before = count();
-    await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: dir("elsewhere"), access: "write" }] })).rejects.toThrow(/not one of the workspace's folders/);
-    await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: "/etc", access: "read" }] })).rejects.toThrow(/not one of the workspace's folders/);
+    await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: dir("elsewhere"), access: "write" }] })).rejects.toThrow(/not one of the project's folders/);
+    await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: "/etc", access: "read" }] })).rejects.toThrow(/not one of the project's folders/);
     await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: plain, access: "write", branch: "b" }] })).rejects.toThrow(/Not a git repository/);
     await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: a, access: "read", branch: "b" }] })).rejects.toThrow(/only read/);
     await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: a, access: "write" }, { path: a, access: "read" }] })).rejects.toThrow(/twice/);
     await expect(r.hub.createThread({ workspaceId: "gone", title: "x", folders: [] })).rejects.toThrow(/not in the list/);
-    await expect(r.hub.createThread({ workspaceId: NO_FOLDER_WORKSPACE, title: "x", folders: [{ path: a, access: "write" }] })).rejects.toThrow(/not one of the workspace's folders/);
+    await expect(r.hub.createThread({ workspaceId: NO_FOLDER_WORKSPACE, title: "x", folders: [{ path: a, access: "write" }] })).rejects.toThrow(/not one of the project's folders/);
     expect(count()).toBe(before);
     // A second worktree failing leaves the first where it is, and says so.
     await expect(r.hub.createThread({ workspaceId: "a", title: "half", folders: [{ path: a, access: "write", branch: "ok" }, { path: plain, access: "write", branch: "b" }] })).rejects.toThrow(/left in place.*\.worktrees\/a\/half/);
@@ -1297,7 +1297,7 @@ describe("the hub: making a thread", () => {
     r.hub.renameWorkspace(id, "Renamed");
     r.hub.removeWorkspaceFolder(id, a);
     expect(r.hub.state().workspaces[0]).toMatchObject({ id: "my-app", name: "Renamed", folders: [], kbProject: "my-app" });
-    await expect(r.hub.folderFacts(a)).rejects.toThrow(/not in a workspace/);
+    await expect(r.hub.folderFacts(a)).rejects.toThrow(/not in a project/);
     r.hub.removeWorkspace(id);
     expect(r.hub.state().workspaces.map((w) => w.id)).not.toContain("my-app");
   });
@@ -1732,7 +1732,7 @@ describe("a page and the hub", () => {
     writeFileSync(join(clientDir, "index.html"), "<!doctype html><title>Pi Desk</title>");
     running = await startWebServer({ port: 0, hub: r.hub, blobs: new BlobStore(), kbRoot: r.kb, clientDir, dev: false, token: TOKEN, ...(chooseFolder ? { chooseFolder } : {}) });
     const port = running.port;
-    const headers = { Origin: `http://127.0.0.1:${port}`, Cookie: `pidesk_${port}=${TOKEN}` };
+    const headers = { Origin: `http://127.0.0.1:${port}`, Cookie: `pidesk_${port}=${running.session}` };
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers });
     const msgs: ServerMsg[] = [];
     ws.on("message", (data) => msgs.push(JSON.parse(data.toString()) as ServerMsg));
@@ -2055,7 +2055,7 @@ describe("found by review", () => {
     writeFileSync(join(clientDir, "index.html"), "<!doctype html>");
     const running = await startWebServer({ port: 0, hub: r.hub, blobs: new BlobStore(), kbRoot: r.kb, clientDir, dev: false, token: "t", chooseFolder: () => undefined });
     try {
-      const ws = new WebSocket(`ws://127.0.0.1:${running.port}/ws`, { headers: { Origin: `http://127.0.0.1:${running.port}`, Cookie: `pidesk_${running.port}=t` } });
+      const ws = new WebSocket(`ws://127.0.0.1:${running.port}/ws`, { headers: { Origin: `http://127.0.0.1:${running.port}`, Cookie: `pidesk_${running.port}=${running.session}` } });
       const msgs: ServerMsg[] = [];
       ws.on("message", (data) => msgs.push(JSON.parse(data.toString()) as ServerMsg));
       await new Promise((resolve) => ws.once("open", resolve));
@@ -2278,9 +2278,6 @@ describe("a thread's memory", () => {
     host2.addFolder(reader);
     expect(memoryOf(r, saved)?.project).toBe("conversations");
     expect(r.hub.state().threads.find((t) => t.id === saved)?.workspaceId).toBe("feed-reader"); // listed there all the same
-    // Started without a folder again, Pi Desk reopens the latest such conversation, wherever it is listed.
-    const again = rig();
-    expect(await again.hub.init({ projectDir: conversations, noFolder: true, fresh: false })).toBe(saved);
 
     // So does one whose place you chose.
     const chosen = await r.hub.createThread({ workspaceId: NO_FOLDER_WORKSPACE, title: "", folders: [], memory: { project: "conversations" } });
@@ -2289,6 +2286,10 @@ describe("a thread's memory", () => {
     host3.addFolder(reader);
     expect(memoryOf(r, chosen)?.project).toBe("conversations");
     await r.hub.stop();
+    // Started without a folder again, Pi Desk reopens the conversation shown last, wherever it is listed.
+    // (After the first server stopped: while it has a thread open, a second one does not reopen that thread.)
+    const again = rig();
+    expect(await again.hub.init({ projectDir: conversations, noFolder: true, fresh: false })).toBe(chosen);
   });
 
   it("leaves no empty folder behind when its thread is archived, and keeps one that holds something", async () => {

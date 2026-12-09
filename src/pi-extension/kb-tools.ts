@@ -42,8 +42,8 @@ const MAX_NAMES_IN_PROMPT = 60;
 
 const realpathSync = (path: string): string => realpathAsWritten.native(path);
 
-/** A file or folder name these tools pass by. */
-const skipped = (name: string): boolean => name.startsWith(".") || name === "traces" || name === "node_modules";
+/** A file or folder name these tools pass by. "Traces" too: on a Mac's usual disk it is the same folder as "traces". */
+const skipped = (name: string): boolean => name.startsWith(".") || name.toLowerCase() === "traces" || name === "node_modules";
 
 function projectsDir(root: string): string | null {
   try {

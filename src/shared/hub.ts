@@ -15,6 +15,7 @@
 import type { ThreadIntent } from "./intent.ts";
 import { parsePromptNotes } from "./folders.ts";
 import { parseViewing } from "./viewing.ts";
+import { isRecord } from "./is-record.ts";
 
 export type FolderAccess = "write" | "read";
 
@@ -161,14 +162,6 @@ export const MAX_THREAD_FOLDERS = 16;
 // ---- artifacts --------------------------------------------------------------
 
 export type ArtifactKind = "explainer" | "diagram" | "problems" | "snapshot" | "note";
-
-export const ARTIFACT_KIND_LABEL: Record<ArtifactKind, string> = {
-  explainer: "Explainer videos",
-  diagram: "Diagrams",
-  problems: "Problems and solutions",
-  snapshot: "Snapshots",
-  note: "Notes and specs",
-};
 
 /**
  * What an artifact holds, whatever it was saved as: the headings the lists of
@@ -413,7 +406,9 @@ export function slugify(text: string, fallback = "thread"): string {
 export function titleFromMessage(text: string): string {
   const message = parseViewing(parsePromptNotes(text).message).message;
   const line = message.trim().split("\n")[0]?.trim() ?? "";
-  return line.length > 70 ? `${line.slice(0, 69).trimEnd()}…` : line;
+  // Cut by character (code point), not by UTF-16 unit: half an emoji is drawn as "�".
+  const chars = [...line];
+  return chars.length > 70 ? `${chars.slice(0, 69).join("").trimEnd()}…` : line;
 }
 
 /** A git branch name we are willing to create: plain characters, no "..", no leading "-" or "/". */
@@ -421,14 +416,6 @@ export function isBranchName(name: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(name) && !name.includes("..") && !name.includes("//") && !name.endsWith("/") && !name.endsWith(".lock") && !name.endsWith(".");
 }
 
-export function threadsOf(hub: HubState, workspaceId: string): ThreadInfo[] {
-  return hub.threads.filter((thread) => thread.workspaceId === workspaceId);
-}
-
 export function primaryFolder(thread: ThreadInfo): ThreadFolder | undefined {
   return thread.folders.find((folder) => folder.role === "primary");
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

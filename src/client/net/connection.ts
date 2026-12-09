@@ -7,6 +7,7 @@ import type { PermissionChoice, PermissionMode, RuleScope } from "../../shared/p
 import type { ClientMsg } from "../../shared/protocol.ts";
 import type { AnswerFor, Query } from "../../shared/queries.ts";
 import type { Store } from "../state/store.ts";
+import { NOT_CONNECTED } from "../state/ui-reducer.ts";
 import type { UiAction, UiState } from "../state/ui-reducer.ts";
 
 /** `Omit` that keeps a union a union. */
@@ -48,7 +49,6 @@ export interface Connection {
   call(body: Outgoing): Promise<void>;
   /** Ask the server a question for the reader pane. Rejects with a message fit to show. */
   query<Q extends Query>(query: Q): Promise<AnswerFor<Q>>;
-  close(): void;
 }
 
 const RECONNECT_MIN_MS = 500;
@@ -56,9 +56,7 @@ const RECONNECT_MAX_MS = 5_000;
 
 export function connect(store: Store<UiState, UiAction>, url = defaultUrl()): Connection {
   let ws: WebSocket | null = null;
-  let closedByUs = false;
   let retryMs = RECONNECT_MIN_MS;
-  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let resyncRequested = false;
   let nextReq = 1;
   /** Questions waiting for their answer, by request id. */
@@ -115,15 +113,14 @@ export function connect(store: Store<UiState, UiAction>, url = defaultUrl()): Co
         waiting.reject(new Error("The connection to the server was lost."));
       }
       store.dispatch({ type: "conn", status: "closed" });
-      if (closedByUs) return;
-      retryTimer = setTimeout(open, retryMs);
+      setTimeout(open, retryMs);
       retryMs = Math.min(retryMs * 2, RECONNECT_MAX_MS);
     };
   }
 
   function send(body: Outgoing): string | null {
     if (ws === null || ws.readyState !== WebSocket.OPEN) {
-      store.dispatch({ type: "send_failed", error: "Not connected to the server." });
+      store.dispatch({ type: "send_failed", error: NOT_CONNECTED });
       return null;
     }
     const reqId = `c${nextReq++}`;
@@ -155,22 +152,17 @@ export function connect(store: Store<UiState, UiAction>, url = defaultUrl()): Co
     call: (body) =>
       new Promise<void>((resolve, reject) => {
         const reqId = send(body);
-        if (reqId === null) reject(new Error("Not connected to the server."));
+        if (reqId === null) reject(new Error(NOT_CONNECTED));
         else called.set(reqId, { resolve, reject });
       }),
     query<Q extends Query>(query: Q): Promise<AnswerFor<Q>> {
       return new Promise<AnswerFor<Q>>((resolve, reject) => {
-        if (ws === null || ws.readyState !== WebSocket.OPEN) return reject(new Error("Not connected to the server."));
+        if (ws === null || ws.readyState !== WebSocket.OPEN) return reject(new Error(NOT_CONNECTED));
         const reqId = `q${nextReq++}`;
         const timer = setTimeout(() => settle(reqId)?.reject(new Error("The server did not answer in time.")), QUERY_TIMEOUT_MS);
         asked.set(reqId, { resolve: resolve as (data: unknown) => void, reject, timer });
         ws.send(JSON.stringify({ kind: "query", reqId, query } satisfies ClientMsg));
       });
-    },
-    close() {
-      closedByUs = true;
-      clearTimeout(retryTimer);
-      ws?.close();
     },
   };
 }

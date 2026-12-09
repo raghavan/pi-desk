@@ -39,13 +39,19 @@ export function IntentHeader({ thread, connection, turn, artifacts }: IntentHead
     setUnfolded(false);
   }, [thread.id]);
 
-  const act = (action: IntentAction): Promise<void> => {
+  /** Sends the action and says whether it was done. A refusal is shown under the panel. */
+  const act = (action: IntentAction): Promise<boolean> => {
     setBusy(true);
     setError(null);
     return connection
       .call({ kind: "intent_action", threadId: thread.id, intent: action })
-      .then(() => undefined)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
+      .then(
+        () => true,
+        (err: unknown) => {
+          setError(err instanceof Error ? err.message : String(err));
+          return false;
+        },
+      )
       .finally(() => setBusy(false));
   };
 
@@ -55,8 +61,12 @@ export function IntentHeader({ thread, connection, turn, artifacts }: IntentHead
         intent={intent}
         busy={busy}
         error={error}
-        onCancel={() => setEditing(false)}
-        onSave={(text, doneWhen) => void act({ action: "edit", text, ...(doneWhen !== "" ? { doneWhen } : {}) }).then(() => setEditing(false))}
+        onCancel={() => {
+          setEditing(false);
+          setError(null);
+        }}
+        // The editor closes only once the intent is saved: after a refusal it stays, with what you wrote and the reason.
+        onSave={(text, doneWhen) => void act({ action: "edit", text, ...(doneWhen !== "" ? { doneWhen } : {}) }).then((saved) => saved && setEditing(false))}
       />
     );
   }
@@ -141,8 +151,8 @@ export function IntentHeader({ thread, connection, turn, artifacts }: IntentHead
               className="intent-pill"
               disabled={busy}
               onClick={() =>
-                void act({ action: "dismiss-question" }).then(() => {
-                  document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Pi"]')?.focus();
+                void act({ action: "dismiss-question" }).then((done) => {
+                  if (done) document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Pi"]')?.focus();
                 })
               }
             >
@@ -209,11 +219,19 @@ function IntentEditor({ intent, busy, error, onSave, onCancel }: { intent: Threa
     first.current?.select();
   }, []);
   const save = () => {
-    if (text.trim() === "") return;
+    if (busy || text.trim() === "") return;
     onSave(text.trim(), doneWhen.trim());
   };
   const keys = (event: React.KeyboardEvent) => {
-    if (event.key === "Escape") onCancel();
+    // Keys pressed while an input method composes a character (e.g. for Japanese) belong to it.
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") {
+      // Esc leaves the editor; it must not also stop Pi's run.
+      event.preventDefault();
+      event.stopPropagation();
+      onCancel();
+      return;
+    }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       save();

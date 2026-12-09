@@ -10,6 +10,9 @@ import { IntentHeader } from "./IntentHeader.tsx";
 import { needsYou } from "../../shared/intent.ts";
 
 const PANEL_KEY = "pi-desk.artifact-panel";
+/** The narrowest it is dragged to, and about what the stylesheet gives it (30rem) until it is dragged. */
+const MIN_WIDTH = 280;
+const DEFAULT_WIDTH = 480;
 
 /** Closed last time? Then it starts closed. Otherwise it is there whenever the thread has something to show. */
 const rememberedClosed = (): boolean => getPref(PANEL_KEY) === "closed";
@@ -68,7 +71,7 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
   const resize = (next: number) => {
     const available = panel.current?.parentElement?.clientWidth ?? window.innerWidth;
     const max = Math.max(0, available - Math.min(384, available));
-    setWidth(Math.min(max, Math.max(Math.min(280, max), next)));
+    setWidth(Math.min(max, Math.max(Math.min(MIN_WIDTH, max), next)));
   };
 
   // Look again whenever something may have been saved. The answer is compared with the last one: what is new comes forward.
@@ -109,7 +112,8 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
   useEffect(() => {
     if (asked.current === toggleSignal) return;
     asked.current = toggleSignal;
-    const visible = shown === "open" && ((artifacts?.length ?? 0) > 0 || wanted || (thread.intent?.text ?? "") !== "");
+    // The same test as the one that draws the panel (below): a panel that is on screen is hidden by the first press, not the second.
+    const visible = shown === "open" && ((artifacts?.length ?? 0) > 0 || wanted || needsYou(thread.intent) !== null || (thread.intent?.text ?? "") !== "");
     setWanted(!visible);
     setShown(visible ? "hidden" : "open");
   }, [toggleSignal, shown, setShown, artifacts, wanted, thread.intent]);
@@ -171,6 +175,8 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
         role="separator"
         aria-label="Resize artifacts panel"
         aria-orientation="vertical"
+        aria-valuemin={MIN_WIDTH}
+        aria-valuenow={Math.round(width ?? DEFAULT_WIDTH)}
         aria-valuetext={width === undefined ? "Default width" : `${Math.round(width)} pixels`}
         tabIndex={0}
         title="Drag to resize; double-click to reset"
@@ -197,7 +203,7 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
         onKeyDown={(event) => {
           if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
           event.preventDefault();
-          resize((panel.current?.getBoundingClientRect().width ?? 480) + (event.key === "ArrowLeft" ? 32 : -32));
+          resize((panel.current?.getBoundingClientRect().width ?? DEFAULT_WIDTH) + (event.key === "ArrowLeft" ? 32 : -32));
         }}
       />
       {resizing && <div className="dock-resize-shield" />}
@@ -213,7 +219,7 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
       <IntentHeader thread={thread} connection={connection} turn={turn} artifacts={list.length} />
       {list.length === 0 ? (
         <p className="dock-empty">
-          Nothing saved yet. Ask for an explainer or a diagram below the conversation, or save a snapshot: it appears here as it is saved.
+          Nothing saved yet. Ask Pi in the message box for an explainer, a diagram or a summary: Pi saves it to this thread's knowledge base folder, and it appears here.
         </p>
       ) : (
         current ? (

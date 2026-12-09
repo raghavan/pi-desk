@@ -363,7 +363,7 @@ describe("the upload and image routes", () => {
     await agent.start();
     running = await startWebServer({ port: 0, agent, clientDir, dev: false, token: TOKEN });
     const origin = `http://127.0.0.1:${running.port}`;
-    const cookie = `pidesk_${running.port}=${TOKEN}`;
+    const cookie = `pidesk_${running.port}=${running.session}`;
     const upload = (body: Buffer, headers: Record<string, string> = { Cookie: cookie, Origin: origin }) => fetch(`${origin}/upload`, { method: "POST", body: new Uint8Array(body), headers });
     return { agent, origin, cookie, upload };
   }

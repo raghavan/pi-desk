@@ -39,6 +39,7 @@ export function ProposalDiff({ monaco, path, callId, info, ask }: { monaco: Mona
   const args = useRef(info.args);
   if (args.current === undefined) args.current = info.args;
 
+  // The theme is one for all of Monaco's editors; the reader follows the colour scheme, and with it this one.
   useEffect(() => {
     if (!host.current) return;
     const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;

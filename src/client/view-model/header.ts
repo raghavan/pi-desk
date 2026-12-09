@@ -5,7 +5,8 @@ import type { SessionUsage } from "../../shared/state/app-state.ts";
 /** 950 → "950", 12 345 → "12.3k", 1 234 567 → "1.2M". */
 export function formatTokens(count: number): string {
   if (count < 1000) return String(Math.round(count));
-  if (count < 1_000_000) return `${(count / 1000).toFixed(count < 100_000 ? 1 : 0).replace(/\.0$/, "")}k`;
+  // From 999 500 on it would round to "1000k".
+  if (count < 999_500) return `${(count / 1000).toFixed(count < 100_000 ? 1 : 0).replace(/\.0$/, "")}k`;
   return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
 }
 

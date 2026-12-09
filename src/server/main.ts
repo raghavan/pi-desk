@@ -118,7 +118,7 @@ if (single) {
       foldersFile: spec.foldersFile,
       folderStore: spec.folderStore,
       readOnlyFolders: spec.readOnlyFolders,
-      grantFolder: spec.grantFolder,
+      sealedFolders: spec.sealedFolders,
       onFolders: spec.onFolders,
       memory: spec.memory,
       intentNote: spec.intentNote,
@@ -130,7 +130,7 @@ if (single) {
         return buildPiLaunch({ ephemeral: false, continueLast: false, threadTools: true, kbRoot, ...(resume !== undefined ? { resumeSessionFile: resume } : {}) });
       },
     });
-  hub = new ThreadHub({
+  const hubOptions = {
     // Both beside the permission settings, in the one folder that is sealed against Pi's file tools and its
     // sandboxed commands: a thread must not be able to give itself folders, or name the program narration runs.
     store: new WorkspaceStore(join(dirname(permissionsFile), "workspaces.json")),
@@ -141,15 +141,22 @@ if (single) {
     foldersDir,
     folderDialog: hasParent(),
     makeHost,
-    makeReader: (dir) => {
+    makeReader: (dir: string, sealed: () => readonly string[]) => {
       const made = new ReaderService(dir);
-      // With "read anywhere" on, the reader opens what Pi's reading tools may open, and nothing they may not.
-      made.files.setOutside(() => ({ on: readPermissionSettings(permissionsFile, dir).readAnywhere, sealed: [dirname(permissionsFile), foldersDir] }));
+      // With "read anywhere" on, the reader opens what Pi's reading tools may open, and nothing they may not:
+      // not Pi Desk's own files, and not the knowledge base's `traces` folders the thread's gate keeps closed.
+      made.files.setOutside(() => ({ on: readPermissionSettings(permissionsFile, dir).readAnywhere, sealed: [dirname(permissionsFile), foldersDir, ...sealed()] }));
       return made;
     },
     // Folders added to a session before threads existed come along when the session is taken in as a thread.
-    legacyFolders: (sessionId) => new FolderStore().load(sessionId),
-  });
+    legacyFolders: (sessionId: string) => new FolderStore().load(sessionId),
+  };
+  try {
+    hub = new ThreadHub(hubOptions);
+  } catch (err) {
+    // The list of threads is there but could not be read. It is left as it is: starting empty would write over it.
+    fail(`Pi Desk could not read its list of threads: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 // Registered before anything is started or announced: a stop request that
@@ -158,16 +165,42 @@ if (single) {
 let shuttingDown = false;
 let stopWeb: (() => Promise<void>) | null = null;
 let stopReader: (() => Promise<void>) | null = null;
-async function shutdown(): Promise<void> {
+/**
+ * The longest a shutdown may take. Stopping a Pi escalates on its own (stdin closed, then SIGTERM, then SIGKILL,
+ * about 13 s at most), so this is only reached when something else hangs; the process then leaves anyway.
+ */
+const SHUTDOWN_LIMIT_MS = 20_000;
+async function shutdown(code = 0): Promise<void> {
   if (shuttingDown) process.exit(1); // second Ctrl+C: leave immediately
   shuttingDown = true;
+  const leave = (exitCode: number): never => {
+    rmSync(foldersDir, { recursive: true, force: true });
+    process.exit(exitCode);
+  };
+  setTimeout(() => {
+    console.error("Pi Desk did not shut down in time and is leaving now. A Pi process may be left running.");
+    leave(1);
+  }, SHUTDOWN_LIMIT_MS);
+  // `stop()` of a host or the hub resolves when its Pi processes are gone, not merely told to go: exiting
+  // before that would cancel the timers that kill a Pi which does not leave on its own, and orphan it.
   await Promise.allSettled([agent?.stop(), hub?.stop(), stopWeb?.(), stopReader?.()]);
-  rmSync(foldersDir, { recursive: true, force: true });
-  process.exit(0);
+  leave(code);
 }
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
+// The terminal Pi Desk was started in was closed: the same clean shutdown, not Node's default of dying at once.
+process.on("SIGHUP", () => void shutdown());
 onParentGone(() => void shutdown());
+// A thread this server held is free for another window once the process is gone, whichever way it went.
+process.on("exit", () => hub?.releaseLocks());
+// An error nothing caught. A rejected promise nobody waited for is written down, and the server goes on: one
+// thread's stray failure must not stop the others. An exception leaves the process in a state nobody can vouch
+// for, so it is written down and the server shuts down cleanly (Pi processes stopped) with a failure code.
+process.on("unhandledRejection", (reason) => console.error("[pi-desk] a promise was rejected and nothing handled it:", reason));
+process.on("uncaughtException", (err) => {
+  console.error("[pi-desk] unexpected error, shutting down:", err);
+  void shutdown(1);
+});
 
 // Decide which thread the window opens on before any page can connect. After the handlers above: listing old
 // sessions takes a moment, and a stop request in that moment must still be honoured.

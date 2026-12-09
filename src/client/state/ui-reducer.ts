@@ -41,6 +41,9 @@ export type UiAction =
   | { type: "send_failed"; error: string }
   | { type: "dismiss_error" };
 
+/** What is shown when something is sent while the socket is down. */
+export const NOT_CONNECTED = "Not connected to the server.";
+
 export const initialUiState: UiState = {
   conn: "connecting",
   app: null,
@@ -56,8 +59,10 @@ export const initialUiState: UiState = {
 export function uiReducer(state: UiState, action: UiAction): UiState {
   switch (action.type) {
     case "conn":
+      // Connected again: a banner that says we are not would no longer be true. Other errors stay until dismissed.
+      if (action.status === "open") return { ...state, conn: "open", error: state.error === NOT_CONNECTED ? null : state.error };
       // Results for requests sent on a socket that closed will never arrive.
-      return action.status === "open" ? { ...state, conn: "open" } : { ...state, conn: action.status, inFlight: {} };
+      return { ...state, conn: action.status, inFlight: {} };
     case "sent":
       return { ...state, error: null, inFlight: { ...state.inFlight, [action.reqId]: action.intent } };
     case "send_failed":

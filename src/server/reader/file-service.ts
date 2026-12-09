@@ -10,7 +10,7 @@
  */
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { relative, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { sniffImageType } from "../../shared/images.ts";
 import { evaluate, resolveInProject } from "../../pi-extension/policy.ts";
 
@@ -65,10 +65,11 @@ export class FileService {
   resolve(given: string): string {
     // "~/notes/a.md", as file names are often written: the home folder.
     const raw = given === "~" || given.startsWith("~/") ? homedir() + given.slice(1) : given;
-    const checked = resolveInProject(raw, { cwd: this.projectDir, folders: this.folders });
+    // Sealed places (Pi Desk's own files, a knowledge base folder's `traces`) are closed whatever folder they are in.
+    const outside = this.outside();
+    const checked = resolveInProject(raw, { cwd: this.projectDir, folders: this.folders, sealed: outside.sealed });
     if (checked.inside) return checked.path;
     if (this.inExtraRoot(raw)) return realpathSync(raw);
-    const outside = this.outside();
     if (outside.on) {
       const verdict = evaluate("read", { path: raw }, { cwd: this.projectDir, folders: this.folders, sealed: outside.sealed, readAnywhere: true }, new Set());
       if (verdict.action === "allow" && verdict.path !== undefined) return verdict.path;
@@ -103,6 +104,24 @@ export class FileService {
     // A NUL byte early on is the usual sign of a binary file.
     if (bytes.subarray(0, 8192).includes(0)) throw new FileError(`${this.display(path)} is not a text file.`);
     return { path, displayPath: this.display(path), text: bytes.toString("utf8") };
+  }
+
+  /** A test for the file list: is this file (a full path, or one relative to the project) in a sealed place? Such a file is not listed. */
+  sealedTest(): (path: string) => boolean {
+    const real = (path: string): string => {
+      try {
+        return realpathSync(path);
+      } catch {
+        return path; // not there: it matches by its name alone
+      }
+    };
+    const roots = this.outside().sealed.map(real);
+    if (roots.length === 0) return () => false;
+    const project = real(this.projectDir);
+    return (path) => {
+      const full = isAbsolute(path) ? path : join(project, path);
+      return roots.some((root) => full === root || full.startsWith(root + sep));
+    };
   }
 
   /** The path as shown to the user: relative to the project when inside it. */

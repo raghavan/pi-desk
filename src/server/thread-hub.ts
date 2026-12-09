@@ -23,8 +23,8 @@
 import { randomBytes } from "node:crypto";
 import { parseThreadToolRequest } from "../shared/thread-tool-wire.ts";
 import type { ThreadToolRequest } from "../shared/thread-tool-wire.ts";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, rmdirSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, sep } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { MAX_FOLDERS, checkFolder } from "../pi-extension/folder-list.ts";
 import { contextFileFor } from "../pi-extension/prompt-context.ts";
 import { artifactPrompt } from "../shared/artifact-prompts.ts";
@@ -52,8 +52,8 @@ import type {
   WorkspaceInfo,
 } from "../shared/hub.ts";
 import type { AppAction, AppState } from "../shared/state/app-state.ts";
-import { MAX_RECEIPTS, OutcomeError, approvedLessons, editOutcome, markStageRun, workflowPrompt } from "../shared/outcomes.ts";
-import type { OutcomeAnswer, OutcomeEdit, RunReceipt } from "../shared/outcomes.ts";
+import { MAX_RECEIPTS, OutcomeError, approvedLessons, editOutcome, interruptRunning, markStageRun, workflowPrompt } from "../shared/outcomes.ts";
+import type { OutcomeAnswer, OutcomeEdit, OutcomeRecord, RunReceipt } from "../shared/outcomes.ts";
 import { OutcomeStore } from "./outcome-store.ts";
 import { HostError } from "./agent-host.ts";
 import type { AgentHost } from "./agent-host.ts";
@@ -79,8 +79,8 @@ export interface HostSpec {
   folderStore: { load(sessionId: string): string[]; save(sessionId: string, folders: readonly string[], readOnly?: readonly string[]): void };
   /** Which of these folders (real paths) Pi may only read. */
   readOnlyFolders: (folders: readonly string[]) => readonly string[];
-  /** The user approved the gate's question to add a folder: see `ThreadHub.grantFolder`. */
-  grantFolder: (path: string, access: FolderAccess) => void;
+  /** Places inside those folders that stay closed to every tool: the knowledge base's `traces` folders. */
+  sealedFolders: () => readonly string[];
   onFolders: (folders: readonly string[]) => void;
   /** The thread's places in the knowledge base, as they are now: what Pi is told its memory is. */
   memory: () => MemoryPaths;
@@ -107,7 +107,8 @@ export interface HubOptions {
   foldersDir: string;
   folderDialog: boolean;
   makeHost: (spec: HostSpec) => AgentHost;
-  makeReader?: (projectDir: string) => ReaderLike;
+  /** `sealed`: asked on each read for the places inside the thread's folders that the reader must not open either. */
+  makeReader?: (projectDir: string, sealed: () => readonly string[]) => ReaderLike;
   listSessions?: (cwd: string) => Promise<StoredSession[]>;
   /** Copies a session file for a branch (`forkStoredSession`). Tests replace it. */
   forkSession?: (sessionFile: string, cwd: string) => Promise<string>;
@@ -127,8 +128,10 @@ const GRACE_AFTER_LEAVING_MS = 5_000;
 
 interface Live {
   started: Promise<void>;
-  /** When the last page stopped showing it (0 while one does, or none ever did). */
+  /** When the last page stopped showing it; for one no page has shown yet, when it was started. 0 while a page shows it. */
   leftAt: number;
+  /** The sealed places as the gate was last told them (JSON). */
+  sealedKey: string;
   host: AgentHost;
   reader: ReaderLike | null;
   unsubscribe: () => void;
@@ -153,6 +156,35 @@ interface OpenRun {
 }
 
 const DEFAULT_MAX_LIVE = 4;
+const OPEN_ELSEWHERE = "This thread is open in another Pi Desk window. Use it there, or close that window first.";
+
+/** What a thread's lock file says: which server has the thread open. */
+interface ThreadLock {
+  pid: number;
+  /** One per hub, so that two hubs in one process (tests) are told apart. */
+  owner: string;
+}
+
+function readLock(file: string): ThreadLock | null {
+  try {
+    const value: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (typeof value !== "object" || value === null) return null;
+    const { pid, owner } = value as Record<string, unknown>;
+    return typeof pid === "number" && Number.isInteger(pid) && pid > 0 && typeof owner === "string" ? { pid, owner } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Is a process with this id running? (Signal 0 sends nothing; it only asks.) */
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM"; // there, but not ours to signal
+  }
+}
 /** A memory file is a few pages of instructions; one larger than this is not shown. */
 const MAX_MEMORY_TEXT_BYTES = 512 * 1024;
 
@@ -171,6 +203,16 @@ const isDir = (path: string): boolean => {
   }
 };
 const newId = (): string => randomBytes(6).toString("hex");
+
+// A snapshot is a markdown file, and what goes into it (names of changed files, titles, paths) is not Pi Desk's
+// to choose: a file can be named so that it reads as a heading or a link. Each is written so that it cannot.
+
+/** On one line: a line break or control character in a name cannot start a heading or a list of its own. */
+const oneLine = (text: string): string => text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ");
+/** As plain words: nothing in it is read as markdown (a link, a code span, a tag). */
+const plain = (text: string): string => oneLine(text).replace(/[\\`[\]<>]/g, "\\$&");
+/** As a code span, which a backtick in the name cannot close. */
+const code = (text: string): string => `\`${oneLine(text).replace(/`/g, "'")}\``;
 
 /**
  * What a run added to the session's totals. Unknown (null) when either end is unknown, or when the totals went
@@ -207,10 +249,16 @@ export class ThreadHub {
   private readonly listeners = new Set<(hub: HubState) => void>();
   private readonly navigation = new Set<(source: string, target: string) => void>();
   private readonly narrating = new Set<string>();
-  /** Threads whose Pi is being stopped. A thread is not started again until its old Pi is gone: two on one session file would corrupt it. */
   /** Topics promised to threads that are still being made (their worktrees take a moment), as `<project>/<topic>`. */
   private readonly reserved = new Set<string>();
+  /** Threads whose Pi is being stopped. A thread is not started again until its old Pi is gone: two on one session file would corrupt it. */
   private readonly stopping = new Map<string, Promise<unknown>>();
+  /** Names this hub in the lock files of the threads it has open. */
+  private readonly lockOwner = newId();
+  /** The threads this hub holds the lock of. */
+  private readonly held = new Set<string>();
+  /** Threads whose receipts were looked through for runs a killed server left "running". */
+  private readonly receiptsChecked = new Set<string>();
   /** Threads already told that their work folder could not be made: said once, not before every prompt. */
   private readonly noWorkDirSaid = new Set<string>();
   private frontId: string | null = null;
@@ -220,7 +268,8 @@ export class ThreadHub {
   private stopped = false;
 
   constructor(options: HubOptions) {
-    this.options = options;
+    // As a plain path: "kb/" and "kb" are one folder, and the comparisons below are made by spelling.
+    this.options = { ...options, kbRoot: resolve(options.kbRoot) };
     this.data = options.store.read();
   }
 
@@ -246,7 +295,9 @@ export class ThreadHub {
     // Started without a folder (the usual launch): the thread a window showed last, in whichever project; failing
     // that the most recent conversation, preferring one that was used over an empty "New thread". In a folder: the
     // same, among that folder's threads. So quitting, or installing a new version, puts you back where you were.
-    const sorted = this.sorted();
+    // Not one that another Pi Desk window has open: this window could not start it.
+    const elsewhere = this.heldElsewhereAmong();
+    const sorted = this.sorted().filter((thread) => !elsewhere.has(thread.id));
     const candidates = launch.noFolder ? sorted : sorted.filter((thread) => thread.cwd === cwd && thread.workspaceId === workspaceId);
     const latest = launch.fresh ? undefined : (lastViewed(candidates) ?? (launch.noFolder ? (candidates.find((thread) => thread.used) ?? candidates[0]) : candidates[0]));
     const id = latest?.id ?? this.addThread({ workspaceId, title: DEFAULT_THREAD_TITLE, titleAuto: true, cwd, extras: [] });
@@ -260,12 +311,13 @@ export class ThreadHub {
 
   /** The workspace `folder` belongs to: one that lists it, one whose thread made it as a worktree, or a new one named after it. */
   private workspaceForFolder(folder: string): string {
+    this.notKnowledgeBase(folder); // also when a project lists it from before this was refused
     this.refresh();
     const listed = this.data.workspaces.find((workspace) => workspace.folders.includes(folder));
     if (listed) return listed.id;
     const owner = this.data.threads.find((thread) => thread.cwd === folder && thread.worktree !== undefined);
     if (owner) return owner.workspaceId;
-    return this.addWorkspace(basename(folder) || "Workspace", [folder]);
+    return this.addWorkspace(basename(folder) || "Project", [folder]);
   }
 
   /** Take in the sessions Pi has stored for a workspace's folders that no thread names yet. */
@@ -378,6 +430,39 @@ export class ThreadHub {
   }
 
   /**
+   * The one check that keeps the knowledge base out of Pi's folders: a folder that is the knowledge base, is
+   * inside it, or holds it cannot be a project's folder, a thread's, or the folder Pi Desk is opened in. Any of
+   * those would let Pi change every project's notes and artifacts, and read the `traces`. A thread reaches its
+   * own part of the knowledge base through its memory. Throws with words fit to show.
+   */
+  private notKnowledgeBase(folder: string): void {
+    const kbRoot = real(this.options.kbRoot);
+    const path = real(folder);
+    if (path === kbRoot || path.startsWith(kbRoot + sep) || kbRoot.startsWith(path + sep)) {
+      throw new HostError("That folder is the knowledge base, or is inside it, or holds it. The knowledge base cannot be opened as a project or added as a folder: a thread is given its part of it through its memory.");
+    }
+  }
+
+  /**
+   * The `traces` folders (redacted conversations) inside the knowledge base folders a thread is given. They come
+   * along with the project's folder, and must stay closed to every tool and to the reader all the same.
+   */
+  private sealedFolders(thread: StoredThread): string[] {
+    const sealed: string[] = [];
+    for (const folder of this.kbFolders(thread)) {
+      let names: string[];
+      try {
+        names = readdirSync(folder.path);
+      } catch {
+        continue;
+      }
+      // By any spelling of the name: the disk may not tell "Traces" from "traces".
+      for (const name of names) if (name.toLowerCase() === "traces") sealed.push(real(join(folder.path, name)));
+    }
+    return sealed;
+  }
+
+  /**
    * Is this folder really where its path says, in the knowledge base? A link
    * in its place, or anywhere on the way to it, leads elsewhere (to another
    * project, to a `traces` folder, out of the knowledge base) and is not
@@ -426,7 +511,78 @@ export class ThreadHub {
 
   /** Read the file again: another Pi Desk window may have changed it. Called before anything is decided from the list. */
   private refresh(): void {
-    this.data = this.options.store.read();
+    try {
+      this.data = this.options.store.read();
+    } catch (err) {
+      // There, but it could not be read just now. The list as last read is better than none.
+      console.error("[thread-hub] could not read workspaces.json:", err);
+    }
+  }
+
+  // ---- one server per thread --------------------------------------------------------
+  //
+  // Two Pi Desk servers may run at once (a second `pi-desk` takes a free port) and share the list of threads.
+  // Two Pi processes on one session file would corrupt it, so a server marks each thread it opens with a small
+  // file beside the list, and lets go of it when the thread's Pi is gone. A file left by a server that is no
+  // longer running (its process id is not there) counts for nothing and is taken over.
+
+  private lockFile(threadId: string): string {
+    return join(this.options.stateDir, "thread-locks", `${threadId}.lock`);
+  }
+
+  /** Has another server, one that is still running, got this thread open? */
+  private heldElsewhere(threadId: string): boolean {
+    const lock = readLock(this.lockFile(threadId));
+    return lock !== null && lock.owner !== this.lockOwner && pidAlive(lock.pid);
+  }
+
+  /** The threads other running servers have open. */
+  private heldElsewhereAmong(): Set<string> {
+    let names: string[] = [];
+    try {
+      names = readdirSync(join(this.options.stateDir, "thread-locks"));
+    } catch {
+      // No folder: nothing is held.
+    }
+    return new Set(names.filter((name) => name.endsWith(".lock")).map((name) => name.slice(0, -".lock".length)).filter((id) => this.heldElsewhere(id)));
+  }
+
+  /** Mark the thread as open here. Throws when another running server has it. */
+  private hold(threadId: string): void {
+    const file = this.lockFile(threadId);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+        writeFileSync(file, JSON.stringify({ pid: process.pid, owner: this.lockOwner } satisfies ThreadLock), { flag: "wx", mode: 0o600 }); // "wx": fails if the file is there
+        this.held.add(threadId);
+        return;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+          // The mark could not be written (disk full, folder gone). The thread is still opened: better than no thread at all.
+          console.error("[thread-hub] could not mark a thread as open:", err);
+          return;
+        }
+        if (this.heldElsewhere(threadId)) throw new HostError(OPEN_ELSEWHERE);
+        if (readLock(file)?.owner === this.lockOwner) return void this.held.add(threadId);
+        rmSync(file, { force: true }); // left by a server that is gone: taken over
+      }
+    }
+    throw new HostError(OPEN_ELSEWHERE); // another server took it in the same moment
+  }
+
+  private release(threadId: string): void {
+    this.held.delete(threadId);
+    const file = this.lockFile(threadId);
+    try {
+      if (readLock(file)?.owner === this.lockOwner) rmSync(file, { force: true });
+    } catch {
+      // Left behind, it is taken over once this process is gone.
+    }
+  }
+
+  /** Let go of every thread held here. For the process's exit, when no Pi of this server is left; `stop` does it too. */
+  releaseLocks(): void {
+    for (const threadId of [...this.held]) this.release(threadId);
   }
 
   private thread(id: string): StoredThread {
@@ -484,8 +640,13 @@ export class ThreadHub {
     const cwd = noFolder ? this.options.conversationsDir : thread.cwd;
     if (noFolder) mkdirSync(cwd, { recursive: true });
     else if (!isDir(cwd)) throw new HostError(`The folder of that thread is gone: ${cwd}`);
+    this.hold(threadId);
 
-    const reader = this.options.makeReader?.(cwd) ?? null;
+    const sealed = (): string[] => {
+      const now = this.data.threads.find((t) => t.id === threadId);
+      return now ? this.sealedFolders(now) : [];
+    };
+    const reader = this.options.makeReader?.(cwd, sealed) ?? null;
     const host = this.options.makeHost({
       threadId,
       threadTool: (request) => this.runThreadTool(threadId, request),
@@ -496,7 +657,12 @@ export class ThreadHub {
       // The thread, not the session, owns the list: whichever session the thread has gets the thread's folders.
       folderStore: { load: () => this.hostFolders(threadId), save: (_session, folders, readOnly) => this.onHostFolders(threadId, folders, readOnly) },
       readOnlyFolders: (folders) => this.readOnlyFolders(threadId, folders),
-      grantFolder: (path, access) => this.grantFolder(threadId, path, access),
+      sealedFolders: () => {
+        const list = sealed();
+        const told = this.live.get(threadId);
+        if (told) told.sealedKey = JSON.stringify(list);
+        return list;
+      },
       onFolders: (folders) => reader?.setFolders(folders),
       memory: () => this.memoryPaths(threadId),
       sessionFile: () => this.data.threads.find((t) => t.id === threadId)?.sessionFile,
@@ -504,7 +670,7 @@ export class ThreadHub {
       intentNote: () => formatIntentNote(this.data.threads.find((t) => t.id === threadId)?.intent, this.turnOf(threadId) + 1),
       onIntent: (call) => this.onIntentCall(threadId, call),
     });
-    const entry: Live = { host, reader, started: Promise.resolve(), unsubscribe: () => undefined, activity: "starting", viewers: 0, leftAt: 0, lastViewed: ++this.clock };
+    const entry: Live = { host, reader, started: Promise.resolve(), unsubscribe: () => undefined, activity: "starting", viewers: 0, leftAt: Date.now(), sealedKey: "[]", lastViewed: ++this.clock };
     this.live.set(threadId, entry);
     const { unsubscribe } = host.subscribe((msg) => {
       if (msg.kind !== "action" || this.live.get(threadId) !== entry) return;
@@ -599,7 +765,9 @@ export class ThreadHub {
       const opened: OpenRun = { id: newId(), startedMs: this.now().getTime(), baseTokens: tokens, baseCost: cost, permissions: 0, retries: 0, failedTools: 0 };
       entry.run = opened;
       entry.lastRun = undefined;
+      this.receiptsChecked.add(threadId);
       this.outcomes().mutate(threadId, (record) => {
+        interruptRunning(record); // one run at a time: any other still "running" was cut short by a server that died
         record.receipts.push({ id: opened.id, started: new Date(opened.startedMs).toISOString(), ended: null, elapsedMs: null, model: model ? `${model.provider}/${model.id}` : "unknown", thinking: state.session?.thinkingLevel ?? "unknown", tokens: null, estimatedCost: null, permissions: 0, retries: 0, failedTools: 0, result: "running", feedback: "unreviewed", note: "" });
         if (record.receipts.length > MAX_RECEIPTS) record.receipts.splice(0, record.receipts.length - MAX_RECEIPTS);
       });
@@ -607,16 +775,7 @@ export class ThreadHub {
       return;
     }
     if (run && !busy) {
-      entry.run = undefined;
-      entry.lastRun = { id: run.id, baseTokens: run.baseTokens, baseCost: run.baseCost };
-      const end = this.now().getTime();
-      const result: RunReceipt["result"] = state.agent.phase !== "ready" ? "interrupted" : state.run.phase === "idle" && state.run.lastAborted ? "aborted" : "settled";
-      this.outcomes().mutate(threadId, (record) => {
-        const receipt = record.receipts.find((r) => r.id === run.id);
-        if (!receipt) return;
-        Object.assign(receipt, { ended: new Date(end).toISOString(), elapsedMs: Math.max(0, end - run.startedMs), permissions: run.permissions, retries: run.retries, failedTools: run.failedTools, result }, usageGrowth(run, totals()));
-      });
-      this.emitOutcome(threadId);
+      this.closeRun(threadId, entry, state.agent.phase !== "ready" ? "interrupted" : state.run.phase === "idle" && state.run.lastAborted ? "aborted" : "settled");
       return;
     }
     // Pi reports the session's totals just after a run ends: they belong to that run.
@@ -627,6 +786,52 @@ export class ThreadHub {
         if (receipt) Object.assign(receipt, usageGrowth(last, totals()));
       });
       this.emitOutcome(threadId);
+    }
+  }
+
+  /** Write the end of the run going on in a thread, if one is, into its receipt. */
+  private closeRun(threadId: string, entry: Live, result: RunReceipt["result"]): void {
+    const run = entry.run;
+    if (!run) return;
+    const state = entry.host.getState();
+    entry.run = undefined;
+    entry.lastRun = { id: run.id, baseTokens: run.baseTokens, baseCost: run.baseCost };
+    const end = this.now().getTime();
+    this.outcomes().mutate(threadId, (record) => {
+      const receipt = record.receipts.find((r) => r.id === run.id);
+      if (!receipt) return;
+      Object.assign(receipt, { ended: new Date(end).toISOString(), elapsedMs: Math.max(0, end - run.startedMs), permissions: run.permissions, retries: run.retries, failedTools: run.failedTools, result }, usageGrowth(run, { tokens: state.usage?.tokens.total ?? null, cost: state.usage?.cost ?? null }));
+    });
+    this.emitOutcome(threadId);
+  }
+
+  /**
+   * A thread's Pi is about to be stopped by this server and the hub will not hear how its run ends: the run
+   * going on, if any, is written down as interrupted. Left "running", it could never be reviewed or scored.
+   */
+  private interruptRun(threadId: string, entry: Live): void {
+    try {
+      this.closeRun(threadId, entry, "interrupted");
+    } catch (err) {
+      console.error("[thread-hub] could not close a run's receipt:", err);
+    }
+  }
+
+  /**
+   * A thread's outcome record. The first time it is read, receipts that say "running" although no run is going
+   * on (the server was killed mid-run) are closed as interrupted.
+   */
+  private readOutcome(threadId: string): OutcomeRecord {
+    const record = this.outcomes().read(threadId);
+    if (this.receiptsChecked.has(threadId) || !record.receipts.some((receipt) => receipt.result === "running")) return record;
+    // A run going on here, or in another window that has the thread open, is running.
+    if (this.live.get(threadId)?.run !== undefined || this.heldElsewhere(threadId)) return record;
+    this.receiptsChecked.add(threadId);
+    try {
+      return this.outcomes().mutate(threadId, (stored) => void interruptRunning(stored));
+    } catch (err) {
+      console.error("[thread-hub] could not close a run's receipt:", err);
+      return record;
     }
   }
 
@@ -658,7 +863,7 @@ export class ThreadHub {
 
   outcome(threadId: string): OutcomeAnswer {
     this.refresh();
-    const records = this.projectThreads(threadId).map((t) => this.outcomes().read(t.id));
+    const records = this.projectThreads(threadId).map((t) => this.readOutcome(t.id));
     const own = records[0]!;
     return { threadId, own, projectLessons: records.flatMap((r) => r.lessons), projectCases: records.flatMap((r) => r.cases), projectResults: records.flatMap((r) => r.results) };
   }
@@ -736,12 +941,19 @@ export class ThreadHub {
     this.update(id, (t) => void (t.queuedAt = this.now().toISOString()));
   }
 
-  /** Stop Pi for threads nobody is looking at and that are doing nothing, oldest first, until few enough are running. */
+  /**
+   * Stop Pi for threads nobody is looking at and that are doing nothing, oldest first, until few enough are running.
+   * "Doing nothing" is asked of the host too (`isBusy`): a prompt Pi has not acknowledged yet does not show in the
+   * activity, and messages waiting in a thread's queue are kept by its host only, so they would be lost with it.
+   */
   private evict(): void {
     const max = this.options.maxLive ?? DEFAULT_MAX_LIVE;
     if (this.live.size <= max) return;
     const now = Date.now();
-    const idle = [...this.live.entries()].filter(([, entry]) => entry.viewers === 0 && now - entry.leftAt >= (this.options.graceAfterLeavingMs ?? GRACE_AFTER_LEAVING_MS) && (entry.activity === "idle" || entry.activity === "crashed" || entry.activity === "asleep")).sort(([, a], [, b]) => a.lastViewed - b.lastViewed);
+    const grace = this.options.graceAfterLeavingMs ?? GRACE_AFTER_LEAVING_MS;
+    const idle = [...this.live.entries()]
+      .filter(([, entry]) => entry.viewers === 0 && now - entry.leftAt >= grace && (entry.activity === "idle" || entry.activity === "crashed" || entry.activity === "asleep") && !entry.host.isBusy())
+      .sort(([, a], [, b]) => a.lastViewed - b.lastViewed);
     for (const [id] of idle) {
       if (this.live.size <= max) break;
       void this.sleep(id);
@@ -752,20 +964,30 @@ export class ThreadHub {
     const entry = this.live.get(threadId);
     if (!entry) return;
     this.live.delete(threadId);
+    this.interruptRun(threadId, entry);
     entry.unsubscribe();
+    // `host.stop()` resolves when the thread's Pi is gone, however long it takes to leave.
     const gone = Promise.allSettled([entry.host.stop(), entry.reader?.stop()]);
     this.stopping.set(threadId, gone);
     this.emit();
     await gone;
-    if (this.stopping.get(threadId) === gone) this.stopping.delete(threadId);
+    if (this.stopping.get(threadId) === gone) {
+      this.stopping.delete(threadId);
+      this.release(threadId); // only now may another window open it
+    }
   }
 
+  /** Stop every thread's Pi. Resolves when all of them are gone. */
   async stop(): Promise<void> {
     this.stopped = true;
-    const entries = [...this.live.values()];
+    const entries = [...this.live.entries()];
     this.live.clear();
-    for (const entry of entries) entry.unsubscribe();
-    await Promise.allSettled([...entries.flatMap((entry) => [entry.host.stop(), entry.reader?.stop()]), ...this.stopping.values()]);
+    for (const [threadId, entry] of entries) {
+      this.interruptRun(threadId, entry);
+      entry.unsubscribe();
+    }
+    await Promise.allSettled([...entries.flatMap(([, entry]) => [entry.host.stop(), entry.reader?.stop()]), ...this.stopping.values()]);
+    this.releaseLocks();
   }
 
   // ---- a thread's folders, as its host and its gate see them -------------------------
@@ -791,6 +1013,7 @@ export class ThreadHub {
     if (!thread) return [];
     const extras = thread.extras.flatMap((extra) => ThreadHub.realFolder(extra.path) ?? []);
     // The knowledge base folders first: the gate reads only so many, and the thread's memory must be among them.
+    // New folders are refused before the list can grow past that (`maxExtras`); the cut is for lists from before.
     return [...new Set([...this.kbFolders(thread).map((folder) => folder.path), ...extras])].slice(0, MAX_FOLDERS);
   }
 
@@ -807,8 +1030,26 @@ export class ThreadHub {
     return folders.filter((folder) => !writable.has(folder));
   }
 
-  /** The host's list changed because a folder was added or removed in the header. */
+  /**
+   * How many folders can be added to a thread. The gate reads `MAX_FOLDERS` in all, and the thread's knowledge
+   * base folders (its project's notes, its own work folder) must be among them, also when they are made later.
+   */
+  private maxExtras(thread: StoredThread): number {
+    return Math.min(MAX_THREAD_FOLDERS, MAX_FOLDERS - (this.kbProjectOf(thread) === NO_FOLDER_PROJECT ? 1 : 2));
+  }
+
+  private tooManyFolders(thread: StoredThread): HostError {
+    return new HostError(`A thread can have at most ${this.maxExtras(thread)} added folders. Remove one under Folders in play first.`);
+  }
+
+  /** The host's list changed because a folder was added or removed in the header. Throws, before anything is kept, when a folder too many was added. */
   private onHostFolders(threadId: string, folders: readonly string[], readOnly: readonly string[] = []): void {
+    const before = this.data.threads.find((t) => t.id === threadId);
+    if (before) {
+      const kb = new Set(this.kbFolders(before).map((folder) => folder.path));
+      const extras = folders.filter((path) => !kb.has(path)).length;
+      if (extras > before.extras.length && extras > this.maxExtras(before)) throw this.tooManyFolders(before);
+    }
     this.update(threadId, (thread) => {
       const kb = new Set(this.kbFolders(thread).map((folder) => folder.path));
       // Nothing in the knowledge base becomes a folder "you added" by this route. Its folders are given by the
@@ -888,12 +1129,16 @@ export class ThreadHub {
    * before every prompt, so what the header shows is what the gate allows.
    */
   syncFolders(threadId: string): void {
-    const host = this.live.get(threadId)?.host;
-    if (!host || host.getState().agent.phase !== "ready") return;
+    const entry = this.live.get(threadId);
+    const host = entry?.host;
+    if (!entry || !host || host.getState().agent.phase !== "ready") return;
     // Compared the way the host keeps them: real paths of folders that are there.
     const wanted = this.hostFolders(threadId);
     const has = host.getState().folders;
-    if (wanted.length !== has.length || wanted.some((folder) => !has.includes(folder))) host.reloadFolders();
+    // Also when only a `traces` folder appeared or went inside them: the gate must hear of that too.
+    const thread = this.data.threads.find((t) => t.id === threadId);
+    const sealed = JSON.stringify(thread ? this.sealedFolders(thread) : []);
+    if (wanted.length !== has.length || wanted.some((folder) => !has.includes(folder)) || sealed !== entry.sealedKey) host.reloadFolders();
   }
 
   /**
@@ -905,11 +1150,11 @@ export class ThreadHub {
     this.refresh();
     const thread = this.thread(threadId);
     const folder = this.checkedFolder(path);
-    const kbRoot = real(this.options.kbRoot);
-    if (folder === kbRoot || folder.startsWith(kbRoot + sep) || kbRoot.startsWith(folder + sep)) throw new HostError("The knowledge base is given to a thread through its memory, not as a folder.");
+    this.notKnowledgeBase(folder);
     if (thread.cwd !== "" && (folder === thread.cwd || folder.startsWith(thread.cwd + sep))) throw new HostError("That folder is inside the thread's working folder, which Pi can already use.");
     const known = thread.extras.find((extra) => ThreadHub.realFolder(extra.path) === folder);
-    if (!known && thread.extras.length >= MAX_THREAD_FOLDERS) throw new HostError(`A thread can have at most ${MAX_THREAD_FOLDERS} folders. Remove one under Folders in play first.`);
+    // Refused here, in words: one folder more than the gate reads would be shown in the header and not be usable.
+    if (!known && thread.extras.length >= this.maxExtras(thread)) throw this.tooManyFolders(thread);
     this.update(threadId, (t) => {
       const extra = t.extras.find((e) => ThreadHub.realFolder(e.path) === folder);
       if (extra) {
@@ -943,13 +1188,19 @@ export class ThreadHub {
 
   private addWorkspace(name: string, folders: readonly string[]): string {
     this.refresh();
-    if (this.data.workspaces.length >= MAX_WORKSPACES) throw new HostError(`There can be at most ${MAX_WORKSPACES} workspaces.`);
-    const title = name.trim().slice(0, MAX_TITLE_CHARS) || "Workspace";
-    const base = slugify(title, "workspace");
+    if (this.data.workspaces.length >= MAX_WORKSPACES) throw new HostError(`There can be at most ${MAX_WORKSPACES} projects.`);
+    for (const folder of folders) this.notKnowledgeBase(folder);
+    const title = name.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE_CHARS) || "Project"; // on one line, wherever it is shown or written
+    // A name with no Latin letter or digit has no slug: it gets a neutral one, told apart by number like any other.
+    const base = slugify(title, "project");
     let id = base === NO_FOLDER_WORKSPACE ? `${base}-1` : base;
     for (let n = 2; this.data.workspaces.some((w) => w.id === id); n++) id = `${base}-${n}`;
-    // The knowledge base project of the same name, if there is one; else one is named after the workspace.
-    const kbProject = base === NO_FOLDER_PROJECT || base === "traces" ? `${base}-workspace` : base;
+    // The knowledge base project of the same name, if there is one; else one is named after the project. Never
+    // one that another project here already has: two projects that happen to share a name (two folders called
+    // "web") would read each other's notes and keep their work in one place.
+    const kbBase = base === NO_FOLDER_PROJECT || base === "traces" ? `${base}-project` : base;
+    let kbProject = kbBase;
+    for (let n = 2; this.data.workspaces.some((w) => w.kbProject === kbProject); n++) kbProject = `${kbBase}-${n}`;
     this.change((data) => void data.workspaces.push({ id, name: title, folders: [...new Set(folders)], kbProject }));
     return id;
   }
@@ -961,7 +1212,7 @@ export class ThreadHub {
   }
 
   createWorkspace(name: string, folders: readonly string[] = []): string {
-    if (name.trim() === "") throw new HostError("A workspace needs a name.");
+    if (name.trim() === "") throw new HostError("A project needs a name.");
     const id = this.addWorkspace(name, folders.map((folder) => this.checkedFolder(folder)));
     void this.importSessions(id).catch(() => undefined);
     return id;
@@ -975,7 +1226,7 @@ export class ThreadHub {
   createWorkspaceFromFolder(path: string): string {
     const folder = this.checkedFolder(path);
     this.refresh();
-    const name = basename(folder) || "Workspace";
+    const name = basename(folder) || "Project";
     if (this.data.workspaces.some((w) => w.folders[0] === folder && w.name === name)) throw new HostError(`${name} is already a project in the sidebar.`);
     const id = this.addWorkspace(name, [folder]);
     void this.importSessions(id).catch(() => undefined);
@@ -983,8 +1234,8 @@ export class ThreadHub {
   }
 
   renameWorkspace(id: string, name: string): void {
-    if (!this.workspace(id)) throw new HostError("That workspace is not in the list any more.");
-    if (name.trim() === "") throw new HostError("A workspace needs a name.");
+    if (!this.workspace(id)) throw new HostError("That project is not in the list any more.");
+    if (name.trim() === "") throw new HostError("A project needs a name.");
     this.change((data) => {
       const workspace = data.workspaces.find((w) => w.id === id);
       if (workspace) workspace.name = name.trim().slice(0, MAX_TITLE_CHARS);
@@ -992,8 +1243,9 @@ export class ThreadHub {
   }
 
   addWorkspaceFolder(id: string, path: string): void {
-    if (!this.workspace(id)) throw new HostError("That workspace is not in the list any more.");
+    if (!this.workspace(id)) throw new HostError("That project is not in the list any more.");
     const folder = this.checkedFolder(path);
+    this.notKnowledgeBase(folder);
     this.change((data) => {
       const workspace = data.workspaces.find((w) => w.id === id);
       if (workspace && !workspace.folders.includes(folder)) workspace.folders.push(folder);
@@ -1014,7 +1266,7 @@ export class ThreadHub {
   private shareWorkspaceFolder(workspaceId: string, folder: string): void {
     const missing = (thread: StoredThread) =>
       thread.workspaceId === workspaceId &&
-      thread.extras.length < MAX_THREAD_FOLDERS &&
+      thread.extras.length < this.maxExtras(thread) &&
       !(thread.cwd !== "" && ThreadHub.realFolder(thread.cwd) === folder) &&
       thread.worktree?.repo !== folder &&
       !thread.extras.some((extra) => extra.worktree?.repo === folder || ThreadHub.realFolder(extra.path) === folder || extra.path === folder);
@@ -1045,7 +1297,9 @@ export class ThreadHub {
     this.refresh();
     if (!this.workspace(id)) return;
     const busy = this.data.threads.some((thread) => thread.workspaceId === id && this.live.has(thread.id));
-    if (busy) throw new HostError("A thread of that workspace is open. Close it by opening a thread of another workspace, then try again.");
+    if (busy) throw new HostError("A thread of that project is open. Close it by opening a thread of another project, then try again.");
+    const elsewhere = this.heldElsewhereAmong();
+    if (this.data.threads.some((thread) => thread.workspaceId === id && elsewhere.has(thread.id))) throw new HostError("A thread of that project is open in another Pi Desk window. Close it there, then try again.");
     this.change((data) => {
       data.workspaces = data.workspaces.filter((w) => w.id !== id);
       data.threads = data.threads.filter((thread) => thread.workspaceId !== id);
@@ -1054,7 +1308,7 @@ export class ThreadHub {
 
   /** What a folder of a workspace can be to a new thread. The page may only ask about folders a workspace lists. */
   async folderFacts(path: string): Promise<FolderFacts> {
-    if (!this.data.workspaces.some((workspace) => workspace.folders.includes(path))) throw new HostError("That folder is not in a workspace.");
+    if (!this.data.workspaces.some((workspace) => workspace.folders.includes(path))) throw new HostError("That folder is not in a project.");
     return folderFacts(path);
   }
 
@@ -1067,6 +1321,7 @@ export class ThreadHub {
     return id;
   }
 
+  /** A name for a thread's work folder that nobody has: `wanted`, or `wanted-2`, and so on. */
   private uniqueTopic(kbProject: string, wanted: string, exceptThread?: string): string {
     const taken = new Set(this.data.threads.filter((t) => t.id !== exceptThread && t.topic !== undefined && this.kbProjectOf(t) === kbProject).map((t) => t.topic));
     // Not a name another thread has, and not a work folder that is already there: that one is somebody's.
@@ -1084,14 +1339,15 @@ export class ThreadHub {
    * goes in the knowledge base; without it, the project named after the
    * working folder if there is one, else the workspace's, and a new work folder.
    */
-  async createThread(request: { workspaceId: string; title: string; folders: readonly NewThreadFolder[]; memory?: MemoryChoice }): Promise<string> {
+  async createThread(request: { workspaceId: string; title: string; folders: readonly NewThreadFolder[]; memory?: MemoryChoice }, how: { titleByPi?: boolean } = {}): Promise<string> {
     this.refresh();
     const workspace = request.workspaceId === NO_FOLDER_WORKSPACE ? null : this.workspace(request.workspaceId);
-    if (workspace === undefined) throw new HostError("That workspace is not in the list any more.");
+    if (workspace === undefined) throw new HostError("That project is not in the list any more.");
     if (request.folders.length > MAX_THREAD_FOLDERS) throw new HostError(`A thread can have at most ${MAX_THREAD_FOLDERS} folders.`);
     if (new Set(request.folders.map((f) => f.path)).size !== request.folders.length) throw new HostError("A folder was chosen twice.");
     for (const folder of request.folders) {
-      if (!workspace?.folders.includes(folder.path)) throw new HostError(`${folder.path} is not one of the workspace's folders.`);
+      if (!workspace?.folders.includes(folder.path)) throw new HostError(`${folder.path} is not one of the project's folders.`);
+      this.notKnowledgeBase(folder.path); // a project may list it from before this was refused
       if (!isDir(folder.path)) throw new HostError(`${folder.path} is gone. Unlink it from the project with ⋯ in the sidebar.`);
       if (folder.branch !== undefined && folder.access !== "write") throw new HostError("A worktree is for changing files; a folder that is only read is used as it is.");
     }
@@ -1099,20 +1355,23 @@ export class ThreadHub {
     const id = newId();
     const inherited = workspace?.kbProject ?? NO_FOLDER_PROJECT;
     const working = request.folders.find((folder) => folder.access === "write")?.path;
-    const kbProject = request.memory ? this.checkedMemory(request.memory).project : defaultMemoryProject(inherited, working, (project) => this.hasProject(project));
+    // The project named after the working folder, but not one that is another project's here: its notes are not this thread's to read.
+    const free = (project: string) => this.hasProject(project) && !this.data.workspaces.some((w) => w.id !== request.workspaceId && w.kbProject === project);
+    const kbProject = request.memory ? this.checkedMemory(request.memory).project : defaultMemoryProject(inherited, working, free);
     // A work folder you chose is used as it is, also when another thread uses it; a new one is never somebody else's.
-    const topic = request.memory?.topic ?? (title === "" ? undefined : this.uniqueTopic(kbProject, slugify(title)));
+    // A title Pi wrote is part of the conversation and names no folder: such a thread gets a plain name when it first needs one (`ensureWorkDir`).
+    const topic = request.memory?.topic ?? (title === "" || how.titleByPi ? undefined : this.uniqueTopic(kbProject, slugify(title)));
     const promise = topic === undefined || request.memory?.topic !== undefined ? null : `${kbProject}/${topic}`;
     if (promise !== null) this.reserved.add(promise);
     try {
       // A project you chose is kept by name, also when it is the workspace's: it is then never changed for you.
-      return await this.makeThread(request, id, title, topic, request.memory || kbProject !== inherited ? kbProject : undefined);
+      return await this.makeThread(request, id, title, topic, request.memory || kbProject !== inherited ? kbProject : undefined, how.titleByPi === true);
     } finally {
       if (promise !== null) this.reserved.delete(promise);
     }
   }
 
-  private async makeThread(request: { workspaceId: string; title: string; folders: readonly NewThreadFolder[] }, id: string, title: string, topic: string | undefined, kbProject: string | undefined): Promise<string> {
+  private async makeThread(request: { workspaceId: string; title: string; folders: readonly NewThreadFolder[] }, id: string, title: string, topic: string | undefined, kbProject: string | undefined, titleByPi: boolean): Promise<string> {
     const made: string[] = [];
     const folders: StoredFolder[] = [];
     try {
@@ -1123,7 +1382,16 @@ export class ThreadHub {
         }
         const facts = await folderFacts(folder.path);
         if (!facts.repo) throw new HostError(`${folderName(folder.path)}: ${facts.worktreeProblem ?? "a worktree cannot be made of it."}`);
-        const path = await addWorktree(folder.path, worktreePath(folder.path, topic ?? `thread-${id}`), folder.branch);
+        const target = worktreePath(folder.path, topic ?? `thread-${id}`);
+        // A worktree left by an earlier try at this thread that failed half way (it is on the branch asked for,
+        // and no thread has it) is the one that would be made now: it is used. Without this the thread could
+        // not be made again under its title, since the folder is there and its branch is checked out in it.
+        const left = existsSync(target) && !this.data.threads.some((t) => [t.cwd, ...t.extras.map((e) => e.path)].some((used) => real(used) === real(target))) ? await folderFacts(target) : null;
+        if (left?.repo && left.branch === folder.branch) {
+          folders.push({ path: real(target), access: "write", worktree: { repo: folder.path, branch: folder.branch } });
+          continue;
+        }
+        const path = await addWorktree(folder.path, target, folder.branch);
         made.push(path);
         folders.push({ path, access: "write", worktree: { repo: folder.path, branch: folder.branch } });
       }
@@ -1137,7 +1405,7 @@ export class ThreadHub {
       id,
       workspaceId: request.workspaceId,
       title: title === "" ? DEFAULT_THREAD_TITLE : title,
-      ...(title === "" ? { titleAuto: true } : {}),
+      ...(title === "" || titleByPi ? { titleAuto: true } : {}),
       ...(kbProject !== undefined ? { kbProject } : {}),
       ...(topic !== undefined ? { topic } : {}),
       cwd: primary?.path ?? "",
@@ -1172,7 +1440,7 @@ export class ThreadHub {
     if (!folder || !project.folders.includes(folder)) throw new HostError("Choose one registered project folder explicitly; no folder was added and no thread was created.");
     const checked = checkFolder(folder);
     if (!checked.ok || checked.real !== folder) throw new HostError("The registered folder is missing or has changed location. Re-add it through the project UI first.");
-    const id = await this.createThread({ workspaceId: project.id, title: request.title, folders: [{ path: folder, access: "write" }] });
+    const id = await this.createThread({ workspaceId: project.id, title: request.title, folders: [{ path: folder, access: "write" }] }, { titleByPi: true });
     // After creation, return the ID even on startup failure, so the user can recover without duplicating it.
     let messageSent = false;
     let opened = false;
@@ -1188,7 +1456,7 @@ export class ThreadHub {
         }
         if (request.open) {
           for (const listener of this.navigation) listener(sourceId, id);
-          opened = this.live.get(id)!.viewers > 0;
+          opened = (this.live.get(id)?.viewers ?? 0) > 0; // it may have been put to sleep again by now
         }
       }
     } catch (err) {
@@ -1210,6 +1478,7 @@ export class ThreadHub {
   /** Take a thread off the lists. Its session, its folders and its artifacts stay. Not while a page is showing it or Pi is working in it. */
   async archiveThread(id: string): Promise<void> {
     this.thread(id);
+    if (this.heldElsewhere(id)) throw new HostError(OPEN_ELSEWHERE);
     const entry = this.live.get(id);
     if (entry && entry.viewers > 0) throw new HostError("That thread is open. Open another thread first.");
     if (entry && (entry.activity === "working" || entry.activity === "needs-you")) throw new HostError("Pi is working in that thread. Stop it first.");
@@ -1219,7 +1488,7 @@ export class ThreadHub {
     await this.sleep(id);
     // A work folder that nothing was ever saved in is not worth keeping. One with anything in it stays.
     const archived = this.data.threads.find((t) => t.id === id);
-    if (archived && !this.data.threads.some((t) => t.id !== id && !t.archived && t.topic === archived.topic && this.kbProjectOf(t) === this.kbProjectOf(archived))) this.dropEmptyWorkDir(archived);
+    if (archived) this.dropEmptyWorkDir(archived);
   }
 
   /** Put an archived thread back on the list. */
@@ -1239,6 +1508,8 @@ export class ThreadHub {
     this.refresh();
     const thread = this.data.threads.find((t) => t.id === id);
     if (!thread) throw new HostError("That thread is not there any more.");
+    // Its session file must not be deleted under a Pi that another window is running on it.
+    if (this.heldElsewhere(id)) throw new HostError(OPEN_ELSEWHERE);
     const entry = this.live.get(id);
     if (entry && entry.viewers > 0) throw new HostError("That thread is open. Open another thread first.");
     if (entry && (entry.activity === "working" || entry.activity === "needs-you")) throw new HostError("Pi is working in that thread. Stop it first.");
@@ -1247,9 +1518,10 @@ export class ThreadHub {
     if (this.frontId === id) this.frontId = this.sorted()[0]?.id ?? null;
     await this.sleep(id);
     await this.stopping.get(id);
-    if (!this.data.threads.some((t) => t.id !== id && !t.archived && t.topic === thread.topic && this.kbProjectOf(t) === this.kbProjectOf(thread))) this.dropEmptyWorkDir(thread);
+    this.dropEmptyWorkDir(thread);
     this.change((data) => void (data.threads = data.threads.filter((t) => t.id !== id)));
     this.noWorkDirSaid.delete(id);
+    this.receiptsChecked.delete(id);
     // Only a file that is a session's by its name, and that no other thread names.
     const file = thread.sessionFile;
     if (file !== undefined && file.endsWith(".jsonl") && !this.data.threads.some((t) => t.sessionFile === file)) rmSync(file, { force: true });
@@ -1258,13 +1530,6 @@ export class ThreadHub {
     rmSync(join(this.options.stateDir, "outcomes", `${id}.json`), { force: true });
   }
 
-  /**
-   * Start a new thread from a thread as it stands: a copy of its conversation
-   * in a session file of its own, with the same folders. What is said in one
-   * from then on is not seen by the other. The files are not copied: both
-   * threads work in the same folders. The branch gets its own work folder in
-   * the knowledge base, in the same project.
-   */
   // ---- the intent -------------------------------------------------------------------------
 
   /** Your messages in the thread so far: the "turn" the intent's rules count in. */
@@ -1322,7 +1587,9 @@ export class ThreadHub {
       const child = await this.branchThread(threadId);
       this.update(child, (t) => {
         t.title = detour.text.slice(0, MAX_TITLE_CHARS);
-        delete t.titleAuto;
+        // Words Pi wrote are part of the conversation: they are the title, and never a folder's name in the knowledge base.
+        if (detour.by === "pi") t.titleAuto = true;
+        else delete t.titleAuto;
         t.intent = { text: detour.text, ...(detour.doneWhen !== undefined ? { doneWhen: detour.doneWhen } : {}), by: detour.by, setTurn: turn, checkedTurn: turn, areas: [] };
       });
       this.update(threadId, (t) => void (t.intent = next));
@@ -1332,6 +1599,13 @@ export class ThreadHub {
     return undefined;
   }
 
+  /**
+   * Start a new thread from a thread as it stands: a copy of its conversation
+   * in a session file of its own, with the same folders. What is said in one
+   * from then on is not seen by the other. The files are not copied: both
+   * threads work in the same folders. The branch gets its own work folder in
+   * the knowledge base, in the same project.
+   */
   async branchThread(id: string): Promise<string> {
     this.refresh();
     const parent = this.thread(id);
@@ -1350,6 +1624,8 @@ export class ThreadHub {
     return this.addThread({
       workspaceId: parent.workspaceId,
       title: `${parent.title.slice(0, MAX_TITLE_CHARS - suffix.length)}${suffix}`,
+      // A title made up from the conversation stays one: it must not name the branch's folder in the knowledge base.
+      ...(parent.titleAuto ? { titleAuto: true } : {}),
       ...(parent.kbProject !== undefined ? { kbProject: parent.kbProject } : {}),
       cwd: parent.cwd,
       ...(parent.worktree ? { worktree: { ...parent.worktree } } : {}),
@@ -1392,7 +1668,7 @@ export class ThreadHub {
       if (thread.kbProject === undefined) this.update(threadId, (t) => void (t.kbProject = next.project));
       return;
     }
-    if (!this.data.threads.some((t) => t.id !== threadId && !t.archived && t.topic === thread.topic && this.kbProjectOf(t) === this.kbProjectOf(thread))) this.dropEmptyWorkDir(thread);
+    this.dropEmptyWorkDir(thread);
     this.update(threadId, (t) => {
       t.kbProject = next.project;
       if (next.topic !== undefined) t.topic = next.topic;
@@ -1586,23 +1862,23 @@ export class ThreadHub {
     const overview = await this.overview(threadId);
     const state = this.live.get(threadId)?.host.getState();
     const now = this.now();
-    const lines: string[] = [`# Snapshot: ${thread.titleAuto ? (thread.topic ?? "thread") : thread.title.replace(/\s+/g, " ")}`, "", `- Saved: ${now.toISOString()}`, `- Workspace: ${this.workspace(thread.workspaceId)?.name ?? "No folder"}`];
-    if (state?.session?.model) lines.push(`- Model: ${state.session.model.name}`);
+    const lines: string[] = [`# Snapshot: ${thread.titleAuto ? (thread.topic ?? "thread") : plain(thread.title.replace(/\s+/g, " "))}`, "", `- Saved: ${now.toISOString()}`, `- Project: ${plain(this.workspace(thread.workspaceId)?.name ?? "No folder")}`];
+    if (state?.session?.model) lines.push(`- Model: ${plain(state.session.model.name)}`);
     if (overview.context.used !== null && overview.context.window !== null) lines.push(`- Context: ${overview.context.used} of ${overview.context.window} tokens${overview.context.percent !== null ? ` (${Math.round(overview.context.percent)}%)` : ""}`);
     if (state) lines.push(`- Messages: ${overview.messages}`); // not known for a thread whose Pi is not running
     if (note.trim() !== "") lines.push("", "## Note", "", note.trim());
     lines.push("", "## Folders", "");
     for (const folder of overview.folders) {
-      const facts = [folder.role === "primary" ? "Pi's working folder" : folder.role, folder.access === "write" ? "read and write" : "read only", folder.branch ? `branch ${folder.branch}` : "", folder.worktree ? `worktree of ${folder.worktree.repo}` : ""].filter(Boolean);
-      lines.push(`- \`${folder.path}\`: ${facts.join(", ")}`);
+      const facts = [folder.role === "primary" ? "Pi's working folder" : folder.role, folder.access === "write" ? "read and write" : "read only", folder.branch ? `branch ${plain(folder.branch)}` : "", folder.worktree ? `worktree of ${plain(folder.worktree.repo)}` : ""].filter(Boolean);
+      lines.push(`- ${code(folder.path)}: ${facts.join(", ")}`);
       if (folder.role === "notes" || folder.role === "work" || folder.access === "read") continue;
       const changed = (await changedFiles(folder.path)) ?? [];
-      for (const file of changed.slice(0, 50)) lines.push(`  - changed: \`${file}\``);
+      for (const file of changed.slice(0, 50)) lines.push(`  - changed: ${code(file)}`);
       if (changed.length > 50) lines.push(`  - … and ${changed.length - 50} more`);
     }
     if (overview.artifacts.length > 0) {
       lines.push("", "## Artifacts", "");
-      for (const artifact of overview.artifacts) lines.push(`- ${artifact.title} (${artifact.kind}): \`${artifact.rel}\``);
+      for (const artifact of overview.artifacts) lines.push(`- ${plain(artifact.title)} (${artifact.kind}): ${code(artifact.rel)}`);
     }
     const file = saveSnapshot(dir, `${lines.join("\n")}\n`, now);
     this.emit();

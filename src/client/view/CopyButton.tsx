@@ -36,7 +36,7 @@ export function CopyButton({ text, label = "Copy", className = "" }: { text: str
     <button
       type="button"
       className={`copy-button ${className}`.trim()}
-      aria-label={state === "copied" ? "Copied" : label}
+      aria-label={state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : label}
       title={label}
       onClick={() => {
         void copyText(text).then((ok) => {

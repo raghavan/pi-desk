@@ -231,11 +231,12 @@ lead video as one large card, and the rest of the artifacts under it. The lead v
 thread has saved, judged by file time with no model asked: the explainer (played scene by scene with captions)
 when it is newest, else a plain video file. A thread with no video has no large card.
 
-**Artifacts.** Pi Desk has no model, so it asks Pi: "Make explainer", "+ Data flow diagram", "+ Architecture
-diagram" and "+ Problems and solutions" send a message in the thread that names the file to write and its
-shape. You see the request and answer the permission question like any other. "Save snapshot" is different: the
-server writes it itself. A snapshot records the folders, branches, changed files, context figures, the list of
-artifacts and your note. It does not contain the conversation.
+**Artifacts.** Pi Desk has no model, so artifacts come from Pi: ask in the message box for an explainer, a
+diagram or a summary, and Pi writes it to the thread's folder in the knowledge base. It appears in the
+artifacts panel as it is saved. The server can also ask Pi for the standard ones itself ("Make explainer",
+the two diagrams, "Problems and solutions") and write a snapshot of where a thread stands (folders, branches,
+changed files, context figures, the list of artifacts and a note, never the conversation), but the page has
+no buttons for these at the moment.
 
 A thread's place in the knowledge base is named after its title if you gave it one. A title Pi Desk made up
 from your first message is part of the conversation, so such a thread is filed as `thread-<date>-<id>` and its
@@ -302,11 +303,15 @@ the top.
   language server knows only the files it has been shown, and lists the callers in those.
 - The artifacts panel (⌘J) lists the artifacts of the thread you are in. The Library (⇧⌘B) shows every
   work folder of every project.
-- Two Pi Desk windows share the list of threads. Opening the same thread in both starts two Pi processes on one
-  session; do not do that. The list is saved without a lock, so two windows saving in the same instant can
-  lose one change.
-- The project's notes folder is given to Pi to read whole, its `traces/` folders included. The page is never
-  shown them.
+- Two Pi Desk windows share the list of threads. A thread is open in one of them at a time: the other window
+  refuses to open, archive or delete it and says where it is. The list itself is saved without a lock, so two
+  windows saving in the same instant can lose one change.
+- The project's notes folder is given to Pi to read, except its `traces/` folders: neither Pi's file tools nor
+  the page's reader open them. Because of that, a `grep` or `find` over the whole notes folder is refused when
+  it holds a `traces/` folder; Pi is told to search the folders beside it one at a time.
+- A thread takes at most 14 added folders (16 with its two places in the knowledge base).
+- The knowledge base cannot be opened as a project or linked to one as a folder: a thread is given its own part
+  of it as its memory.
 - "New session" and "switch session" do not exist inside a thread: a thread is its session. Start a new thread.
 - `--demo` and `--ephemeral` run one conversation with no sidebar, as before.
 
@@ -408,7 +413,7 @@ In the app the folder always comes from the Mac's own dialog. The page can ask f
 folder itself, so nothing shown in the window can add a folder you did not pick. In the browser form
 (`pi-desk --browser`) there is no such dialog, and **+ folder** asks for the folder's path instead.
 
-Which folders belong to which conversation is kept in `~/Library/Application Support/Pi Desk/session-folders.json`.
+Which folders belong to which thread is kept with the list of threads, in `~/Library/Application Support/Pi Desk/workspaces.json`.
 Conversations without a project live in `conversations/` beside it; that folder is Pi's working folder for them
 and stays empty.
 
@@ -497,6 +502,11 @@ file open at a time, and loads only the project that file belongs to.
 | Anything else | Blocked. You are not asked |
 
 Session permissions live in the Pi process's memory: restarting the agent or the server clears them.
+
+Pi Desk's own `git` calls (the file list, changed files, a new worktree) run with the repository's hooks,
+filters and helper programs switched off, and on a Mac inside a sandbox with no network and no writing, so a
+repository cannot make Pi Desk run a program by naming one in its configuration. A side effect: in a Git LFS
+repository a new worktree holds pointer files until you run `git lfs checkout` in it.
 
 A shell command cannot be confined to the project folder, which is why `bash` always shows you the command.
 Read it before allowing it.
@@ -589,11 +599,11 @@ The Pi Desk app opens on that folder and the terminal is free again. `Enter` sen
 - The project is the folder you are in (or `--project <dir>`). Your home folder, or a folder that contains it,
   cannot be a project: the agent can read everything in its project without asking. Run there with no folder
   named, `pi-desk` opens a conversation without a folder instead (see [Folders](#folders)).
-- It reopens the project's last session. `pi-desk --new` starts with a new one instead; the session menu in
-  the permission menu switches at any time.
+- It reopens the thread you had open last. `pi-desk --new` starts a new one instead.
 - **File → Open Folder… (⌘O)** and **File → Open Recent** switch the window to another project.
 - Each `pi-desk` starts its own app instance, so several projects can be open side by side.
-- `pi-desk --browser` runs the server in the terminal and uses a browser tab instead of the app.
+- `pi-desk --browser` runs the server in the terminal and uses a browser tab instead of the app. The link it
+  prints signs in one browser, once: opened a second time elsewhere it is refused, and a new link needs a restart.
   `pi-desk --demo` plays the recording. `pi-desk --help` lists the options.
 - The first run builds `dist/mac/Pi Desk.app` (a copy of Electron with our name and icon, pointing at this folder).
   You can also start it from Finder or keep it in the Dock: it then reopens the project and thread you had open
@@ -650,7 +660,7 @@ The commands below are for working on Pi Desk itself and must be run from this f
 | `npm run demo` | Replay a recording with permission questions, an edit, a long command, failures and a write: no model, no tools run |
 | `npm test` | Unit and integration tests (offline, no model calls) |
 | `npm run typecheck` | TypeScript check |
-| `npm run smoke` | End-to-end check against the real Pi and model (a handful of small model calls) |
+| `npm run smoke` | End-to-end check against the real Pi and model (a handful of small model calls). `SMOKE_MODEL=provider/id npm run smoke` uses another model, for when the usual one is out of quota |
 | `npm run app:check` | Start the Mac app hidden and check its lock-down from the inside (`-- --bundle` checks the built app) |
 | `npm run app:build` | Rebuild `dist/mac/Pi Desk.app` (needed after an Electron upgrade or moving this folder) |
 

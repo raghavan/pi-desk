@@ -34,7 +34,7 @@ import type { PermissionSettings } from "./permission-settings.ts";
 import { evaluate } from "./policy.ts";
 import { registerPromptContext } from "./prompt-context.ts";
 import { registerModelFallback } from "./model-fallback.ts";
-import { sandboxAvailable, sandboxProfile } from "./sandbox.ts";
+import { SERVER_PORT_ENV, sandboxAvailable, sandboxProfile } from "./sandbox.ts";
 
 /** The parts of Pi's event and context this gate uses. Tests pass plain objects of this shape. */
 export interface GateEvent {
@@ -77,6 +77,13 @@ export interface GateOptions {
 }
 
 export type GateResult = { block: true; reason: string } | undefined;
+
+/** What the server told this process about itself, for the sandbox: the knowledge base and the server's own port. */
+function ownPlaces(): { kbRoot?: string; serverPort?: number } {
+  const kbRoot = process.env[KB_ROOT_ENV];
+  const port = Number(process.env[SERVER_PORT_ENV]);
+  return { ...(kbRoot !== undefined && kbRoot !== "" ? { kbRoot } : {}), ...(Number.isInteger(port) && port > 0 ? { serverPort: port } : {}) };
+}
 
 const DENIED = "The user denied permission for this call. Do not retry it or try to reach the same result another way. Tell the user what you wanted to do and ask how to proceed.";
 /** A folder that was not allowed. Asked again, the user may say yes: running the call again is how they are asked. */
@@ -129,16 +136,18 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
         if (verdict.action === "allow" && verdict.path !== undefined && typeof event.input === "object" && event.input !== null) {
           (event.input as { path?: string }).path = verdict.path;
         }
-        return { verdict, sealed };
+        // Where the file tools may change things without asking: the sandbox needs it (see `SandboxOptions.writable`).
+        const closed = new Set(added.readOnly ?? []);
+        return { verdict, sealed, writable: [ctx.cwd, ...added.folders.filter((folder) => !closed.has(folder))] };
       };
-      const { verdict, sealed } = decide();
+      const { verdict, sealed, writable } = decide();
       if (verdict.action === "block") {
         report("blocked");
         return { block: true, reason: verdict.reason };
       }
       /** Let the call run. A command is run with the internet off only when nobody was asked about it. */
       const run = (decision: GateDecision | null, offline = false): GateResult => {
-        if (event.toolName === "bash") options.onBash?.(event.toolCallId, { profile: offline ? sandboxProfile({ sealed }) : null });
+        if (event.toolName === "bash") options.onBash?.(event.toolCallId, { profile: offline ? sandboxProfile({ sealed, writable, ...ownPlaces() }) : null });
         if (decision !== null) report(decision);
         return undefined;
       };

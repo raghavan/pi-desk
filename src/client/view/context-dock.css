@@ -2,7 +2,8 @@
   width: 340px;
   max-width: 45vw;
   min-width: 0;
-  flex: 0 0 auto;
+  /* It gives way before it would push anything off the edge of the window. */
+  flex: 0 1 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;

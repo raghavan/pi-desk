@@ -10,6 +10,11 @@
  *   - If that version has not been released yet (no tag v3.1.4), it is next.
  *   - Otherwise the next one is one patch above the highest release of the
  *     same major.minor: after v3.1.4 comes 3.1.5, then 3.1.6, and so on.
+ *   - A version never goes back. If a later line has been released already
+ *     (v3.2.1 is out and package.json says 3.1.4 again, after a revert, say),
+ *     the next one counts on from the highest release: 3.2.2. Every build is
+ *     published as "Latest", and a lower number there would stop people's
+ *     copies from seeing it as newer.
  *
  * To start a new line, set the version in package.json (`npm version minor`,
  * or `major`): the next build is exactly that version, and the ones after it
@@ -32,10 +37,16 @@ export function nextVersion(current: string, tags: readonly string[]): string {
   if (!match) throw new Error(`The version in package.json must be three numbers, like 3.1.4, not "${current}".`);
   const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
   let highest = -1;
+  let newest: [number, number, number] | null = null; // the highest release of any line
   for (const tag of tags) {
     const released = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag.trim());
-    if (released && Number(released[1]) === major && Number(released[2]) === minor) highest = Math.max(highest, Number(released[3]));
+    if (!released) continue;
+    const [a, b, c] = [Number(released[1]), Number(released[2]), Number(released[3])];
+    if (a === major && b === minor) highest = Math.max(highest, c);
+    if (newest === null || a > newest[0] || (a === newest[0] && (b > newest[1] || (b === newest[1] && c > newest[2])))) newest = [a, b, c];
   }
+  // A later line is already out: go on from there, never below it.
+  if (newest !== null && (newest[0] > major || (newest[0] === major && newest[1] > minor))) return `${newest[0]}.${newest[1]}.${newest[2] + 1}`;
   return highest < patch ? current : `${major}.${minor}.${highest + 1}`;
 }
 

@@ -8,16 +8,25 @@
  * two windows saving within the same few milliseconds can lose one change.
  *
  * Reading is forgiving in one direction only: a record that does not have the
- * expected shape is dropped, never guessed at. A file that cannot be read at
- * all is treated as empty for reading, and is NOT overwritten: it is moved
- * aside first, so a damaged file can still be looked at.
+ * expected shape is dropped, never guessed at. A file whose text is not ours
+ * is treated as empty for reading, and is NOT overwritten: it is moved aside
+ * first, so a damaged file can still be looked at. A file that is there but
+ * cannot be read (no permission, a disk error) is an error, for reading and
+ * for changing, and is left as it is.
+ *
+ * Two more cases where saving would lose something. A file written by a newer
+ * Pi Desk (a higher `version`) may hold records this build cannot read: it is
+ * read as far as it can be, and never written. And when records of a file of
+ * this version are dropped on reading, a copy of the file as it was is kept
+ * beside it before the first save.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, NO_FOLDER_WORKSPACE, isKbProject, isKbTopic } from "../shared/hub.ts";
 import type { FolderAccess } from "../shared/hub.ts";
 import { parseIntent } from "../shared/intent.ts";
 import type { ThreadIntent } from "../shared/intent.ts";
+import { isRecord } from "../shared/is-record.ts";
 
 export interface StoredWorkspace {
   id: string;
@@ -91,13 +100,17 @@ export class WorkspaceStore {
   }
 
   read(): StoreData {
-    return parse(this.readRaw());
+    return parse(this.readRaw()).data;
   }
 
   /** Apply `change` to the stored data and save the result. Returns what was saved. */
   mutate(change: (data: StoreData) => void): StoreData {
     const raw = this.readRaw();
-    const data = parse(raw);
+    const { data, dropped, version } = parse(raw);
+    // What a newer version wrote is not rewritten by an older one: what this one cannot read would be gone.
+    if (version > VERSION) throw new Error(`The list of threads (${this.file}) was written by a newer Pi Desk, and this one would lose part of it by saving. Update Pi Desk. Nothing was changed.`);
+    // Records that could not be read are not in what is saved below: the file as it was is kept beside it.
+    if (dropped > 0) copyFileSync(this.file, `${this.file}.before-dropping-${dropped}-${Date.now()}`);
     // A file that is there but is not ours to read is kept, not replaced.
     if (raw !== null && !looksLikeOurs(raw)) {
       try {
@@ -115,11 +128,16 @@ export class WorkspaceStore {
     return data;
   }
 
+  /**
+   * The file's text, or null when there is no file. Any other failure (no permission, a disk error) is thrown:
+   * taken for "no file", the next change would write a near-empty list over a good one.
+   */
   private readRaw(): string | null {
     try {
-      return existsSync(this.file) ? readFileSync(this.file, "utf8") : null;
-    } catch {
-      return null;
+      return readFileSync(this.file, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw err;
     }
   }
 }
@@ -133,8 +151,9 @@ function looksLikeOurs(raw: string): boolean {
   }
 }
 
-function parse(raw: string | null): StoreData {
-  const empty: StoreData = { workspaces: [], threads: [] };
+/** `dropped`: how many records of the file are not in `data` (damaged, of a newer shape, twice there, of a project that is gone). */
+function parse(raw: string | null): { data: StoreData; dropped: number; version: number } {
+  const empty = { data: { workspaces: [], threads: [] }, dropped: 0, version: VERSION };
   if (raw === null) return empty;
   let value: unknown;
   try {
@@ -158,7 +177,8 @@ function parse(raw: string | null): StoreData {
     seen.add(thread.id);
     return [thread];
   });
-  return { workspaces, threads };
+  const version = typeof value["version"] === "number" && Number.isInteger(value["version"]) ? value["version"] : VERSION;
+  return { data: { workspaces, threads }, dropped: value["workspaces"].length - workspaces.length + value["threads"].length - threads.length, version };
 }
 
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -225,8 +245,4 @@ function trim(data: StoreData): void {
   const byAge = data.threads.slice().sort((a, b) => Number(a.archived === true) - Number(b.archived === true) || Date.parse(b.lastActive) - Date.parse(a.lastActive));
   const keep = new Set(byAge.slice(0, MAX_THREADS).map((thread) => thread.id));
   data.threads = data.threads.filter((thread) => keep.has(thread.id));
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

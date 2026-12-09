@@ -10,15 +10,18 @@ import type { Store } from "../state/store.ts";
 import { initialReaderState, readerReducer } from "../state/reader-reducer.ts";
 import type { ReaderTarget } from "../state/reader-reducer.ts";
 import { canPrompt, canQueue, isBusy, isPending } from "../state/ui-reducer.ts";
+import { mayAnswerQuestion, mayArchive, mayStopRun } from "../view-model/keys.ts";
+import type { KeyFacts, KeyPlace } from "../view-model/keys.ts";
 import { buildFileIndex } from "../view-model/linkify.ts";
 import { nextSidebarThread, numberedThreads } from "../view-model/hub.ts";
 import { cardFile, parseOpenHash } from "../view-model/links.ts";
+import { frontPanel, panelOrder } from "../view-model/panels.ts";
+import type { SidePanel } from "../view-model/panels.ts";
 import type { UiAction, UiState } from "../state/ui-reducer.ts";
 import { Banners } from "./Banners.tsx";
 import { Composer } from "./Composer.tsx";
 import { ArtifactDock } from "./ArtifactDock.tsx";
 import { ArtifactView } from "./Artifacts.tsx";
-import { Context } from "./Context.tsx";
 import { ContextDock } from "./ContextDock.tsx";
 import { ComposerSettings, Header } from "./Header.tsx";
 import type { HubView } from "./Header.tsx";
@@ -42,8 +45,35 @@ const NO_QUEUE: never[] = [];
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const commandKey = (event: KeyboardEvent): boolean => (IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey);
 
-/** Is a dialog (save snapshot, an artifact, open by name) over the page? They all share one backdrop. */
-const dialogOpen = (): boolean => document.querySelector(".quick-open") !== null;
+/** Is a dialog (save snapshot, an artifact, open by name, an enlarged picture) over the page? */
+const dialogOpen = (): boolean => document.querySelector('[role="dialog"]') !== null;
+
+/**
+ * Is this side panel open but put away, because the row is too narrow for it and another was opened later
+ * (see the stylesheet's `data-front` rules)? Then the key or button that would hide it brings it forward instead.
+ */
+function putAway(panel: ".reader" | ".dock-docked" | ".context-dock"): boolean {
+  const element = document.querySelector(`.split:not([hidden]) > ${panel}`);
+  return element !== null && getComputedStyle(element).display === "none";
+}
+
+/** Where a key was pressed, for the rules in `view-model/keys.ts`. */
+function placeOf(target: EventTarget | null): KeyPlace {
+  if (!(target instanceof Element)) return "page";
+  if (target.closest(".monaco-editor") !== null) return "code-editor";
+  if (target instanceof HTMLTextAreaElement && target.matches('textarea[aria-label="Message to Pi"]')) return target.value.trim() === "" ? "empty-composer" : "composer";
+  if (target.closest("input, textarea, select, [contenteditable], [role='textbox']") !== null || (target instanceof HTMLElement && target.isContentEditable)) return "field";
+  return "page";
+}
+
+const keyFacts = (event: KeyboardEvent, conversationShown: boolean): KeyFacts => ({
+  handled: event.defaultPrevented,
+  repeat: event.repeat,
+  composing: event.isComposing,
+  dialogOpen: dialogOpen(),
+  conversationShown,
+  place: placeOf(event.target),
+});
 
 /** What the conversation's window is given when the server has workspaces and threads. */
 interface Chrome {
@@ -53,6 +83,8 @@ interface Chrome {
   onView: (view: HubView) => void;
   contextShown: boolean;
   onToggleContext: () => void;
+  /** Changes when Dev Tools was asked for while open but put away behind another panel: it comes forward. */
+  contextAsked: number;
   sidebarShown: boolean;
   onToggleSidebar: () => void;
   /** Changes when the knowledge base should be read again. */
@@ -81,7 +113,11 @@ export function App({ store, connection }: { store: Store<UiState, UiAction>; co
 function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiAction>; connection: Connection; hub: HubState; current: string | null }) {
   const [view, setView] = useState<HubView>("conversation");
   const [contextShown, setContextShown] = useState(false);
-  const toggleContext = useCallback(() => setContextShown((shown) => !shown), []);
+  const [contextAsked, setContextAsked] = useState(0);
+  const toggleContext = useCallback(() => {
+    if (putAway(".context-dock")) setContextAsked((n) => n + 1);
+    else setContextShown((shown) => !shown);
+  }, []);
   const [sidebarShown, setSidebarShown] = useState(() => window.innerWidth >= 900);
   // Hidden, the sidebar is shown over the conversation while the pointer is at the left edge or on it.
   const [peek, setPeek] = useState(false);
@@ -144,9 +180,10 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
         return;
       }
       if (event.shiftKey && event.key.toLowerCase() === "a" && !event.metaKey && !event.ctrlKey && !event.altKey) {
-        const target = event.target;
-        if (event.defaultPrevented || event.repeat || event.isComposing || dialogOpen() ||
-          (target instanceof Element && (target.closest("input, textarea, select, [role='textbox']") || (target instanceof HTMLElement && target.isContentEditable)))) return;
+        // Only from the conversation, outside any text, and not while a menu is open: there "A" is a letter, or
+        // the thread that would go is not the one you are looking at.
+        const menuOpen = document.querySelector(".side-menu, .dropdown .panel") !== null;
+        if (!mayArchive({ ...keyFacts(event, view === "conversation"), menuOpen })) return;
         const next = nextSidebarThread(hub, expanded, current);
         if (!current || archiving.current) return;
         event.preventDefault();
@@ -183,7 +220,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [hub, expanded, current, thread, openThread, startThread, toggleSidebar, toggleContext, artifact, snapshot, connection]);
+  }, [hub, expanded, current, thread, view, openThread, startThread, toggleSidebar, toggleContext, artifact, snapshot, connection]);
 
   const chrome: Chrome = {
     hub,
@@ -192,6 +229,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     onView: setView,
     contextShown,
     onToggleContext: toggleContext,
+    contextAsked,
     sidebarShown,
     onToggleSidebar: toggleSidebar,
     refreshKey: String(refresh),
@@ -280,7 +318,7 @@ function SnapshotDialog({ thread, connection, onClose }: { thread: ThreadInfo; c
     );
   };
   return (
-    <div className="quick-open" role="dialog" aria-label="Save snapshot" onMouseDown={(event) => event.target === event.currentTarget && onClose(false)}>
+    <div className="quick-open" role="dialog" aria-modal="true" aria-label="Save snapshot" onMouseDown={(event) => event.target === event.currentTarget && onClose(false)}>
       <form
         className="dialog dialog-small"
         onSubmit={(event) => {
@@ -380,19 +418,25 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
 
   // What the reader is showing goes with the next prompt, unless switched off.
   const [dockToggle, setDockToggle] = useState(0);
+  // Asked for while open but put away behind another panel (a narrow row): brought forward, not hidden.
+  const [dockAsked, setDockAsked] = useState(0);
+  const [readerAsked, setReaderAsked] = useState(0);
+  const toggleDock = useCallback(() => {
+    if (putAway(".dock-docked")) setDockAsked((n) => n + 1);
+    else setDockToggle((n) => n + 1);
+  }, []);
   const [dockStatus, setDockStatus] = useState({ open: false, count: 0, fresh: 0 });
   const [attached, setAttached] = useState(true);
   const [focusSignal, setFocusSignal] = useState(0);
   const viewing = reader.visible && reader.current !== null && reader.current.proposal === undefined ? reader.viewing : null;
   // While Pi works, what you send waits in the conversation's queue instead.
-  const queueing = busy;
   const send = useCallback(
     (text: string, images: ImageRef[]) =>
-      (queueing ? connection.queuePrompt : connection.prompt)(
+      (busy ? connection.queuePrompt : connection.prompt)(
         viewing && attached ? formatViewing(viewing, text) : text,
         images.map((image) => image.ref),
       ),
-    [connection, viewing, attached, queueing],
+    [connection, viewing, attached, busy],
   );
   const askPi = useCallback(() => {
     setAttached(true);
@@ -469,11 +513,16 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
   // the reader, ⌘P opens a file by name.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // A press that the focused control already used, a held key, or part of composing a character is not ours.
+      if (event.repeat || event.isComposing || event.defaultPrevented) return;
       const command = commandKey(event);
+      const facts = keyFacts(event, view === "conversation");
       // A dialog over the page has the keyboard. Above all, ⌘↵ in "save snapshot" must not
       // also answer a permission question underneath: that would let a tool call run that nobody looked at.
-      if (dialogOpen()) return;
-      if (event.key === "Escape" && busy) {
+      if (facts.dialogOpen) return;
+      if (event.key === "Escape") {
+        // Esc stops the run only when it was not pressed for something else (see `mayStopRun`).
+        if (!busy || !mayStopRun(facts)) return;
         event.preventDefault();
         stop();
       } else if (view !== "conversation") {
@@ -483,6 +532,9 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
       } else if (command && question && (event.key === "Enter" || event.key.toLowerCase() === "d")) {
         // Answer the open permission question: ⌘↵ allow once, ⌘D deny, and ⇧⌘↵ the lasting answer
         // the question offers (for the session, or always in this project). Where it offers none, ⇧⌘↵ does nothing.
+        // Not from a text field or the editor, where these keys are the field's own; the message box counts
+        // only while it is empty (with a draft, ⌘↵ sends the draft and the question waits).
+        if (!mayAnswerQuestion(facts)) return;
         event.preventDefault();
         const offered = question.choices ?? DEFAULT_CHOICES;
         const lasting = offered.find((choice) => choice === "session" || choice === "project");
@@ -492,10 +544,11 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
         if (choice !== undefined) connection.answerPermission(question.requestId, choice);
       } else if (command && !event.shiftKey && event.key.toLowerCase() === "j" && chrome?.thread) {
         event.preventDefault();
-        setDockToggle((n) => n + 1); // ⌘J: the artifacts panel
+        toggleDock(); // ⌘J: the artifacts panel
       } else if (command && event.key === "\\") {
         event.preventDefault();
-        readerDispatch({ type: "toggle" });
+        if (putAway(".reader")) setReaderAsked((n) => n + 1);
+        else readerDispatch({ type: "toggle" });
       } else if (command && !event.shiftKey && event.key.toLowerCase() === "p") {
         event.preventDefault();
         refreshFiles();
@@ -504,21 +557,36 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [busy, stop, refreshFiles, question, connection, view, chrome?.thread]);
+  }, [busy, stop, refreshFiles, question, connection, view, chrome?.thread, toggleDock]);
 
   // The knowledge base is read again when a run ends: Pi may have saved something.
   const refreshKey = `${chrome?.refreshKey ?? ""}:${runPhase === "idle" ? "idle" : "busy"}:${chrome?.thread?.folders.length ?? 0}:${ui.outcomeRev}`;
   const canAsk = canPrompt(ui);
   // The artifacts panel looks again whenever a tool finishes: Pi saves artifacts with its tools, in the middle of a run.
   const toolsDone = Object.values(tools).filter((run) => run.status === "done").length;
+  // The reader reads its open file again when Pi may have changed it: an edit or a write finished, or the run ended (a command may have written).
+  const fileChanges = `${Object.values(tools).filter((run) => run.status === "done" && (run.name === "edit" || run.name === "write")).length}:${runPhase === "idle" ? "idle" : "busy"}`;
+
+  // Which side panel was opened last. In a row too narrow for all of them the stylesheet shows only that one
+  // beside the conversation (`data-front`), instead of pushing one off the edge of the window.
+  const readerShown = reader.visible && reader.current !== null;
+  const contextShown = chrome?.thread != null && chrome.contextShown && app !== null;
+  // What brings an open panel forward again: a file opened in the reader that is already there, or the panel's
+  // own key or button while it is put away.
+  const asked: Record<SidePanel, string> = { reader: `${reader.visit}:${readerAsked}`, dock: String(dockAsked), context: String(chrome?.contextAsked ?? 0) };
+  const panels = useRef<{ order: SidePanel[]; asked: Record<SidePanel, string> }>({ order: [], asked });
+  const before = panels.current;
+  panels.current = {
+    order: panelOrder(before.order, { reader: readerShown, dock: dockStatus.open, context: contextShown }, (["reader", "dock", "context"] as const).find((panel) => asked[panel] !== before.asked[panel])),
+    asked,
+  };
 
   return (
     <div className={chrome ? "main" : "app"}>
-      <Header ui={ui} connection={connection} busy={busy} chrome={chrome} artifacts={chrome?.thread && app !== null && view === "conversation" ? { ...dockStatus, onToggle: () => setDockToggle((n) => n + 1) } : undefined} />
+      <Header ui={ui} connection={connection} busy={busy} chrome={chrome} artifacts={chrome?.thread && app !== null && view === "conversation" ? { ...dockStatus, onToggle: toggleDock } : undefined} />
       <Banners ui={ui} onRestart={connection.restartAgent} onDismissError={() => store.dispatch({ type: "dismiss_error" })} />
       {chrome?.thread?.review && view === "conversation" && <ReviewBar hub={chrome.hub} thread={chrome.thread} connection={connection} onOpenThread={chrome.onOpenThread} />}
-      {chrome?.thread && view === "library" && <Context hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} canAsk={canPrompt(ui) && !busy} />}
-      {chrome && (view === "everything" || (view === "library" && chrome.thread === null)) && <Library hub={chrome.hub} thread={chrome.thread} everything connection={connection} refreshKey={refreshKey} canAsk={canAsk} onOpenArtifact={chrome.onOpenArtifact} onOpenThread={chrome.onOpenThread} onMake={chrome.onMake} onSnapshot={chrome.onSnapshot} />}
+      {chrome && view === "everything" && <Library hub={chrome.hub} connection={connection} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} onOpenThread={chrome.onOpenThread} />}
       {chrome && chrome.thread === null && view === "conversation" && (
         <div className="no-thread">
           <p>No thread is open.</p>
@@ -526,7 +594,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
         </div>
       )}
       {/* The conversation stays in the page while another view is shown, so a half-typed prompt is still there on return. */}
-      <div className="split" hidden={view !== "conversation" || (chrome !== undefined && chrome.thread === null)}>
+      <div className="split" data-front={frontPanel(panels.current.order)} hidden={view !== "conversation" || (chrome !== undefined && chrome.thread === null)}>
         <div className="chat">
           <Timeline
             items={app?.timeline ?? []}
@@ -534,6 +602,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
             tools={tools}
             permissions={permissions}
             onPermission={connection.answerPermission}
+            answering={isPending(ui, "permission")}
             onOpenFile={openFile}
             fileIndex={fileIndex}
             cwd={cwd}
@@ -542,9 +611,9 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
           />
           <Composer canSend={canPrompt(ui)} canQueue={canQueue(ui)} queue={app?.queue ?? NO_QUEUE} queuePaused={app?.queuePaused ?? false} onUnqueue={connection.unqueuePrompt} onResumeQueue={connection.resumeQueue} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} focusSignal={focusSignal} settings={<ComposerSettings ui={ui} connection={connection} busy={busy} chrome={chrome} />} />
         </div>
-        {reader.visible && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} onAskPi={askPi} cwd={cwd} />}
+        {readerShown && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} onAskPi={askPi} cwd={cwd} changeSignal={fileChanges} />}
         {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} turn={app.timeline.filter((item) => item.kind === "user").length} onStatus={setDockStatus} />}
-        {chrome?.thread && chrome.contextShown && app !== null && <ContextDock key={chrome.thread.id} hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} canAsk={canPrompt(ui) && !busy} onClose={chrome.onToggleContext} />}
+        {contextShown && chrome?.thread && app !== null && <ContextDock key={chrome.thread.id} hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} canAsk={canAsk} onClose={chrome.onToggleContext} />}
       </div>
       {quickOpen && <QuickOpen files={files} onPick={(path) => openFile({ path })} onClose={() => setQuickOpen(false)} />}
     </div>

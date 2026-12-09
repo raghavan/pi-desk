@@ -61,7 +61,10 @@ export interface FolderList {
   folders: string[];
   /** Those of `folders` that may be read but not changed. Absent means none. */
   readOnly?: string[];
-  /** Where the list itself is kept. No file tool may touch it, whatever was added. */
+  /**
+   * Where the list itself is kept, then the places inside the added folders that stay closed (a knowledge
+   * base folder's `traces`). No file tool may touch them, whatever was added.
+   */
   sealed: string[];
 }
 
@@ -75,6 +78,10 @@ export function readFolderList(file: string | undefined, sessionId: string, home
     const record = data as Record<string, unknown>;
     // The list belongs to one session. During a switch the file may still describe the previous one.
     if (record["sessionId"] !== sessionId || !Array.isArray(record["folders"])) return { folders: [], readOnly: [], sealed };
+    // Closed places that cannot be read are a damaged file: which parts of the folders are closed is then unknown, so none is given.
+    const places: unknown = record["sealed"] ?? [];
+    if (!Array.isArray(places) || places.some((place) => typeof place !== "string" || place === "")) return { folders: [], readOnly: [], sealed };
+    sealed.push(...(places as string[]));
     const folders: string[] = [];
     for (const entry of record["folders"].slice(0, MAX_FOLDERS)) {
       const checked = typeof entry === "string" ? checkFolder(entry, home) : null;
@@ -93,9 +100,9 @@ export function readFolderList(file: string | undefined, sessionId: string, home
 }
 
 /** Replace the list in one step (write beside it, then rename), so the gate never reads half a file. */
-export function writeFolderList(file: string, sessionId: string, folders: readonly string[], readOnly: readonly string[] = []): void {
+export function writeFolderList(file: string, sessionId: string, folders: readonly string[], readOnly: readonly string[] = [], sealed: readonly string[] = []): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const next = `${file}.next`;
-  writeFileSync(next, `${JSON.stringify(readOnly.length === 0 ? { sessionId, folders } : { sessionId, folders, readOnly })}\n`, { mode: 0o600 });
+  writeFileSync(next, `${JSON.stringify({ sessionId, folders, ...(readOnly.length === 0 ? {} : { readOnly }), ...(sealed.length === 0 ? {} : { sealed }) })}\n`, { mode: 0o600 });
   renameSync(next, file);
 }

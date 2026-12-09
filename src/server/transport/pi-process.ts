@@ -16,7 +16,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 import { parsePiLine } from "../../shared/pi-records.ts";
 import type { PiRecord, RpcCommand, RpcExtensionUIResponse, RpcResponse } from "../../shared/pi-records.ts";
-import { createJsonlFramer, serializeJsonLine } from "./jsonl.ts";
+import { DEFAULT_MAX_LINE_CHARS, createJsonlFramer, serializeJsonLine } from "./jsonl.ts";
 
 /** The subset of `ChildProcess` we use. Tests substitute a fake. */
 export interface ChildLike {
@@ -48,6 +48,8 @@ export interface PiProcessOptions {
   exitGraceMs?: number;
   /** How much of stderr to keep for crash reports. */
   stderrTailChars?: number;
+  /** The largest record read from Pi; a larger one is dropped and reported as malformed (`OVERSIZED_RECORD`). Tests lower it. */
+  maxRecordChars?: number;
 }
 
 export interface PiExitInfo {
@@ -118,6 +120,9 @@ interface Pending {
   timer: NodeJS.Timeout;
 }
 
+/** How the report of a record that was too large to read begins (a "malformed" record's `reason`). */
+export const OVERSIZED_RECORD = "record exceeded the size limit";
+
 /** After 'exit', how long to wait for stdout to finish before giving up on it. */
 const STDOUT_DRAIN_CAP_MS = 500;
 
@@ -143,6 +148,7 @@ export class PiProcess {
       defaultTimeoutMs: 30_000,
       shutdownGraceMs: 3_000,
       stderrTailChars: 8_000,
+      maxRecordChars: DEFAULT_MAX_LINE_CHARS,
       ...options,
       exitGraceMs: options.exitGraceMs ?? options.shutdownGraceMs ?? 10_000,
     };
@@ -171,11 +177,12 @@ export class PiProcess {
     this.child = child;
 
     const framer = createJsonlFramer({
+      maxLineChars: this.options.maxRecordChars,
       onLine: (line) => {
         if (line.trim() !== "") this.dispatch(parsePiLine(line));
       },
       onOverflow: (chars) =>
-        this.dispatch({ kind: "malformed", reason: `record exceeded the size limit (${chars} chars dropped)`, sample: "" }),
+        this.dispatch({ kind: "malformed", reason: `${OVERSIZED_RECORD} (${chars} chars dropped)`, sample: "" }),
     });
 
     // 'exit' can fire before the last stdout bytes are read. To deliver every

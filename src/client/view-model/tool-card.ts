@@ -8,6 +8,7 @@ import { DEFAULT_CHOICES } from "../../shared/permission-wire.ts";
 import type { GateDecision, PermissionChoice } from "../../shared/permission-wire.ts";
 import type { AssistantStatus, PermissionRequest, ToolRun } from "../../shared/state/app-state.ts";
 import { splitLines } from "./diff.ts";
+import { isRecord } from "../../shared/is-record.ts";
 
 // ---- status ---------------------------------------------------------------
 
@@ -327,8 +328,4 @@ function str(value: unknown): string {
 
 function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

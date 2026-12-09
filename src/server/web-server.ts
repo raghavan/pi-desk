@@ -8,8 +8,11 @@
  *     makes its own domain name resolve to 127.0.0.1.
  *  3. Check `Origin` on the WebSocket upgrade — defeats a hostile page in your
  *     browser opening a socket to us (browsers always send the true Origin).
- *  4. A random per-launch token, exchanged once for an HttpOnly cookie —
- *     keeps out other local users and processes that cannot see your terminal.
+ *  4. A random per-launch token in the link, exchanged once for an HttpOnly
+ *     cookie that holds a different random value — keeps out other local
+ *     users and processes that cannot see your terminal. The link works one
+ *     time: what the terminal, the address bar or the browser's history saw
+ *     opens nothing afterwards.
  *
  * Two routes carry image bytes, so that they never ride in the state or on the
  * socket (see `shared/images.ts`):
@@ -27,6 +30,7 @@ import { extname, join, normalize, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 import type { WebSocket } from "ws";
+import { SERVER_PORT_ENV } from "../pi-extension/sandbox.ts";
 import { MAX_IMAGE_BYTES, isBlobId } from "../shared/images.ts";
 import { parseClientMsg } from "../shared/protocol.ts";
 import type { ClientMsg, ServerMsg } from "../shared/protocol.ts";
@@ -77,9 +81,19 @@ export interface RunningWebServer {
   /** The link to open, including the one-time token. */
   url: string;
   port: number;
+  /** The token in the link. Spent by the first request that offers it. */
   token: string;
+  /** The value of the session cookie (`pidesk_<port>`) the link is exchanged for. Never part of any address. */
+  session: string;
   close(): Promise<void>;
 }
+
+/** What a second browser sees when it follows the link: the link signs in one browser, once. */
+const LINK_USED =
+  "Pi Desk: this link was already used, in another browser or window. It works once. Go back to that window, or quit Pi Desk and start it again for a new link.";
+
+const NOT_SIGNED_IN =
+  "Pi Desk: this browser is not signed in. Open the link printed in the terminal where the server is running. The link works once: if it was already used, go back to the window it opened, or quit Pi Desk and start it again for a new link.";
 
 type Middleware = (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
 
@@ -100,6 +114,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const blobs = options.blobs ?? options.agent?.blobs;
   if (!blobs) throw new Error("startWebServer needs an agent or a blob store.");
   const token = options.token ?? randomBytes(24).toString("base64url");
+  const session = randomBytes(24).toString("base64url");
+  let tokenSpent = false;
   const server = createServer();
 
   await new Promise<void>((resolve, reject) => {
@@ -117,7 +133,9 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
 
   const hostAllowed = (req: IncomingMessage) => allowedHosts.has(req.headers.host ?? "");
-  const hasSession = (req: IncomingMessage) => safeEqual(readCookie(req, cookieName), token);
+  const hasSession = (req: IncomingMessage) => safeEqual(readCookie(req, cookieName), session);
+  // Commands run without asking are kept from this port (`sandbox.ts`); every Pi started from here on inherits it.
+  process.env[SERVER_PORT_ENV] = String(port);
 
   const vite = options.dev ? await createViteMiddleware(server) : null;
 
@@ -144,15 +162,21 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
 
     // One-time token exchange: /?t=<token> sets the cookie and redirects to a
     // clean URL, so the token does not linger in the address bar or history.
+    // The cookie holds the session value, not the token, and the token is
+    // spent: the link opens the server once. A browser that is already signed
+    // in and follows the link again is simply sent on.
     const offered = url.searchParams.get("t");
     if (offered !== null) {
-      if (!safeEqual(offered, token)) return void sendText(res, 403, "Forbidden: wrong or expired link.");
-      res.setHeader("Set-Cookie", `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/`);
+      if (!hasSession(req)) {
+        if (tokenSpent || !safeEqual(offered, token)) return void sendText(res, 403, tokenSpent && safeEqual(offered, token) ? LINK_USED : "Forbidden: wrong or expired link.");
+        tokenSpent = true;
+        res.setHeader("Set-Cookie", `${cookieName}=${session}; HttpOnly; SameSite=Strict; Path=/`);
+      }
       res.writeHead(302, { Location: "/" });
       return void res.end();
     }
     if (!hasSession(req)) {
-      return void sendText(res, 401, "Pi Desk: open the link printed in the terminal where the server is running.");
+      return void sendText(res, 401, NOT_SIGNED_IN);
     }
 
     if (url.pathname === "/prefs") return void sendJson(res, 200, options.prefsFile ? readUiPrefs(options.prefsFile) : {});
@@ -182,7 +206,9 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     url: `http://${BIND_HOST}:${port}/?t=${token}`,
     port,
     token,
+    session,
     async close() {
+      if (process.env[SERVER_PORT_ENV] === String(port)) delete process.env[SERVER_PORT_ENV];
       for (const ws of wss.clients) ws.terminate();
       wss.close();
       server.closeAllConnections();
@@ -624,6 +650,8 @@ function serveStatic(clientDir: string, pathname: string, res: ServerResponse): 
   if (extname(file) === ".html") {
     res.setHeader(
       "Content-Security-Policy",
+      // Peer connections (WebRTC) are not something a policy here can close: browsers do not know a directive
+      // for it. In the Mac app they are closed by a switch (`force-webrtc-ip-handling-policy` in `app/guards.ts`).
       "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
     );
   }
@@ -691,7 +719,9 @@ function serveBlob(blobs: BlobStore, id: string, req: IncomingMessage, res: Serv
  * only what is written in the file itself. `sandbox allow-scripts` gives it an
  * origin of its own, so it cannot read this server's cookie, call it, or touch
  * the app that frames it; `default-src 'none'` means it loads nothing from
- * anywhere, this server included, and has no way to send anything out.
+ * anywhere, this server included, and has no way to send anything out
+ * over HTTP. (A peer connection is closed by the Mac app's own switch, see
+ * `app/guards.ts`; no policy directive for it exists in browsers.)
  */
 const KB_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
 const KB_FILE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";

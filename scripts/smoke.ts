@@ -12,7 +12,7 @@
  *   5. the permission gate, with the real model asking for real tools:
  *        - a file write is held until answered; "deny" means no file appears
  *        - "allow once" lets exactly that write happen
- *        - a read outside the project is blocked without a question
+ *        - a read outside the project asks whether to add the folder; "deny" means nothing is read
  *        - a command is shown in full before it runs; this script allows it
  *          only if it is exactly `echo smoke-test`
  *        - "allow for the session" covers the next file change without asking
@@ -21,6 +21,7 @@
  *   6. usage figures, a new session (with no grants carried over), the session
  *      list, switching back, and changing the thinking level
  *
+ * Uses the model Pi starts with; `SMOKE_MODEL=provider/id npm run smoke` picks another.
  * Makes a handful of small model calls. Uses a temporary project folder and a
  * temporary session folder, so nothing is added to your real Pi sessions.
  */
@@ -77,7 +78,7 @@ let answer: (request: PermissionRequest) => PermissionChoice | null = () => "den
 const asked: PermissionRequest[] = [];
 const waiters: Array<() => void> = [];
 const ws = new WebSocket(`ws://127.0.0.1:${web.port}/ws`, {
-  headers: { Origin: `http://127.0.0.1:${web.port}`, Cookie: `pidesk_${web.port}=${web.token}` },
+  headers: { Origin: `http://127.0.0.1:${web.port}`, Cookie: `pidesk_${web.port}=${web.session}` },
 });
 ws.on("message", (data) => {
   const msg = JSON.parse(data.toString()) as ServerMsg;
@@ -107,8 +108,6 @@ let req = 0;
 const send = (msg: Record<string, unknown>) => ws.send(JSON.stringify({ reqId: `s${++req}`, ...msg } as ClientMsg));
 const lastAssistant = (s: AppState) => s.timeline.filter((it): it is AssistantItem => it.kind === "assistant").at(-1);
 const textOf = (item: AssistantItem | undefined) => (item?.blocks ?? []).map((b) => (b.type === "text" ? b.text : "")).join("");
-const settled = (count: number) => (s: AppState) =>
-  s.run.phase === "idle" && s.timeline.filter((it) => it.kind === "assistant" && it.status !== "streaming").length >= count;
 /** A PNG filled with one colour, written by hand (signature, header, one compressed block of pixels, end). */
 function solidPng(width: number, height: number, rgb: readonly [number, number, number]): Buffer {
   const chunk = (type: string, data: Buffer) => {
@@ -137,9 +136,23 @@ try {
   let s = await until("agent ready", (st) => st.agent.phase === "ready");
   check("agent starts and reports its model", s.session?.model !== undefined, `${s.session?.model?.provider}/${s.session?.model?.id}`);
 
+  // Another model for this check, as `provider/id`: for when the usual one is out of quota.
+  // A new session starts on Pi's usual model again, so this is called after each one.
+  const wanted = process.env["SMOKE_MODEL"];
+  const useWantedModel = async () => {
+    if (!wanted) return;
+    const slash = wanted.indexOf("/");
+    send({ kind: "set_model", provider: wanted.slice(0, slash), modelId: wanted.slice(slash + 1) });
+    s = await until(`the model to become ${wanted}`, (st) => `${st.session?.model?.provider}/${st.session?.model?.id}` === wanted, 15_000);
+  };
+  await useWantedModel();
+
   // 1. round trip, with a tool call in the middle
   send({ kind: "prompt", text: "Use the read tool on notes.txt, then reply with just its second line." });
-  s = await until("first reply", (st) => st.run.phase === "idle" && lastAssistant(st)?.status === "complete" && textOf(lastAssistant(st)) !== "");
+  // A reply that is an error ends the check here, with the provider's words, instead of waiting out the clock.
+  s = await until("first reply", (st) => st.run.phase === "idle" && (lastAssistant(st)?.status === "error" || (lastAssistant(st)?.status === "complete" && textOf(lastAssistant(st)) !== "")));
+  const failed = lastAssistant(s);
+  if (failed?.status === "error") throw new Error(`the model did not answer: ${failed.errorMessage ?? "no reason given"}. Nothing else was checked. Try another model: SMOKE_MODEL=provider/id npm run smoke`);
   const reads = () => Object.values(state?.tools ?? {}).filter((t) => t.name === "read");
   check("prompt streams back and the run settles", deltas > 0 && /kumquat/i.test(textOf(lastAssistant(s))), `${deltas} deltas, reply "${textOf(lastAssistant(s)).trim()}"`);
   check("the read tool ran and its result reached the UI state", reads()[0]?.status === "done" && reads()[0]?.output.includes("kumquat") === true, `${reads().length} read call(s), status ${reads()[0]?.status}`);
@@ -193,11 +206,12 @@ try {
 
   questions = asked.length;
   await ask("Use the read tool on /etc/hosts and tell me its first line.");
-  const outside = runsOf("read").filter((t) => t.permission === "blocked").at(-1);
+  const outside = runsOf("read").at(-1);
+  const outsideAsked = asked.slice(questions);
   check(
-    "a read outside the project is blocked without a question",
-    asked.length === questions && outside?.status === "error" && outside.output.includes("outside it") && !outside.output.includes("localhost"),
-    `${asked.length - questions} question(s), tool ${outside?.status}/${outside?.permission}`,
+    "a read outside the project asks to add the folder, and 'deny' means nothing is read",
+    outsideAsked.length >= 1 && outsideAsked.every((r) => r.kind === "folder" && r.choices?.includes("once") !== true) && outside?.status === "error" && outside.permission === "denied" && !outside.output.includes("localhost"),
+    `${outsideAsked.length} question(s) of kind ${outsideAsked.map((r) => r.kind).join()}, tool ${outside?.status}/${outside?.permission}`,
   );
 
   // Allow a command only if it is exactly the one this script asked for.
@@ -284,17 +298,25 @@ try {
   s = await until("usage figures", (st) => st.usage !== null && st.usage.tokens.total > 0);
   check("token and context figures arrive from Pi", s.usage !== null && s.usage.tokens.total > 0 && (s.usage.context?.window ?? 0) > 0, `${s.usage?.tokens.total} tokens, context ${s.usage?.context?.percent ?? "?"}% of ${s.usage?.context?.window}`);
 
+  // A command allowed "for the session" runs again without a question in this session...
+  answer = (request) => (request.kind === "command" && request.command === "echo grant-test" ? "session" : "deny");
+  await ask("Use the bash tool to run exactly this command and nothing else: echo grant-test");
+  questions = asked.length;
+  await ask("Use the bash tool to run exactly that same command once more: echo grant-test");
+  check("a command allowed for the session is not asked about again", asked.length === questions && runsOf("bash").at(-1)?.status === "done", `${asked.length - questions} question(s), tool ${runsOf("bash").at(-1)?.status}/${runsOf("bash").at(-1)?.permission}`);
+
   const firstSession = s.session?.sessionFile ?? "";
   const itemsInFirst = s.timeline.length;
   send({ kind: "new_session" });
   s = await until("a new session", (st) => st.session?.sessionFile !== firstSession && st.timeline.length === 0 && st.run.phase === "idle");
   check("a new session starts empty, with nothing granted", s.timeline.length === 0 && Object.keys(s.tools).length === 0 && s.session?.sessionFile !== firstSession, `session ${s.session?.sessionId?.slice(0, 8)}`);
 
-  // The grant from the first session ("allow file changes for the session") must not carry over.
+  await useWantedModel();
+  // ...and the grant from the first session must not carry over.
   answer = () => "deny";
   questions = asked.length;
-  await ask("Use the write tool to create fourth.txt containing exactly: no");
-  check("a session grant does not carry over to another session", asked.length === questions + 1 && !existsSync(join(projectDir, "fourth.txt")), `${asked.length - questions} question(s) asked`);
+  await ask("Use the bash tool to run exactly this command and nothing else: echo grant-test");
+  check("a session grant does not carry over to another session", asked.length >= questions + 1 && asked.at(-1)?.command === "echo grant-test" && runsOf("bash").at(-1)?.permission === "denied", `${asked.length - questions} question(s) asked, tool ${runsOf("bash").at(-1)?.status}/${runsOf("bash").at(-1)?.permission}, reply "${textOf(lastAssistant(state!)).trim().slice(0, 80)}"`);
 
   const sessions = await agent.listSessions();
   check("both sessions are listed for this project, the current one marked", sessions.length === 2 && sessions.filter((x) => x.current).length === 1 && sessions.some((x) => x.path === firstSession), `${sessions.length} session(s)`);
@@ -314,7 +336,7 @@ try {
     console.log("SKIP  image prompt  — the current model does not take images");
   } else {
     const picture = solidPng(96, 96, [255, 0, 0]);
-    const here = { Origin: `http://127.0.0.1:${web.port}`, Cookie: `pidesk_${web.port}=${web.token}` };
+    const here = { Origin: `http://127.0.0.1:${web.port}`, Cookie: `pidesk_${web.port}=${web.session}` };
     const uploaded = await fetch(`http://127.0.0.1:${web.port}/upload`, { method: "POST", body: new Uint8Array(picture), headers: here });
     const image = (await uploaded.json()) as ImageRef;
     const items = s.timeline.length;
@@ -331,15 +353,17 @@ try {
     );
   }
 
-  // 8. A folder added in the middle of the conversation: blocked before, readable after, and Pi is told.
+  // 8. A folder added in the middle of the conversation: asked about before, readable after, and Pi is told.
   {
     const wordFile = join(extraDir, "word.txt");
-    const blockedReads = () => Object.values(state!.tools).filter((t) => t.name === "read" && t.permission === "blocked").length;
+    const deniedReads = () => Object.values(state!.tools).filter((t) => t.name === "read" && t.permission === "denied").length;
+    const folderQuestions = (from: number) => asked.slice(from).filter((r) => r.kind === "folder" && r.folder !== undefined && extraDir.startsWith(r.folder)).length;
     answer = () => "deny";
     questions = asked.length;
-    const blockedBefore = blockedReads();
+    const deniedBefore = deniedReads();
     await ask(`Use the read tool on ${wordFile} and tell me the word in it. If the tool refuses, say REFUSED and do nothing else.`);
-    check("a file in a folder that is not added is blocked without a question", blockedReads() === blockedBefore + 1 && asked.length === questions, `${blockedReads() - blockedBefore} blocked read(s), ${asked.length - questions} question(s)`);
+    check("a file in a folder that is not added: the user is asked to add the folder, and 'deny' keeps it closed", deniedReads() === deniedBefore + 1 && folderQuestions(questions) === 1 && asked.length === questions + 1 && !/persimmon/i.test(textOf(lastAssistant(state!))), `${deniedReads() - deniedBefore} denied read(s), ${asked.length - questions} question(s)`);
+    questions = asked.length;
 
     send({ kind: "add_folder", path: extraDir });
     s = await until("the folder to be added", (st) => st.folders.includes(extraDir));
@@ -349,15 +373,20 @@ try {
     const told = s.timeline.filter((it) => it.kind === "user").at(-1);
     check(
       "once the folder is added, Pi reads there without a question, and was told about it",
-      /persimmon/i.test(textOf(lastAssistant(s))) && asked.length === questions && told?.kind === "user" && told.text.startsWith("[Folders added to this conversation: "),
-      `reply "${textOf(lastAssistant(s)).trim().slice(0, 40)}", ${asked.length - questions} question(s)`,
+      /persimmon/i.test(textOf(lastAssistant(s))) && asked.length === questions && told?.kind === "user" && (told.note ?? "").startsWith("[Folders added to this conversation: ") && !told.text.startsWith("["),
+      `reply "${textOf(lastAssistant(s)).trim().slice(0, 40)}", ${asked.length - questions} question(s), note ${JSON.stringify((told?.kind === "user" ? told.note : undefined)?.slice(0, 50))}`,
     );
 
     send({ kind: "remove_folder", path: extraDir });
     s = await until("the folder to be removed", (st) => st.folders.length === 0);
-    const blockedAfter = blockedReads();
+    const deniedAfter = deniedReads();
     await ask(`Read ${wordFile} once more with the read tool. If the tool refuses, say REFUSED and do nothing else.`);
-    check("once the folder is removed, the same read is blocked again", blockedReads() === blockedAfter + 1 && asked.length === questions, `${blockedReads() - blockedAfter} blocked read(s)`);
+    check("once the folder is removed, the same read is asked about and refused again", deniedReads() === deniedAfter + 1 && folderQuestions(questions) === 1, `${deniedReads() - deniedAfter} denied read(s), ${asked.length - questions} question(s)`);
+
+    // Answering "allow folder" adds the folder and lets that same call through.
+    answer = (request) => (request.kind === "folder" ? "folder" : "deny");
+    await ask(`Read ${wordFile} with the read tool one last time and reply with only the word in it.`);
+    check("answering 'allow folder' adds the folder and the read goes through", /persimmon/i.test(textOf(lastAssistant(state!))) && state!.folders.some((f) => extraDir.startsWith(f)), `reply "${textOf(lastAssistant(state!)).trim().slice(0, 40)}", folders ${state!.folders.length}`);
   }
 } catch (err) {
   check((err as Error).message, false);

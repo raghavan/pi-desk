@@ -36,7 +36,7 @@ import type { AppAction, AppState, QueuedMessage, SessionInfo, SessionUsage } fr
 import type { PiLaunch } from "./pi-launch.ts";
 import { listStoredSessions } from "./session-list.ts";
 import type { StoredSession } from "./session-list.ts";
-import { PiProcess } from "./transport/pi-process.ts";
+import { OVERSIZED_RECORD, PiProcess } from "./transport/pi-process.ts";
 import type { PiExitInfo, SpawnFn } from "./transport/pi-process.ts";
 
 export interface AgentHostOptions {
@@ -49,6 +49,8 @@ export interface AgentHostOptions {
   /** How long Pi may take to answer its first command after spawning. */
   startupTimeoutMs?: number;
   shutdownGraceMs?: number;
+  /** The largest record read from Pi (see `PiProcessOptions.maxRecordChars`). Tests lower it. */
+  maxRecordChars?: number;
   /** How long to wait for the permission gate to announce itself after Pi answers. */
   gateTimeoutMs?: number;
   /** Lists the sessions stored for a folder. Tests substitute a fake; the default asks Pi's SDK. */
@@ -61,8 +63,10 @@ export interface AgentHostOptions {
   folderDialog?: boolean;
   /** The file through which the permission gate learns the added folders (see `folder-list.ts`). Without it, folders cannot be added. */
   foldersFile?: string;
-  /** Remembers each session's folders between runs. Without it they last as long as this process. */
-  /** `readOnly`: of `folders`, any just added that the user allowed for reading only. */
+  /**
+   * Remembers each session's folders between runs. Without it they last as long as this process.
+   * `readOnly`: of `folders`, any just added that the user allowed for reading only.
+   */
   folderStore?: { load(sessionId: string): string[]; save(sessionId: string, folders: readonly string[], readOnly?: readonly string[]): void };
   /**
    * Which of these added folders may be read but not changed, asked each time the list is written for the gate.
@@ -70,11 +74,10 @@ export interface AgentHostOptions {
    */
   readOnlyFolders?: (folders: readonly string[]) => readonly string[];
   /**
-   * The user approved a folder question from the gate: give the conversation `path` with `access`, and have the
-   * gate's file say so before this returns. Throws when the folder cannot be added. Without it the folder is added
-   * as an ordinary added folder (`addFolder`), which knows no read-only.
+   * Places inside the added folders that no tool may open all the same (a knowledge base project's `traces`),
+   * asked each time the list is written for the gate. Default: none.
    */
-  grantFolder?: (path: string, access: "read" | "write") => void;
+  sealedFolders?: () => readonly string[];
   /** Told the new list whenever it changes (the reader lists the folders' files). */
   onFolders?: (folders: readonly string[]) => void;
   /**
@@ -112,6 +115,18 @@ export class AgentHost {
   private state: AppState;
   private seq = 0;
   private pi: PiProcess | null = null;
+  /**
+   * Resolves when every Pi this host has let go of is gone, null when none is on its way out. `this.pi` is
+   * cleared the moment a Pi is told to stop, but the process takes a while to leave, and a new one must not be
+   * started beside it: two on one session file would corrupt it.
+   */
+  private stopping: Promise<void> | null = null;
+  /** `stop()` was called: this host starts nothing any more. */
+  private stopped = false;
+  /** The restart going on, so that Restart pressed twice is one restart. */
+  private restarting: Promise<void> | null = null;
+  /** Since it was started, Pi sent a record larger than is read (see `jsonl.ts`), which was dropped. */
+  private oversized = false;
   /** Bumped per spawned process, so late callbacks from an old one are ignored. */
   private generation = 0;
   /** Has the current process's permission gate announced itself? */
@@ -165,9 +180,14 @@ export class AgentHost {
 
   /** Spawn Pi and load the session. Resolves when the agent is ready or has failed. */
   async start(): Promise<void> {
-    if (this.pi?.isRunning) return;
+    if (this.stopped || this.pi?.isRunning) return;
+    if (this.state.agent.phase !== "starting") this.dispatch({ type: "agent_status", status: { phase: "starting" } });
+    // Not beside a Pi that is still leaving (a restart, or one that hung at start-up and is being killed).
+    while (this.stopping) await this.stopping;
+    // While that was waited for, the host may have been stopped, or another call may have started Pi.
+    if (this.stopped || this.pi?.isRunning) return;
     const generation = ++this.generation;
-    this.dispatch({ type: "agent_status", status: { phase: "starting" } });
+    this.oversized = false;
 
     let launch: PiLaunch;
     try {
@@ -194,6 +214,7 @@ export class AgentHost {
         cwd: this.options.projectDir,
         ...(this.options.spawn ? { spawn: this.options.spawn } : {}),
         ...(this.options.shutdownGraceMs !== undefined ? { shutdownGraceMs: this.options.shutdownGraceMs } : {}),
+        ...(this.options.maxRecordChars !== undefined ? { maxRecordChars: this.options.maxRecordChars } : {}),
       },
       {
         onRecord: (record) => {
@@ -230,25 +251,57 @@ export class AgentHost {
       if (pi.isRunning) {
         this.generation++; // silence this process's callbacks from here on
         this.pi = null;
+        // An answer that was too large to read never arrives, so start-up would time out. Say what happened instead.
+        const why =
+          this.oversized
+            ? "Pi sent a record larger than Pi Desk reads in one piece, so its answer was lost. Most likely this conversation, with its images, has grown too large to load. Start a new thread."
+            : (err as Error).message;
         this.dispatch({
           type: "agent_status",
-          status: { phase: "crashed", code: null, signal: null, detail: `Pi did not start: ${(err as Error).message}`, stderrTail: "" },
+          status: { phase: "crashed", code: null, signal: null, detail: `Pi did not start: ${why}`, stderrTail: "" },
         });
-        void pi.stop();
+        this.letGo(pi); // still alive: nothing is started until it is gone
       }
     }
   }
 
-  /** Stop the current process (if any) and start a new one, resuming the same session. */
-  async restart(): Promise<void> {
-    await this.stopProcess();
-    await this.start();
+  /**
+   * Stop the current process (if any) and start a new one, resuming the same session. One at a time: asked
+   * again while a restart is going on, this returns that restart.
+   */
+  restart(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    if (this.restarting) return this.restarting;
+    const restarting = (async () => {
+      const gone = this.stopProcess();
+      // Shown at once: the old Pi may take a while to leave, and nothing can be asked of it meanwhile.
+      this.dispatch({ type: "agent_status", status: { phase: "starting" } });
+      await gone;
+      await this.start();
+    })().finally(() => {
+      if (this.restarting === restarting) this.restarting = null;
+    });
+    this.restarting = restarting;
+    return restarting;
   }
 
-  /** Shut down for good (server exit). */
+  /**
+   * Shut down for good (server exit, or the thread is put to sleep). Resolves when every Pi this host started
+   * is gone, also one that hung at start-up. Nothing is started after this, not even by a restart that was waiting.
+   */
   async stop(): Promise<void> {
+    this.stopped = true;
     await this.stopProcess();
     this.dispatch({ type: "agent_status", status: { phase: "stopped" } });
+  }
+
+  /**
+   * Would stopping Pi now lose something? True while a prompt is on its way to Pi, a run is going on, a question
+   * waits for an answer, or messages wait in the queue (which is kept here, not on disk).
+   */
+  isBusy(): boolean {
+    if (this.awaitingRun || this.state.queue.length > 0) return true;
+    return this.state.agent.phase === "ready" && (this.state.run.phase !== "idle" || this.state.permissions.length > 0);
   }
 
   // ---- intents from the browser ---------------------------------------------
@@ -484,7 +537,6 @@ export class AgentHost {
 
   // ---- internals ----------------------------------------------------------
 
-  /** Pi, and only while it is doing nothing: sessions and models are not changed under a running turn. */
   /** Show a line in the conversation that is not from Pi (for example why a folder could not be added). */
   notice(level: "info" | "warning" | "error", text: string): void {
     this.dispatch({ type: "notice", level, text });
@@ -580,7 +632,7 @@ export class AgentHost {
   private setFolders(sessionId: string, folders: string[], readOnly: readonly string[] = []): void {
     // The store first: who decides what is read-only (a thread) must know the folder before the gate's file is written.
     this.options.folderStore?.save(sessionId, folders, readOnly);
-    if (this.options.foldersFile !== undefined) writeFolderList(this.options.foldersFile, sessionId, folders, this.readOnlyAmong(folders));
+    if (this.options.foldersFile !== undefined) this.writeGateList(this.options.foldersFile, sessionId, folders);
     this.dispatch({ type: "folders_changed", folders });
     this.options.onFolders?.(folders);
   }
@@ -600,7 +652,7 @@ export class AgentHost {
       this.foldersTold = "";
       this.memoryTold = "";
     }
-    writeFolderList(this.options.foldersFile, sessionId, folders, this.readOnlyAmong(folders));
+    this.writeGateList(this.options.foldersFile, sessionId, folders);
     if (JSON.stringify(folders) !== JSON.stringify(this.state.folders)) this.dispatch({ type: "folders_changed", folders });
     this.options.onFolders?.(folders);
   }
@@ -620,6 +672,15 @@ export class AgentHost {
     return folders.filter((folder) => closed.includes(folder));
   }
 
+  /**
+   * The list as the gate reads it: the folders, which of them are read-only, and the places inside them that stay
+   * closed. `writeFolderList` is the gate's own (`folder-list.ts`).
+   */
+  private writeGateList(file: string, sessionId: string, folders: readonly string[]): void {
+    writeFolderList(file, sessionId, folders, this.readOnlyAmong(folders), [...(this.options.sealedFolders?.() ?? [])]);
+  }
+
+  /** Pi, and only while it is doing nothing: sessions and models are not changed under a running turn. */
   private idlePi(): PiProcess {
     const pi = this.readyPi();
     if (this.state.run.phase !== "idle") throw new HostError("Pi is working. Stop it, or wait until it is done.");
@@ -631,6 +692,7 @@ export class AgentHost {
     this.setQueue([], false); // what was waiting was meant for the conversation that is left
     const rpcState = await pi.request({ type: "get_state" });
     const { messages } = await pi.request({ type: "get_messages" });
+    if (pi !== this.pi) return; // answered by a process that has since been replaced
     this.dispatch({ type: "history_loaded", messages: this.blobs.externalize(messages), isStreaming: rpcState.isStreaming });
     this.dispatch({ type: "agent_status", status: { phase: "ready" }, session: toSessionInfo(rpcState) });
     this.restoreFolders();
@@ -639,7 +701,10 @@ export class AgentHost {
 
   /** Model or thinking level changed: the conversation stays, the session line in the header changes. */
   private async refreshSession(pi: PiProcess): Promise<void> {
-    this.dispatch({ type: "agent_status", status: { phase: "ready" }, session: toSessionInfo(await pi.request({ type: "get_state" })) });
+    const rpcState = await pi.request({ type: "get_state" });
+    // An old Pi's late answer must not say "ready" for a process that is stopped, or still starting.
+    if (pi !== this.pi || this.state.agent.phase !== "ready") return;
+    this.dispatch({ type: "agent_status", status: { phase: "ready" }, session: toSessionInfo(rpcState) });
     await this.refreshUsage(); // the context window is the model's
   }
 
@@ -666,13 +731,23 @@ export class AgentHost {
     return this.pi;
   }
 
-  private async stopProcess(): Promise<void> {
+  /** Let go of the current process. Resolves when it, and any let go of earlier, is gone. */
+  private stopProcess(): Promise<void> {
     const pi = this.pi;
     this.pi = null;
     this.awaitingRun = false;
     this.setQueue(this.state.queue, true); // nothing is sent to a new process unasked
     this.generation++; // its exit is expected: do not report it as a crash
-    if (pi?.isRunning) await pi.stop();
+    if (pi?.isRunning) this.letGo(pi);
+    return this.stopping ?? Promise.resolve();
+  }
+
+  /** Stop a process this host no longer speaks to, and remember that it is on its way out until it is gone. */
+  private letGo(pi: PiProcess): void {
+    const gone: Promise<void> = Promise.allSettled([this.stopping, pi.stop()]).then(() => {
+      if (this.stopping === gone) this.stopping = null;
+    });
+    this.stopping = gone;
   }
 
   private onRecord(pi: PiProcess, record: PiRecord): void {
@@ -689,6 +764,7 @@ export class AgentHost {
         this.dispatch({ type: "pi_unknown", eventType: record.type });
         return;
       case "malformed":
+        if (record.reason.startsWith(OVERSIZED_RECORD)) this.oversized = true;
         this.dispatch({ type: "pi_malformed", reason: record.reason, sample: record.sample });
         return;
       case "response":

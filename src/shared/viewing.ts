@@ -28,16 +28,22 @@ export interface Viewing {
 
 /** Longer selections are cut: the path and lines let Pi read the rest itself. */
 export const MAX_SELECTION_CHARS = 4000;
-/** Four backticks, so a selection containing an ordinary ``` fence cannot end the block early. */
-const FENCE = "````";
+/**
+ * At least four backticks, so a selection containing an ordinary ``` fence cannot end the block early; and
+ * always longer than the longest run of backticks in the selection, so no line of it can be taken for the end.
+ */
+const MIN_FENCE = 4;
+const FENCE_LINE = /^`{4,}$/;
+const fenceFor = (text: string): string => "`".repeat(Math.max(MIN_FENCE, ...[...text.matchAll(/`+/g)].map((run) => run[0].length + 1)));
 const HEADER = /^\[Viewing (.+?):(\d+)(?:-(\d+))?(?: in (.+?))?\]$/;
 
 export function formatViewing(viewing: Viewing, message: string): string {
   const lines = viewing.endLine > viewing.startLine ? `${viewing.startLine}-${viewing.endLine}` : `${viewing.startLine}`;
   const header = `[Viewing ${viewing.path}:${lines}${viewing.symbol ? ` in ${viewing.symbol}` : ""}]`;
-  const selection = viewing.selection?.replaceAll(FENCE, "```") ?? "";
+  const selection = viewing.selection ?? "";
   const cut = selection.length > MAX_SELECTION_CHARS ? `${selection.slice(0, MAX_SELECTION_CHARS)}\n… (selection cut here)` : selection;
-  const block = cut.trim() === "" ? "" : `\n${FENCE}\n${cut.replace(/\n$/, "")}\n${FENCE}`;
+  const fence = fenceFor(cut);
+  const block = cut.trim() === "" ? "" : `\n${fence}\n${cut.replace(/\n$/, "")}\n${fence}`;
   return `${header}${block}\n\n${message}`;
 }
 
@@ -49,8 +55,10 @@ export function parseViewing(text: string): { viewing: Viewing | null; message: 
   const startLine = Number(match[2]);
   const viewing: Viewing = { path: match[1], startLine, endLine: match[3] === undefined ? startLine : Number(match[3]), ...(match[4] !== undefined ? { symbol: match[4] } : {}) };
   let next = 1;
-  if (lines[1] === FENCE) {
-    const close = lines.indexOf(FENCE, 2);
+  const fence = lines[1];
+  if (fence !== undefined && FENCE_LINE.test(fence)) {
+    // The block ends at the next line that is the same fence; the selection has no run of backticks that long.
+    const close = lines.indexOf(fence, 2);
     if (close === -1) return { viewing: null, message: text }; // not ours after all
     viewing.selection = lines.slice(2, close).join("\n");
     next = close + 1;

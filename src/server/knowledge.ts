@@ -21,12 +21,14 @@
  */
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, join, relative, sep } from "node:path";
+import { basename, extname, join, relative, resolve, sep } from "node:path";
 import { artifactContentOf, isKbProject, isKbTopic, parseExplainerScript } from "../shared/hub.ts";
 import type { ArtifactInfo, ArtifactKind, ExplainerScript, MemoryPlaces } from "../shared/hub.ts";
 
 export const MAX_ARTIFACT_TEXT_BYTES = 512 * 1024;
-const MAX_FILES_PER_WORK_DIR = 300;
+const MAX_ARTIFACTS_PER_WORK_DIR = 300;
+/** How many files of one work folder are looked at. Far above the artifact limit: most files in a busy folder are no artifacts, and must not use it up. */
+const MAX_FILES_LOOKED_AT = 5000;
 const MAX_WORK_DIRS = 2000;
 const MAX_DEPTH = 3;
 
@@ -58,7 +60,8 @@ export const KB_MIME: Readonly<Record<string, string>> = {
 /** Where artifacts are kept: `PI_DESK_KB_DIR`, else `~/llm-knowledge` when there is one, else a folder of Pi Desk's own. */
 export function resolveKbRoot(stateDir: string, home: string = homedir()): string {
   const chosen = process.env["PI_DESK_KB_DIR"];
-  if (chosen) return chosen;
+  // `resolve` drops a trailing slash (and "./", "//"): callers compare paths by prefix, and "…/kb/" matches nothing.
+  if (chosen) return resolve(chosen);
   const shared = join(home, "llm-knowledge");
   try {
     if (statSync(shared).isDirectory()) return shared;
@@ -139,9 +142,15 @@ export function listArtifacts(kbRoot: string, only?: { project: string; topic: s
     if (real(dir) !== dir) continue; // a link, or gone
     const files: string[] = [];
     walk(dir, 0, files);
+    // The limit counts artifacts, not files: files that are none (an explainer's frames, say) do not crowd out the rest.
+    let listed = 0;
     for (const file of files) {
+      if (listed >= MAX_ARTIFACTS_PER_WORK_DIR) break;
       const artifact = classify(root, dir, file, project, topic);
-      if (artifact) found.push(artifact);
+      if (artifact) {
+        found.push(artifact);
+        listed++;
+      }
     }
   }
   return found.sort((a, b) => b.modified.localeCompare(a.modified));
@@ -179,11 +188,16 @@ function walk(dir: string, depth: number, out: string[]): void {
   } catch {
     return;
   }
+  // The work folder's own "explainer": only its script and a finished video can be listed (see `classify`).
+  // Its pictures, frames and sound, often hundreds of files, are not looked at.
+  const explainer = depth === 1 && basename(dir) === "explainer";
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (out.length >= MAX_FILES_PER_WORK_DIR) return;
+    if (out.length >= MAX_FILES_LOOKED_AT) return;
     if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) {
+    if (explainer) {
+      if (entry.isFile() && (entry.name === "script.json" || entry.name.toLowerCase().endsWith(".mp4"))) out.push(path);
+    } else if (entry.isDirectory()) {
       if (entry.name.toLowerCase() === "traces" || entry.name === "node_modules" || (entry.name === "audio" && basename(dir) === "explainer") || depth >= MAX_DEPTH) continue; // "explainer/audio": the spoken lines, hundreds of files that are no artifacts
       walk(path, depth + 1, out);
     } else if (entry.isFile()) out.push(path);
@@ -202,7 +216,9 @@ function classify(root: string, dir: string, file: string, project: string, topi
   const base = { path: file, rel: relative(root, file).split(sep).join("/"), modified: stat.mtime.toISOString(), project, topic };
   const name = basename(file, extname(file));
 
-  if (rel.startsWith("explainer/")) {
+  // A finished video whose script is gone is still worth finding: it is listed as an ordinary video (below).
+  const orphanVideo = /^explainer\/[^/]+\.mp4$/i.test(rel) && !existsSync(join(dir, "explainer", "script.json"));
+  if (rel.startsWith("explainer/") && !orphanVideo) {
     if (rel !== "explainer/script.json") return null; // pictures, sound and video belong to the script
     const script = readScript(file);
     const thumb = explainerThumb(file, script);
@@ -222,12 +238,14 @@ function classify(root: string, dir: string, file: string, project: string, topi
   const content = artifactContentOf(ext);
   if (content === undefined) return null;
   if (ext === ".md") {
-    const head = readHead(file, kind === "problems" ? 64 * 1024 : 2048);
+    // A checklist is counted to its end (as far as a file may be opened at all); a title is near the top.
+    const head = prose(readHead(file, kind === "problems" ? MAX_ARTIFACT_TEXT_BYTES : 2048));
     const heading = /^#\s+(.+)$/m.exec(head)?.[1]?.trim();
     const title = heading ?? (rel.includes("/") || kind === "problems" ? pretty(name) : `${pretty(name)} (${topic})`);
     if (kind === "problems") {
-      const solved = (head.match(/^\s*[-*] \[[xX]\]/gm) ?? []).length;
-      const open = (head.match(/^\s*[-*] \[ \]/gm) ?? []).length;
+      // A list item starts with "-", "*", "+" or a number ("1." or "1)").
+      const solved = (head.match(/^\s*(?:[-*+]|\d+[.)]) \[[xX]\]/gm) ?? []).length;
+      const open = (head.match(/^\s*(?:[-*+]|\d+[.)]) \[ \]/gm) ?? []).length;
       return { ...base, kind, content, view: "markdown", title: heading ?? "Problems and solutions", detail: `${solved} solved · ${open} open` };
     }
     return { ...base, kind, content, view: "markdown", title };
@@ -258,6 +276,32 @@ function explainerThumb(scriptFile: string, script: ExplainerScript | null): str
   }
   for (const scene of script?.scenes ?? []) if (scene.image !== undefined && plain(join(dir, scene.image))) return join(dir, scene.image);
   return undefined;
+}
+
+/**
+ * Markdown without its front matter and fenced code blocks: what is left is
+ * where a title or a checklist can be. A "# comment" in a shell example is no
+ * heading, and a "- [ ]" in a code sample is no problem. A block still open
+ * at the end (the text was cut there) is dropped too.
+ */
+function prose(markdown: string): string {
+  const lines = markdown.split("\n");
+  const kept: string[] = [];
+  let index = 0;
+  if (lines[0]?.trimEnd() === "---") {
+    const end = lines.findIndex((line, at) => at > 0 && /^(?:---|\.\.\.)\s*$/.test(line));
+    index = end === -1 ? lines.length : end + 1;
+  }
+  let fence: string | null = null; // the marker that opened the block we are in: its closing one is at least as long
+  for (; index < lines.length; index++) {
+    const line = lines[index] ?? "";
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence === null) {
+      if (marker !== undefined) fence = marker;
+      else kept.push(line);
+    } else if (marker !== undefined && marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) fence = null;
+  }
+  return kept.join("\n");
 }
 
 /** What a page calls itself in `<title>`, when it does. */

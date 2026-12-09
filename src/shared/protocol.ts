@@ -20,6 +20,7 @@ import type { OutcomeEdit } from "./outcomes.ts";
 import { parseQuery } from "./queries.ts";
 import type { Query } from "./queries.ts";
 import type { AppAction, AppState } from "./state/app-state.ts";
+import { isRecord } from "./is-record.ts";
 
 export const PROTOCOL_VERSION = 12;
 
@@ -126,7 +127,6 @@ export type ClientMsg =
 
 export const MAX_PROMPT_CHARS = 1_000_000;
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const shortString = (v: unknown, max: number): string | null => (typeof v === "string" && v !== "" && v.length <= max ? v : null);
 
 /** A workspace or thread id: what the server itself makes up, and nothing else. */

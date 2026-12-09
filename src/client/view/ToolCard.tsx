@@ -49,12 +49,14 @@ export interface ToolCardProps {
   /** The open permission question for this call, if Pi is waiting on one. */
   permission?: PermissionRequest | undefined;
   onPermission?: ((requestId: string, choice: PermissionChoice) => void) | undefined;
+  /** An answer is on its way to the server and has no result yet. Left out, a clicked answer counts as sent. */
+  answering?: boolean | undefined;
   /** Show a file in the reader pane. When absent, file names are plain text. */
   onOpenFile?: ((target: ReaderTarget) => void) | undefined;
 }
 
 export function ToolCard(props: ToolCardProps) {
-  const { block, run, messageStatus, live, cwd, permission, onPermission, onOpenFile } = props;
+  const { block, run, messageStatus, live, cwd, permission, onPermission, answering, onOpenFile } = props;
   const [showArgs, setShowArgs] = useState(false);
 
   const name = run?.name || block.name || "tool";
@@ -113,7 +115,7 @@ export function ToolCard(props: ToolCardProps) {
 
       {showArgs && <pre className="tool-args">{args === undefined ? block.argsText || "(none)" : JSON.stringify(args, null, 2)}</pre>}
 
-      {permission && <PermissionBox request={permission} onPermission={onPermission} />}
+      {permission && <PermissionBox request={permission} onPermission={onPermission} answering={answering} />}
 
       {rows && rows.length > 0 && (
         <>
@@ -150,11 +152,13 @@ export function ToolCard(props: ToolCardProps) {
  * the exact command or path that will run — not this card's own reading of
  * the arguments, so what you approve is what runs.
  */
-function PermissionBox({ request, onPermission }: { request: PermissionRequest; onPermission: ToolCardProps["onPermission"] }) {
+function PermissionBox({ request, onPermission, answering }: { request: PermissionRequest; onPermission: ToolCardProps["onPermission"]; answering: boolean | undefined }) {
   // Remember which question was answered: if the card is reused for a later
   // question, its buttons must be live again.
   const [answered, setAnswered] = useState<string | null>(null);
-  const sent = answered === request.requestId;
+  // The buttons rest only while the answer is on its way. If it could not be sent (no connection) or was
+  // refused, the question is still open and must be answerable again.
+  const sent = answered === request.requestId && (answering ?? true);
   const prompt = permissionPrompt(request);
   return (
     <div className="ask" role="group" aria-label="Permission needed">

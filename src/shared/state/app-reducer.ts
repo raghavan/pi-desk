@@ -31,6 +31,7 @@ import type {
   ToolTruncation,
   UserItem,
 } from "./app-state.ts";
+import { isRecord } from "../is-record.ts";
 
 export function appReducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
@@ -585,10 +586,6 @@ function findLastIndex<T>(items: readonly T[], test: (item: T) => boolean): numb
     if (test(items[i] as T)) return i;
   }
   return -1;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**

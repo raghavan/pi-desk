@@ -114,6 +114,11 @@ export function classifyCommand(command: string, local: Local = {}): Reach {
  * "npm install" must not carry `npm install && some-script` out with it:
  * every part of the line has to be a saved download or a harmless builtin,
  * and the line must not hide commands inside substitutions.
+ *
+ * Nor may a part name a program of its own for the saved command to start: a
+ * setting in front (`GIT_SSH_COMMAND=… git fetch`), a word like `env` or
+ * `sudo` in front, or one of git's options that say what to run (`namesProgram`).
+ * The answer was saved for the plain command; anything else is asked about.
  */
 export function coveredBySaved(command: string, saved: ReadonlySet<string>): boolean {
   if (saved.has(exactRule(command))) return true;
@@ -123,7 +128,8 @@ export function coveredBySaved(command: string, saved: ReadonlySet<string>): boo
   for (const words of segments) {
     const program = programOf(words);
     if (program === null) continue;
-    if (SHELLS.has(program.name)) return false;
+    if (SHELLS.has(program.name) || program.prefixed) return false;
+    if (program.name === "git" && namesProgram(program.args)) return false;
     const part = classifyWords(program.name, program.args);
     if (part.kind === "publish") return false;
     if (part.kind === "download") {
@@ -134,6 +140,17 @@ export function coveredBySaved(command: string, saved: ReadonlySet<string>): boo
     }
   }
   return internet;
+}
+
+/**
+ * Does this git command say which program to run? `-c name=value` and `--config-env` can set `core.sshCommand`
+ * (after `clone` too, where `-c` and `--config` set it for the new repository before it fetches), `--exec-path`
+ * says where git's own programs are, and `--upload-pack`, `--receive-pack` and `--exec` (`-u` for `clone`) name
+ * the program started at the other end, which for a folder on this Mac is this Mac.
+ */
+function namesProgram(args: readonly string[]): boolean {
+  const clone = plainArgs(gitArgs(args))[0] === "clone";
+  return args.some((arg) => /^(-c|--config|--config-env|--exec-path|--upload-pack|--receive-pack|--exec)(=|$)/.test(arg) || (clone && /^-[a-z]*[cu]/.test(arg) && !arg.startsWith("--")));
 }
 
 /** The rule that stands for one exact command. */
@@ -227,8 +244,8 @@ function splitSegments(command: string): string[][] {
   return segments;
 }
 
-/** The program a segment runs, past `VAR=value` settings and words like `sudo`. */
-function programOf(words: readonly string[]): { name: string; args: string[] } | null {
+/** The program a segment runs, past `VAR=value` settings and words like `sudo`, and whether there were any. */
+function programOf(words: readonly string[]): { name: string; args: string[]; prefixed: boolean } | null {
   let i = 0;
   for (; i < words.length; i++) {
     const word = words[i] as string;
@@ -242,7 +259,8 @@ function programOf(words: readonly string[]): { name: string; args: string[] } |
   }
   const first = words[i];
   if (first === undefined) return null;
-  return { name: baseName(first), args: words.slice(i + 1) };
+  // `prefixed`: something stood in front of the program (a setting or a word like `sudo`).
+  return { name: baseName(first), args: words.slice(i + 1), prefixed: i > 0 };
 }
 
 function baseName(word: string): string {

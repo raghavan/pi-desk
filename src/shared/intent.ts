@@ -97,7 +97,14 @@ const clean = (value: unknown, max: number): string | undefined => {
   if (typeof value !== "string") return undefined;
   const text = value.replace(/\s+/g, " ").trim();
   if (text === "") return undefined;
-  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+  if (text.length <= max) return text;
+  // Cut by character (code point), not by UTF-16 unit: half an emoji is drawn as "�".
+  let kept = "";
+  for (const char of text) {
+    if (kept.length + char.length > max - 1) break;
+    kept += char;
+  }
+  return `${kept.trimEnd()}…`;
 };
 
 /** A call as the tool's parameters give it, checked and trimmed; null when it says nothing usable. */

@@ -81,9 +81,19 @@ export interface ReaderProps {
   onAskPi: () => void;
   /** The project folder, to show paths relative to it. */
   cwd: string;
+  /** Changes whenever Pi may have changed files: a tool that writes finished, or a run ended. The open file is read again. */
+  changeSignal?: string;
 }
 
-export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd }: ReaderProps) {
+/** The editor's colours follow the system's light or dark scheme, also when it changes while the page is open. */
+function followColourScheme(monaco: Monaco): () => void {
+  const query = window.matchMedia("(prefers-color-scheme: dark)");
+  const apply = () => monaco.editor.setTheme(query.matches ? "pi-desk-dark" : "pi-desk-light");
+  query.addEventListener("change", apply);
+  return () => query.removeEventListener("change", apply);
+}
+
+export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd, changeSignal }: ReaderProps) {
   const host = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
   /** Set while this component moves the cursor itself, so that is not mistaken for a jump made inside the editor. */
@@ -99,6 +109,9 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd }: Reade
   /** The outline and the file on screen, for the listeners created once below. */
   const outlineRef = useRef<OutlineItem[]>([]);
   const fileRef = useRef<FileAnswer | null>(null);
+  /** The file whose text the editor holds. It stays the same while another file is loading or failed to load. */
+  const held = useRef<FileAnswer | null>(null);
+  const heldOutline = useRef<OutlineItem[]>([]);
   outlineRef.current = outline;
   fileRef.current = loaded.status === "ready" ? loaded.file : null;
 
@@ -116,6 +129,8 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd }: Reade
       alive = false;
     };
   }, []);
+
+  useEffect(() => (monaco ? followColourScheme(monaco) : undefined), [monaco]);
 
   // One editor for the life of the pane.
   useEffect(() => {
@@ -221,6 +236,10 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd }: Reade
 
     const showing = editor.getModel()?.uri.fsPath;
     if (showing !== undefined && showing === target.path) {
+      // The editor still holds this file. Whatever was being loaded in between (and may have failed, or
+      // not arrived yet) is no longer asked for: show the file again, not "Opening…" or that error.
+      if (held.current) setLoaded({ status: "ready", file: held.current });
+      setOutline(heldOutline.current);
       reveal();
       return;
     }
@@ -233,6 +252,8 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd }: Reade
         editor.getModel()?.dispose(); // one file at a time: the previous one is let go
         // Monaco picks the language (and so the colouring) from the file name in the URI.
         editor.setModel(monaco.editor.createModel(file.text, undefined, monaco.Uri.file(file.path)));
+        held.current = file;
+        heldOutline.current = [];
         setLoaded({ status: "ready", file });
         dispatch({ type: "resolved", path: file.path });
         reveal();
@@ -244,6 +265,7 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd }: Reade
             (items) => {
               if (editor.getModel()?.uri.fsPath !== file.path) return;
               const chips = outlineChips(items, file.text.split("\n"));
+              heldOutline.current = chips;
               setOutline(chips);
               dispatch({ type: "viewing", viewing: viewingOf(editor, file, chips) }); // now with the name of the declaration
             },
@@ -256,6 +278,32 @@ export function Reader({ state, dispatch, ask, proposalOf, onAskPi, cwd }: Reade
     // `visit` changes on every navigation, including to the same place again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monaco, path, visit]);
+
+  // Pi may have changed the open file: read it again, and show the new text where you were. A file that did
+  // not change is left alone, and so is the pane while another file is being opened.
+  const lastChange = useRef(changeSignal);
+  useEffect(() => {
+    if (lastChange.current === changeSignal) return;
+    lastChange.current = changeSignal;
+    const editor = editorRef.current;
+    const shown = held.current;
+    if (!editor || !shown) return;
+    const request = requests.current;
+    ask({ type: "file", path: shown.path }).then(
+      (file) => {
+        const model = editor.getModel();
+        if (request !== requests.current || !model || held.current !== shown || file.path !== shown.path || model.getValue() === file.text) return;
+        const view = editor.saveViewState();
+        steering.current = true;
+        model.setValue(file.text);
+        if (view) editor.restoreViewState(view);
+        steering.current = false;
+        held.current = file;
+        setLoaded((now) => (now.status === "ready" && now.file === shown ? { status: "ready", file } : now));
+      },
+      () => undefined, // gone or unreadable now: what was read stays on screen until you open it again
+    );
+  }, [changeSignal, ask]);
 
   const proposal = target?.proposal !== undefined ? proposalOf(target.proposal) : null;
   const showingDiff = target?.proposal !== undefined;
