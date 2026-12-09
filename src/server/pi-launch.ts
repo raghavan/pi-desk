@@ -25,6 +25,26 @@ export interface PiLaunchOptions {
   kbRoot?: string;
   /** Only hosts owned by ThreadHub can service project/thread tools. */
   threadTools?: boolean;
+  /** Model for a new session (`provider/id`, Pi's `--model`). Never applied to a resumed one, which keeps its own. */
+  defaultModel?: string;
+}
+
+/**
+ * The model new conversations start on: `PI_DESK_DEFAULT_MODEL`, else
+ * `"defaultModel"` in `settings.json` in Pi Desk's settings folder (the one
+ * sealed against Pi, so a thread cannot change it). Neither set: Pi's own default.
+ */
+export function findDefaultModel(settingsDir: string): string | undefined {
+  const fromEnv = process.env["PI_DESK_DEFAULT_MODEL"];
+  if (fromEnv) return fromEnv;
+  try {
+    const settings: unknown = JSON.parse(readFileSync(join(settingsDir, "settings.json"), "utf8"));
+    const model = typeof settings === "object" && settings !== null ? (settings as Record<string, unknown>)["defaultModel"] : undefined;
+    if (typeof model === "string" && model !== "") return model;
+  } catch {
+    // no settings file, or not JSON: nothing was configured there
+  }
+  return undefined;
 }
 
 const PERMISSION_GATE = fileURLToPath(new URL("../pi-extension/permission-gate.ts", import.meta.url));
@@ -76,6 +96,8 @@ export function buildPiLaunch(options: PiLaunchOptions): PiLaunch {
   if (options.ephemeral) args.push("--no-session");
   else if (options.resumeSessionFile && existsSync(options.resumeSessionFile)) args.push("--session", options.resumeSessionFile);
   else if (options.continueLast) args.push("--continue");
+  const fresh = options.ephemeral || !(options.resumeSessionFile && existsSync(options.resumeSessionFile)) && !options.continueLast;
+  if (fresh && options.defaultModel) args.push("--model", options.defaultModel);
   return {
     // Run Pi with the same Node binary that runs this server.
     command: process.execPath,
