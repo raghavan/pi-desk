@@ -17,3 +17,10 @@ dist
 
 # Local git worktrees
 .worktrees/
+
+# Explainer videos and their render output are never committed or pushed
+explainer/
+*.mp4
+*.mov
+*.m4v
+*.webm
