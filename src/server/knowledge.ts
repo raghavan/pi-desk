@@ -7,19 +7,17 @@
  *       explainer/audio/        the spoken lines, built on this machine
  *       diagrams/*.svg|png|md   data flow, architecture, …
  *       problems.md             problems and solutions, as a checklist
- *       snapshots/*.md          where the thread stood at a moment
+ *       snapshots/*.md          where the thread stood at a moment (saved by earlier versions; still shown)
  *       README.md, spec.md, specs/, mocks/   whatever else the work folder holds
  *
  * The root is an ordinary folder on this Mac. Nothing here sends it anywhere,
- * and nothing here writes a conversation into it: a snapshot records the
- * state of a thread (folders, branches, changed files, figures, your note),
- * not what was said.
+ * and nothing here writes a conversation into it.
  *
  * Everything that reads on behalf of the page goes through `kbFile`, which
  * answers only for regular files really inside the root, and never for a
  * `traces/` folder or a hidden file.
  */
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import { artifactContentOf, isKbProject, isKbTopic, parseExplainerScript } from "../shared/hub.ts";
@@ -415,24 +413,4 @@ export function isLink(path: string): boolean {
   } catch {
     return false;
   }
-}
-
-// ---- snapshots ------------------------------------------------------------------
-
-/** Write a snapshot into `<dir>/snapshots/`, never over an existing one. Returns the new file. */
-export function saveSnapshot(dir: string, markdown: string, now: Date): string {
-  const folder = join(dir, "snapshots");
-  mkdirSync(folder, { recursive: true });
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
-  for (let n = 1; n < 100; n++) {
-    const file = join(folder, n === 1 ? `${stamp}.md` : `${stamp}-${n}.md`);
-    try {
-      writeFileSync(file, markdown, { flag: "wx" }); // "wx": fail if it exists
-      return file;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    }
-  }
-  throw new Error("Too many snapshots in the same minute.");
 }

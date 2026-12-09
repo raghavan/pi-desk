@@ -20,7 +20,7 @@ const rememberedClosed = (): boolean => getPref(PANEL_KEY) === "closed";
 export interface ArtifactDockProps {
   thread: ThreadInfo;
   connection: Connection;
-  /** Changes whenever the thread may have saved something: a tool finished, a run ended, a snapshot was saved. */
+  /** Changes whenever the thread may have saved something: a tool finished, a run ended. */
   signal: string;
   /** Changes when the user asks for the panel (⌘J): shown if hidden, hidden if shown. */
   toggleSignal: number;

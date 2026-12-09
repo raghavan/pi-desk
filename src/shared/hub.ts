@@ -142,8 +142,6 @@ export interface HubState {
   workspaces: WorkspaceInfo[];
   /** Most recently active first. */
   threads: ThreadInfo[];
-  /** Threads taken off the list, most recently active first. They can be put back, or deleted. */
-  archived: ThreadInfo[];
   /** Where artifacts are kept. */
   kbRoot: string;
   /** "Add folder" opens the Mac's folder dialog (the app). Otherwise the page asks for a path. */
@@ -228,16 +226,6 @@ export interface ArtifactInfo {
   /** How it can be shown: as text (markdown), as an image, by the explainer player, as a web page (an `.html` file, drawn in a locked frame), or by the browser's own video or sound player. */
   view: "markdown" | "image" | "explainer" | "text" | "html" | "video" | "audio";
 }
-
-/** What can be asked of Pi with one button. */
-export type ArtifactRequest = "explainer" | "data-flow" | "architecture" | "problems";
-export const ARTIFACT_REQUESTS: readonly ArtifactRequest[] = ["explainer", "data-flow", "architecture", "problems"];
-export const ARTIFACT_REQUEST_LABEL: Record<ArtifactRequest, string> = {
-  explainer: "Explainer",
-  "data-flow": "Data flow diagram",
-  architecture: "Architecture diagram",
-  problems: "Problems and solutions",
-};
 
 // ---- the explainer ----------------------------------------------------------
 
@@ -367,22 +355,10 @@ export function estimateTokens(chars: number): number {
 
 // ---- what a new thread's folder can be ----------------------------------------
 
-export interface FolderFacts {
-  path: string;
-  name: string;
-  /** Is it the top folder of a git repository (so a worktree can be made of it)? */
-  repo: boolean;
-  branch?: string;
-  /** Why a worktree cannot be made, when it is not a repository's top folder. */
-  worktreeProblem?: string;
-}
-
 /** A folder as chosen in the "new thread" dialog. */
 export interface NewThreadFolder {
   path: string;
   access: FolderAccess;
-  /** Make a worktree on this branch instead of using the folder as it is. Write access only. */
-  branch?: string;
 }
 
 // ---- small pure helpers -------------------------------------------------------
@@ -409,11 +385,6 @@ export function titleFromMessage(text: string): string {
   // Cut by character (code point), not by UTF-16 unit: half an emoji is drawn as "�".
   const chars = [...line];
   return chars.length > 70 ? `${chars.slice(0, 69).join("").trimEnd()}…` : line;
-}
-
-/** A git branch name we are willing to create: plain characters, no "..", no leading "-" or "/". */
-export function isBranchName(name: string): boolean {
-  return /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(name) && !name.includes("..") && !name.includes("//") && !name.endsWith("/") && !name.endsWith(".lock") && !name.endsWith(".");
 }
 
 export function primaryFolder(thread: ThreadInfo): ThreadFolder | undefined {

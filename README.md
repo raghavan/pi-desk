@@ -192,18 +192,18 @@ else the open thread's) and opens straight in the conversation:
 - Its title is the first line of the first thing you ask in it. Rename it from the bar at the top at any time.
 - A thread that was started and never used is reopened instead of making another empty one.
 
-Pi Desk runs `git worktree add` and nothing else that changes a repository. It never removes a worktree, a
-branch, a session or an artifact: "Archive" (right-click a thread) and "Remove from Pi Desk" only take things
-off the list. There is no way yet to bring an archived thread back to the list from the page; it stays in
-`workspaces.json` with its session file untouched.
+Pi Desk runs no git command that changes a repository: a thread's folders are used as they are. It never makes
+or removes a worktree or a branch, and never removes a session or an artifact: "Archive" (right-click a
+thread) and "Remove from Pi Desk" only take things off the list. There is no way yet to bring an archived
+thread back to the list; it stays in `workspaces.json` with its session file untouched.
 
 Right-click a thread and choose **Fork** to start a new thread from it: the new thread begins with a copy of the
 conversation so far, in a session file of its own, and is listed under the thread it came from. Both use the
 same folders (the files are not copied). It cannot be forked while Pi is working in it.
 
-A branch that exists only on a remote is started from the remote's commits and tracks it. git is run by the
-server with the repository's hooks and file-system monitor switched off and with no network, because Pi can
-write to a repository's `.git` folder and the server is not behind the permission gate.
+git is run by the server only to ask (the branch, the changed files, the list of files), with the
+repository's hooks and file-system monitor switched off and with no network, because Pi can write to a
+repository's `.git` folder and the server is not behind the permission gate.
 
 **Agent-requested handoffs:** ask Pi to start a thread in another project. `list_projects` lists registered project IDs, names and folders (at most 100 projects / 40 KB); `start_thread` takes a project ID or exact unique name, title, optional message and `open` (default true). For a multi-folder project, it requires one explicit registered working folder. It asks for one-time confirmation showing the handoff before creating anything. The optional message starts the destination agent and is labeled agent-authored; no transcript, source folders, session grants or permission settings are copied. The new thread uses that one destination folder and its normal project/global permissions. Only pages still showing the source thread switch; other pages stay where they are. A startup failure returns the created thread ID and a warning rather than pretending the handoff succeeded. These tools are available in hub-backed sessions after restarting their Pi process; single-session/demo hosts do not offer them.
 
@@ -233,15 +233,12 @@ when it is newest, else a plain video file. A thread with no video has no large 
 
 **Artifacts.** Pi Desk has no model, so artifacts come from Pi: ask in the message box for an explainer, a
 diagram or a summary, and Pi writes it to the thread's folder in the knowledge base. It appears in the
-artifacts panel as it is saved. The server can also ask Pi for the standard ones itself ("Make explainer",
-the two diagrams, "Problems and solutions") and write a snapshot of where a thread stands (folders, branches,
-changed files, context figures, the list of artifacts and a note, never the conversation), but the page has
-no buttons for these at the moment.
+artifacts panel as it is saved. Snapshots that an earlier version saved in a thread's folder are still listed
+and shown; Pi Desk writes no new ones.
 
 A thread's place in the knowledge base is named after its title if you gave it one. A title Pi Desk made up
-from your first message is part of the conversation, so such a thread is filed as `thread-<date>-<id>` and its
-snapshots are headed the same way. A new thread is never given a work folder that already exists: it gets the
-next free name (`offline-sync-2`).
+from your first message is part of the conversation, so such a thread is filed as `thread-<date>-<id>`. A new thread is never
+given a work folder that already exists: it gets the next free name (`offline-sync-2`).
 
 **The explainer** is a `script.json` of scenes and lines, with one SVG picture per scene. The player shows each
 line as a caption. "Build narration" speaks the lines with Kokoro (voice `am_fenrir`) on this Mac and plays the
@@ -503,10 +500,10 @@ file open at a time, and loads only the project that file belongs to.
 
 Session permissions live in the Pi process's memory: restarting the agent or the server clears them.
 
-Pi Desk's own `git` calls (the file list, changed files, a new worktree) run with the repository's hooks,
+Pi Desk's own `git` calls (the file list, the branch, changed files) run with the repository's hooks,
 filters and helper programs switched off, and on a Mac inside a sandbox with no network and no writing, so a
 repository cannot make Pi Desk run a program by naming one in its configuration. A side effect: in a Git LFS
-repository a new worktree holds pointer files until you run `git lfs checkout` in it.
+repository a file whose time changed may be shown as changed when its content did not.
 
 A shell command cannot be confined to the project folder, which is why `bash` always shows you the command.
 Read it before allowing it.
@@ -710,7 +707,6 @@ src/shared/     contract + state, used by both sides (pure, no I/O)
   folders.ts          the line that tells Pi which folders were added to the conversation
   hub.ts              workspaces, threads, artifacts, the explainer script: types and small pure helpers
   outcomes.ts         outcome cards, run receipts, lessons, evaluations, the workflow: types and the rules (pure)
-  artifact-prompts.ts what Pi is asked when you press "Make explainer" and its neighbours
   viewing.ts          the "what you are viewing" header of a prompt: writing and reading it
   state/              AppState, actions, and the reducer
 bin/pi-desk.js  the `pi-desk` command: checks, builds what is stale, opens the app (or the server with --browser)
@@ -730,7 +726,7 @@ src/server/     Node process
   thread-hub.ts       workspaces and threads: one agent host per open thread, started and stopped as needed
   workspace-store.ts  workspaces and threads between runs (one JSON file in Pi Desk's settings folder)
   outcome-store.ts    each thread's outcome record, in the sealed settings folder
-  worktrees.ts        the git questions Pi Desk asks, and `git worktree add`
+  worktrees.ts        the git questions Pi Desk asks (branch, changed files), all read-only
   knowledge.ts        the knowledge base: where artifacts go, how they are listed, what the page may be sent
   overview.ts         a thread's memory files and the estimate of where its context went
   narration.ts        speaks an explainer's lines with Kokoro, offline (explainer/kokoro_tts.py)

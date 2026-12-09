@@ -26,8 +26,6 @@ import type { ThreadToolRequest } from "../shared/thread-tool-wire.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { MAX_FOLDERS, checkFolder } from "../pi-extension/folder-list.ts";
-import { contextFileFor } from "../pi-extension/prompt-context.ts";
-import { artifactPrompt } from "../shared/artifact-prompts.ts";
 import { folderName } from "../shared/folders.ts";
 import { answerMessage, applyIntentAction, applyIntentCall, areaOf, formatIntentNote, intentForPage, noteChangedFolder, splitIntent } from "../shared/intent.ts";
 import type { IntentAction, IntentCall, ThreadIntent } from "../shared/intent.ts";
@@ -35,10 +33,8 @@ import type { MemoryPaths } from "../shared/folders.ts";
 import { DEFAULT_THREAD_TITLE, MAX_CHANGED_LISTED, MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, MAX_WORKSPACES, NO_FOLDER_PROJECT, NO_FOLDER_WORKSPACE, defaultMemoryProject, isKbProject, isKbTopic, slugify, titleFromMessage } from "../shared/hub.ts";
 import type {
   ArtifactInfo,
-  ArtifactRequest,
   ExplainerAnswer,
   FolderAccess,
-  FolderFacts,
   HubState,
   MemoryChoice,
   MemoryPlaces,
@@ -57,14 +53,14 @@ import type { OutcomeAnswer, OutcomeEdit, OutcomeRecord, RunReceipt } from "../s
 import { OutcomeStore } from "./outcome-store.ts";
 import { HostError } from "./agent-host.ts";
 import type { AgentHost } from "./agent-host.ts";
-import { listArtifacts, memoryPlaces, projectDir, readArtifactText, readExplainer, saveSnapshot, workDir } from "./knowledge.ts";
+import { listArtifacts, memoryPlaces, projectDir, readArtifactText, readExplainer, workDir } from "./knowledge.ts";
 import { buildNarration, findKokoroPython } from "./narration.ts";
 import { contextParts, memoryFiles, messageCount } from "./overview.ts";
 import { forkStoredSession, listStoredSessions } from "./session-list.ts";
 import type { StoredSession } from "./session-list.ts";
 import type { QueryAnswerer } from "./web-server.ts";
 import type { StoreData, StoredFolder, StoredThread, StoredWorkspace, WorkspaceStore } from "./workspace-store.ts";
-import { WorktreeError, addWorktree, changedFiles, currentBranch, folderFacts, worktreePath } from "./worktrees.ts";
+import { changedFiles, currentBranch } from "./worktrees.ts";
 
 /** What the hub needs to build one thread's `AgentHost`. `main.ts` turns this into the real thing; tests into a scripted one. */
 export interface HostSpec {
@@ -204,16 +200,6 @@ const isDir = (path: string): boolean => {
 };
 const newId = (): string => randomBytes(6).toString("hex");
 
-// A snapshot is a markdown file, and what goes into it (names of changed files, titles, paths) is not Pi Desk's
-// to choose: a file can be named so that it reads as a heading or a link. Each is written so that it cannot.
-
-/** On one line: a line break or control character in a name cannot start a heading or a list of its own. */
-const oneLine = (text: string): string => text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ");
-/** As plain words: nothing in it is read as markdown (a link, a code span, a tag). */
-const plain = (text: string): string => oneLine(text).replace(/[\\`[\]<>]/g, "\\$&");
-/** As a code span, which a backtick in the name cannot close. */
-const code = (text: string): string => `\`${oneLine(text).replace(/`/g, "'")}\``;
-
 /**
  * What a run added to the session's totals. Unknown (null) when either end is unknown, or when the totals went
  * down (a new session): never a guess, and never zero for "not reported".
@@ -249,8 +235,6 @@ export class ThreadHub {
   private readonly listeners = new Set<(hub: HubState) => void>();
   private readonly navigation = new Set<(source: string, target: string) => void>();
   private readonly narrating = new Set<string>();
-  /** Topics promised to threads that are still being made (their worktrees take a moment), as `<project>/<topic>`. */
-  private readonly reserved = new Set<string>();
   /** Threads whose Pi is being stopped. A thread is not started again until its old Pi is gone: two on one session file would corrupt it. */
   private readonly stopping = new Map<string, Promise<unknown>>();
   /** Names this hub in the lock files of the threads it has open. */
@@ -372,8 +356,7 @@ export class ThreadHub {
       return { id: w.id, name: w.name, folders: [...w.folders], ...(gone.length > 0 ? { gone } : {}), kbProject: w.kbProject };
     });
     if (threads.some((thread) => thread.workspaceId === NO_FOLDER_WORKSPACE)) workspaces.push({ id: NO_FOLDER_WORKSPACE, name: "No folder", folders: [], kbProject: NO_FOLDER_PROJECT });
-    const archived = this.data.threads.filter((thread) => thread.archived).sort((a, b) => Date.parse(b.lastActive) - Date.parse(a.lastActive)).map((thread) => this.info(thread));
-    return { workspaces, threads, archived, kbRoot: this.options.kbRoot, folderDialog: this.options.folderDialog };
+    return { workspaces, threads, kbRoot: this.options.kbRoot, folderDialog: this.options.folderDialog };
   }
 
   /** Threads that are not archived, most recently active first. */
@@ -1306,12 +1289,6 @@ export class ThreadHub {
     });
   }
 
-  /** What a folder of a workspace can be to a new thread. The page may only ask about folders a workspace lists. */
-  async folderFacts(path: string): Promise<FolderFacts> {
-    if (!this.data.workspaces.some((workspace) => workspace.folders.includes(path))) throw new HostError("That folder is not in a project.");
-    return folderFacts(path);
-  }
-
   // ---- threads ----------------------------------------------------------------------
 
   private addThread(fields: Pick<StoredThread, "workspaceId" | "title" | "cwd" | "extras"> & Partial<StoredThread>): string {
@@ -1326,18 +1303,18 @@ export class ThreadHub {
     const taken = new Set(this.data.threads.filter((t) => t.id !== exceptThread && t.topic !== undefined && this.kbProjectOf(t) === kbProject).map((t) => t.topic));
     // Not a name another thread has, and not a work folder that is already there: that one is somebody's.
     // (Its topic settled, a thread keeps its folder; this is only asked when a topic is first given.)
-    const free = (topic: string) => topic !== "traces" && !this.reserved.has(`${kbProject}/${topic}`) && !taken.has(topic) && !isDir(workDir(this.options.kbRoot, kbProject, topic));
+    const free = (topic: string) => topic !== "traces" && !taken.has(topic) && !isDir(workDir(this.options.kbRoot, kbProject, topic));
     let topic = wanted;
     for (let n = 2; !free(topic); n++) topic = `${wanted}-${n}`;
     return topic;
   }
 
   /**
-   * Make a thread. Each folder is one of the workspace's; a folder with a
-   * `branch` gets a worktree of its own on that branch. The first folder with
-   * write access becomes Pi's working folder. `memory` is where its memory
-   * goes in the knowledge base; without it, the project named after the
-   * working folder if there is one, else the workspace's, and a new work folder.
+   * Make a thread. Each folder is one of the workspace's, used as it is. The
+   * first folder with write access becomes Pi's working folder. `memory` is
+   * where its memory goes in the knowledge base; without it, the project named
+   * after the working folder if there is one, else the workspace's, and a new
+   * work folder.
    */
   async createThread(request: { workspaceId: string; title: string; folders: readonly NewThreadFolder[]; memory?: MemoryChoice }, how: { titleByPi?: boolean } = {}): Promise<string> {
     this.refresh();
@@ -1349,7 +1326,6 @@ export class ThreadHub {
       if (!workspace?.folders.includes(folder.path)) throw new HostError(`${folder.path} is not one of the project's folders.`);
       this.notKnowledgeBase(folder.path); // a project may list it from before this was refused
       if (!isDir(folder.path)) throw new HostError(`${folder.path} is gone. Unlink it from the project with ⋯ in the sidebar.`);
-      if (folder.branch !== undefined && folder.access !== "write") throw new HostError("A worktree is for changing files; a folder that is only read is used as it is.");
     }
     const title = request.title.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE_CHARS);
     const id = newId();
@@ -1361,56 +1337,17 @@ export class ThreadHub {
     // A work folder you chose is used as it is, also when another thread uses it; a new one is never somebody else's.
     // A title Pi wrote is part of the conversation and names no folder: such a thread gets a plain name when it first needs one (`ensureWorkDir`).
     const topic = request.memory?.topic ?? (title === "" || how.titleByPi ? undefined : this.uniqueTopic(kbProject, slugify(title)));
-    const promise = topic === undefined || request.memory?.topic !== undefined ? null : `${kbProject}/${topic}`;
-    if (promise !== null) this.reserved.add(promise);
-    try {
-      // A project you chose is kept by name, also when it is the workspace's: it is then never changed for you.
-      return await this.makeThread(request, id, title, topic, request.memory || kbProject !== inherited ? kbProject : undefined, how.titleByPi === true);
-    } finally {
-      if (promise !== null) this.reserved.delete(promise);
-    }
-  }
-
-  private async makeThread(request: { workspaceId: string; title: string; folders: readonly NewThreadFolder[] }, id: string, title: string, topic: string | undefined, kbProject: string | undefined, titleByPi: boolean): Promise<string> {
-    const made: string[] = [];
-    const folders: StoredFolder[] = [];
-    try {
-      for (const folder of request.folders) {
-        if (folder.branch === undefined) {
-          folders.push({ path: folder.path, access: folder.access });
-          continue;
-        }
-        const facts = await folderFacts(folder.path);
-        if (!facts.repo) throw new HostError(`${folderName(folder.path)}: ${facts.worktreeProblem ?? "a worktree cannot be made of it."}`);
-        const target = worktreePath(folder.path, topic ?? `thread-${id}`);
-        // A worktree left by an earlier try at this thread that failed half way (it is on the branch asked for,
-        // and no thread has it) is the one that would be made now: it is used. Without this the thread could
-        // not be made again under its title, since the folder is there and its branch is checked out in it.
-        const left = existsSync(target) && !this.data.threads.some((t) => [t.cwd, ...t.extras.map((e) => e.path)].some((used) => real(used) === real(target))) ? await folderFacts(target) : null;
-        if (left?.repo && left.branch === folder.branch) {
-          folders.push({ path: real(target), access: "write", worktree: { repo: folder.path, branch: folder.branch } });
-          continue;
-        }
-        const path = await addWorktree(folder.path, target, folder.branch);
-        made.push(path);
-        folders.push({ path, access: "write", worktree: { repo: folder.path, branch: folder.branch } });
-      }
-    } catch (err) {
-      const left = made.length > 0 ? ` A worktree that was already made was left in place: ${made.join(", ")}.` : "";
-      if (err instanceof WorktreeError || err instanceof HostError) throw new HostError(`${err.message}${left}`);
-      throw err;
-    }
-    const primary = folders.find((folder) => folder.access === "write");
+    const primary = request.folders.find((folder) => folder.access === "write");
     return this.addThread({
       id,
       workspaceId: request.workspaceId,
       title: title === "" ? DEFAULT_THREAD_TITLE : title,
-      ...(title === "" || titleByPi ? { titleAuto: true } : {}),
-      ...(kbProject !== undefined ? { kbProject } : {}),
+      ...(title === "" || how.titleByPi ? { titleAuto: true } : {}),
+      // A project you chose is kept by name, also when it is the workspace's: it is then never changed for you.
+      ...(request.memory || kbProject !== inherited ? { kbProject } : {}),
       ...(topic !== undefined ? { topic } : {}),
       cwd: primary?.path ?? "",
-      ...(primary?.worktree ? { worktree: primary.worktree } : {}),
-      extras: folders.filter((folder) => folder !== primary),
+      extras: request.folders.filter((folder) => folder !== primary).map((folder) => ({ path: folder.path, access: folder.access })),
     });
   }
 
@@ -1489,45 +1426,6 @@ export class ThreadHub {
     // A work folder that nothing was ever saved in is not worth keeping. One with anything in it stays.
     const archived = this.data.threads.find((t) => t.id === id);
     if (archived) this.dropEmptyWorkDir(archived);
-  }
-
-  /** Put an archived thread back on the list. */
-  unarchiveThread(id: string): void {
-    this.refresh();
-    if (!this.data.threads.some((t) => t.id === id && t.archived)) throw new HostError("That thread is not among the archived any more.");
-    this.update(id, (thread) => void delete thread.archived);
-  }
-
-  /**
-   * Forget a thread and delete its conversation: the record here and Pi's
-   * session file. Its folders, a worktree made for it, and anything saved in
-   * its work folder in the knowledge base stay. Not while a page is showing it
-   * or Pi is working in it. Threads branched from it stay, as threads of their own.
-   */
-  async deleteThread(id: string): Promise<void> {
-    this.refresh();
-    const thread = this.data.threads.find((t) => t.id === id);
-    if (!thread) throw new HostError("That thread is not there any more.");
-    // Its session file must not be deleted under a Pi that another window is running on it.
-    if (this.heldElsewhere(id)) throw new HostError(OPEN_ELSEWHERE);
-    const entry = this.live.get(id);
-    if (entry && entry.viewers > 0) throw new HostError("That thread is open. Open another thread first.");
-    if (entry && (entry.activity === "working" || entry.activity === "needs-you")) throw new HostError("Pi is working in that thread. Stop it first.");
-    // Off the list first, as in `archiveThread`; its Pi must be gone before its session file is.
-    this.update(id, (t) => void (t.archived = true));
-    if (this.frontId === id) this.frontId = this.sorted()[0]?.id ?? null;
-    await this.sleep(id);
-    await this.stopping.get(id);
-    this.dropEmptyWorkDir(thread);
-    this.change((data) => void (data.threads = data.threads.filter((t) => t.id !== id)));
-    this.noWorkDirSaid.delete(id);
-    this.receiptsChecked.delete(id);
-    // Only a file that is a session's by its name, and that no other thread names.
-    const file = thread.sessionFile;
-    if (file !== undefined && file.endsWith(".jsonl") && !this.data.threads.some((t) => t.sessionFile === file)) rmSync(file, { force: true });
-    rmSync(join(this.options.foldersDir, `${id}.json`), { force: true });
-    rmSync(contextFileFor(join(this.options.foldersDir, `${id}.json`)), { force: true });
-    rmSync(join(this.options.stateDir, "outcomes", `${id}.json`), { force: true });
   }
 
   // ---- the intent -------------------------------------------------------------------------
@@ -1796,15 +1694,6 @@ export class ThreadHub {
     }
   }
 
-  /** Ask Pi, in the thread, to make an artifact and save it in the thread's work folder. */
-  async makeArtifact(threadId: string, kind: ArtifactRequest): Promise<void> {
-    const host = this.live.get(threadId)?.host;
-    if (!host || host.getState().agent.phase !== "ready") throw new HostError("The agent is not running.");
-    if (host.getState().run.phase !== "idle") throw new HostError("Pi is working. Ask again when it is done.");
-    const dir = this.ensureWorkDir(threadId);
-    await host.prompt(artifactPrompt(kind, dir));
-  }
-
   /** The memory files of a thread: what Pi reads by itself where the thread runs, and the project's notes. */
   private memoryOf(thread: StoredThread): MemoryFile[] {
     const cwd = thread.cwd === "" ? this.options.conversationsDir : thread.cwd;
@@ -1849,40 +1738,6 @@ export class ThreadHub {
       workDir: work ?? workDir(this.options.kbRoot, this.kbProjectOf(thread), "…"),
       workDirExists: work !== null && isDir(work),
     };
-  }
-
-  /**
-   * Save where the thread stands as a file in its work folder. What is saved:
-   * the folders, their branches and changed files, the context figures, the
-   * artifacts, and your note. Not the conversation.
-   */
-  async saveSnapshot(threadId: string, note: string): Promise<string> {
-    const dir = this.ensureWorkDir(threadId);
-    const thread = this.thread(threadId);
-    const overview = await this.overview(threadId);
-    const state = this.live.get(threadId)?.host.getState();
-    const now = this.now();
-    const lines: string[] = [`# Snapshot: ${thread.titleAuto ? (thread.topic ?? "thread") : plain(thread.title.replace(/\s+/g, " "))}`, "", `- Saved: ${now.toISOString()}`, `- Project: ${plain(this.workspace(thread.workspaceId)?.name ?? "No folder")}`];
-    if (state?.session?.model) lines.push(`- Model: ${plain(state.session.model.name)}`);
-    if (overview.context.used !== null && overview.context.window !== null) lines.push(`- Context: ${overview.context.used} of ${overview.context.window} tokens${overview.context.percent !== null ? ` (${Math.round(overview.context.percent)}%)` : ""}`);
-    if (state) lines.push(`- Messages: ${overview.messages}`); // not known for a thread whose Pi is not running
-    if (note.trim() !== "") lines.push("", "## Note", "", note.trim());
-    lines.push("", "## Folders", "");
-    for (const folder of overview.folders) {
-      const facts = [folder.role === "primary" ? "Pi's working folder" : folder.role, folder.access === "write" ? "read and write" : "read only", folder.branch ? `branch ${plain(folder.branch)}` : "", folder.worktree ? `worktree of ${plain(folder.worktree.repo)}` : ""].filter(Boolean);
-      lines.push(`- ${code(folder.path)}: ${facts.join(", ")}`);
-      if (folder.role === "notes" || folder.role === "work" || folder.access === "read") continue;
-      const changed = (await changedFiles(folder.path)) ?? [];
-      for (const file of changed.slice(0, 50)) lines.push(`  - changed: ${code(file)}`);
-      if (changed.length > 50) lines.push(`  - … and ${changed.length - 50} more`);
-    }
-    if (overview.artifacts.length > 0) {
-      lines.push("", "## Artifacts", "");
-      for (const artifact of overview.artifacts) lines.push(`- ${plain(artifact.title)} (${artifact.kind}): ${code(artifact.rel)}`);
-    }
-    const file = saveSnapshot(dir, `${lines.join("\n")}\n`, now);
-    this.emit();
-    return file;
   }
 
   private now(): Date {

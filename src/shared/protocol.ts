@@ -10,8 +10,8 @@
  */
 import { parseIntentAction } from "./intent.ts";
 import type { IntentAction } from "./intent.ts";
-import { ARTIFACT_REQUESTS, MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, isBranchName, isKbProject, isKbTopic } from "./hub.ts";
-import type { ArtifactRequest, FolderAccess, HubState, MemoryChoice, NewThreadFolder } from "./hub.ts";
+import { MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, isKbProject, isKbTopic } from "./hub.ts";
+import type { FolderAccess, HubState, MemoryChoice, NewThreadFolder } from "./hub.ts";
 import { MAX_IMAGES_PER_PROMPT, isBlobId } from "./images.ts";
 import { isPermissionChoice, isPermissionMode } from "./permission-wire.ts";
 import type { PermissionChoice, PermissionMode, RuleScope } from "./permission-wire.ts";
@@ -83,10 +83,6 @@ export type ClientMsg =
   | { kind: "rename_thread"; reqId: string; threadId: string; title: string }
   /** Take a thread off the lists. Nothing of it is deleted. */
   | { kind: "archive_thread"; reqId: string; threadId: string }
-  /** Put an archived thread back on the list. */
-  | { kind: "unarchive_thread"; reqId: string; threadId: string }
-  /** Forget a thread and delete its conversation (Pi's session file). Folders and saved artifacts stay. */
-  | { kind: "delete_thread"; reqId: string; threadId: string }
   /** Make a thread that begins as a copy of this one's conversation, and show it. */
   | { kind: "branch_thread"; reqId: string; threadId: string }
   /** Something done in the intent panel of a thread: edit it, keep or undo Pi's change, answer Pi's question, split off a detour. */
@@ -107,10 +103,6 @@ export type ClientMsg =
   /** The browser form, which has no dialog. */
   | { kind: "add_workspace_folder"; reqId: string; workspaceId: string; path: string }
   | { kind: "remove_workspace_folder"; reqId: string; workspaceId: string; path: string }
-  /** Save where the thread shown stands into its work folder in the knowledge base. */
-  | { kind: "save_snapshot"; reqId: string; note: string }
-  /** Ask Pi, in the thread shown, to make an artifact. */
-  | { kind: "make_artifact"; reqId: string; artifact: ArtifactRequest }
   /** Speak the explainer of the thread shown. The result arrives when the sound is built. */
   | { kind: "build_narration"; reqId: string }
   /** The owner changes the outcome record of the thread shown (see `outcomes.ts`). */
@@ -198,8 +190,6 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     }
     case "open_thread":
     case "archive_thread":
-    case "unarchive_thread":
-    case "delete_thread":
     case "branch_thread":
     case "mark_reviewed":
     case "review_later": {
@@ -226,10 +216,8 @@ export function parseClientMsg(raw: string): ClientMsg | null {
         if (!isRecord(entry)) return null;
         const path = shortString(entry["path"], 4096);
         const access = entry["access"];
-        const branch = entry["branch"];
         if (path === null || !path.startsWith("/") || (access !== "read" && access !== "write")) return null;
-        if (branch !== undefined && (typeof branch !== "string" || !isBranchName(branch))) return null;
-        folders.push(branch === undefined ? { path, access } : { path, access, branch });
+        folders.push({ path, access });
       }
       if (value["memory"] === undefined) return { kind: "create_thread", reqId, workspaceId, title, folders };
       const memory = memoryChoice(value["memory"]);
@@ -270,14 +258,6 @@ export function parseClientMsg(raw: string): ClientMsg | null {
       const workspaceId = idString(value["workspaceId"]);
       const path = shortString(value["path"], 4096);
       return workspaceId === null || path === null ? null : { kind: value["kind"], reqId, workspaceId, path };
-    }
-    case "save_snapshot": {
-      const note = value["note"] ?? "";
-      return typeof note !== "string" || note.length > 4000 ? null : { kind: "save_snapshot", reqId, note };
-    }
-    case "make_artifact": {
-      const artifact = ARTIFACT_REQUESTS.find((kind) => kind === value["artifact"]);
-      return artifact === undefined ? null : { kind: "make_artifact", reqId, artifact };
     }
     case "build_narration":
       return { kind: "build_narration", reqId };

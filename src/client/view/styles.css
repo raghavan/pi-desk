@@ -2104,7 +2104,6 @@ button.icon:focus-visible,
 .dialog input[type="text"],
 .dialog input:not([type]),
 .dialog select,
-.dialog textarea,
 .memory-picker input,
 .memory-picker select,
 .library-search {
@@ -2122,7 +2121,6 @@ button.icon:focus-visible,
 .side-form input:focus,
 .dialog input:focus,
 .dialog select:focus,
-.dialog textarea:focus,
 .memory-picker input:focus,
 .memory-picker select:focus,
 .library-search:focus {
@@ -2437,7 +2435,7 @@ button.icon:focus-visible,
   color: var(--accent);
 }
 
-/* ---- dialogs: new thread, save snapshot, one artifact ------------------------------- */
+/* ---- dialogs: choosing a thread's memory, one artifact ------------------------------- */
 
 .quick-open {
   overflow-y: auto;
@@ -2454,10 +2452,6 @@ button.icon:focus-visible,
   border-radius: 8px;
   background: var(--surface);
   font-size: 12.5px;
-}
-
-.dialog-small {
-  width: min(32rem, 94%);
 }
 
 .dialog-head {
@@ -2488,13 +2482,6 @@ button.icon:focus-visible,
 }
 
 .field > span {
-  color: var(--muted);
-  font-size: 11.5px;
-}
-
-.dialog-help {
-  flex: 1 1 100%;
-  margin: 0;
   color: var(--muted);
   font-size: 11.5px;
 }

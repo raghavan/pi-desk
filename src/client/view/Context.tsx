@@ -36,7 +36,7 @@ export interface ContextProps {
   connection: Connection;
   /** The conversation of the thread shown: the figures' details are worked out from it. Null until the server sent it. */
   app: AppState | null;
-  /** Changes when the view should be read again: a run ended, a snapshot was saved. */
+  /** Changes when the view should be read again: a run ended. */
   refreshKey: string;
   onOpenArtifact: (artifact: ArtifactInfo) => void;
   /** Can Pi be asked something now (it is ready and idle)? The outcome panel's run buttons wait for it. */

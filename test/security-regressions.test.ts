@@ -29,7 +29,7 @@ import { ThreadHub } from "../src/server/thread-hub.ts";
 import { startWebServer } from "../src/server/web-server.ts";
 import type { RunningWebServer } from "../src/server/web-server.ts";
 import { WorkspaceStore } from "../src/server/workspace-store.ts";
-import { addWorktree, changedFiles, gitProfile, runGit } from "../src/server/worktrees.ts";
+import { changedFiles, gitProfile, runGit } from "../src/server/worktrees.ts";
 import { fakeSpawner } from "./helpers/fake-child.ts";
 
 let base: string;
@@ -106,29 +106,18 @@ describe("git run by the server in a folder Pi may write to", () => {
     expect(existsSync(proof)).toBe(false);
   });
 
-  it.runIf(process.platform === "darwin")("making a worktree runs neither the repository's hook nor its filter, and git writes only in the repository and the new folder", async () => {
+  it.runIf(process.platform === "darwin")("git started by the server cannot change a repository", async () => {
     const project = repo("project");
-    const hook = join(base, "hook-ran");
-    const filter = join(base, "filter-ran");
-    file(join(project, ".git", "hooks", "post-checkout"), `#!/bin/sh\ntouch "${hook}"\n`);
-    execFileSync("chmod", ["+x", join(project, ".git", "hooks", "post-checkout")]);
-    file(join(project, ".gitattributes"), "* filter=x\n");
-    git(project, "add", ".gitattributes");
-    git(project, "commit", "-q", "-m", "attributes");
-    git(project, "config", "filter.x.smudge", `sh -c 'touch "${filter}"; cat'`);
-
-    const made = await addWorktree(project, join(base, "trees", "topic"), "topic");
-    expect(readFileSync(join(made, "a.txt"), "utf8")).toBe("a\n");
-    expect(existsSync(hook)).toBe(false);
-    expect(existsSync(filter)).toBe(false);
+    const failed = await new Promise<boolean>((resolve) => runGit(["-C", project, "branch", "made-by-the-server"], {}, (error) => resolve(error !== null)));
+    expect(failed).toBe(true);
+    expect(git(project, "branch", "--list", "made-by-the-server").toString().trim()).toBe("");
   });
 
-  it("the profile git runs under: no network, no writing but where it was told, no program but git's own", () => {
+  it("the profile git runs under: no network, no writing, no program but git's own", () => {
     const programs = { command: "/opt/git/libexec/git-core/git", helpers: "/opt/git/libexec/git-core" };
     const asking = gitProfile(programs);
     for (const rule of ["(deny network*)", "(deny file-write*)", '(allow file-write* (literal "/dev/null"))', "(deny process-exec*)", '(allow process-exec* (literal "/opt/git/libexec/git-core/git") (subpath "/opt/git/libexec/git-core"))']) expect(asking).toContain(rule);
     expect(asking).not.toMatch(/allow file-write\* .*subpath/);
-    expect(gitProfile(programs, ["/r/.git", "/trees/topic"])).toContain('(allow file-write* (literal "/dev/null") (subpath "/r/.git") (subpath "/trees/topic"))');
   });
 
   it("where there is no sandbox, git's own switches still keep the fsmonitor program and the hooks from running", async () => {

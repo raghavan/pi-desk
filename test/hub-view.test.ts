@@ -5,7 +5,7 @@ import type { ArtifactInfo, HubState, ThreadInfo } from "../src/shared/hub.ts";
 
 const artifact = (rel: string, modified: string): ArtifactInfo => ({ path: `/kb/${rel}`, rel, kind: "diagram", content: "image", title: rel, modified, project: "p", topic: "t", view: "image" });
 const thread = (id: string, workspaceId: string, extra: Partial<ThreadInfo> = {}): ThreadInfo => ({ id, workspaceId, title: `Thread ${id}`, created: "2026-01-01T00:00:00Z", lastActive: "2026-01-01T00:00:00Z", folders: [], memory: { project: workspaceId }, activity: "asleep", ...extra });
-const hub = (threads: ThreadInfo[]): HubState => ({ workspaces: [{ id: "a", name: "A", folders: ["/a"], kbProject: "a" }, { id: "b", name: "B", folders: [], kbProject: "b" }], threads, archived: [], kbRoot: "/kb", folderDialog: false });
+const hub = (threads: ThreadInfo[]): HubState => ({ workspaces: [{ id: "a", name: "A", folders: ["/a"], kbProject: "a" }, { id: "b", name: "B", folders: [], kbProject: "b" }], threads, kbRoot: "/kb", folderDialog: false });
 
 describe("artifacts by content type", () => {
   it("puts them under their types in a fixed order, the most recently changed first, and leaves empty types out", () => {

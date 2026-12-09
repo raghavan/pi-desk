@@ -393,10 +393,6 @@ async function answerQuery(reqId: string, query: Query, context: ClientContext):
         data = hub.memoryText(threadId, query.path);
         break;
       }
-      case "folder_facts":
-        if (!options.hub) throw new Error(NO_HUB);
-        data = await options.hub.folderFacts(query.path);
-        break;
       // Questions about files and code go to the reader of the thread shown.
       default: {
         const threadId = context.threadId();
@@ -535,12 +531,6 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
         }
         break;
       }
-      case "unarchive_thread":
-        needHub().unarchiveThread(msg.threadId);
-        break;
-      case "delete_thread":
-        await needHub().deleteThread(msg.threadId);
-        break;
       case "branch_thread":
         context.show(await needHub().branchThread(msg.threadId));
         break;
@@ -582,17 +572,6 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
       case "remove_workspace_folder":
         needHub().removeWorkspaceFolder(msg.workspaceId, msg.path);
         break;
-      case "save_snapshot": {
-        const { hub: h, threadId } = hubAndThread(context);
-        const file = await h.saveSnapshot(threadId, msg.note);
-        h.hostOf(threadId)?.notice("info", `Snapshot saved to the knowledge base: ${file}`);
-        break;
-      }
-      case "make_artifact": {
-        const { hub: h, threadId } = hubAndThread(context);
-        await h.makeArtifact(threadId, msg.artifact);
-        break;
-      }
       case "outcome_edit": {
         const { hub: h, threadId } = hubAndThread(context);
         h.editOutcome(threadId, msg.edit);

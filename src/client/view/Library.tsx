@@ -8,7 +8,7 @@ import { ArtifactsByContent } from "./Artifacts.tsx";
 export interface LibraryProps {
   hub: HubState;
   connection: Connection;
-  /** Changes when the view should be read again: a run ended, a snapshot was saved. */
+  /** Changes when the view should be read again: a run ended. */
   refreshKey: string;
   onOpenArtifact: (artifact: ArtifactInfo) => void;
   onOpenThread: (threadId: string) => void;

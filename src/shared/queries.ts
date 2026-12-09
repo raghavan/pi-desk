@@ -13,7 +13,7 @@
  * conversion happens in one place, on the server.
  */
 
-import type { ArtifactInfo, ExplainerAnswer, FolderFacts, MemoryPlaces, OverviewAnswer } from "./hub.ts";
+import type { ArtifactInfo, ExplainerAnswer, MemoryPlaces, OverviewAnswer } from "./hub.ts";
 import type { OutcomeAnswer } from "./outcomes.ts";
 
 export interface CodePosition {
@@ -49,8 +49,6 @@ export type Query =
   | { type: "memory_places" }
   /** The text of one of the memory files of the thread shown (an AGENTS.md, a project note). `path` is one the overview listed. */
   | { type: "memory_file"; path: string }
-  /** What a workspace's folder can be to a new thread: is it a repository, and on which branch. */
-  | { type: "folder_facts"; path: string }
   /** The text of a file. `path` may be relative to the project folder. */
   | { type: "file"; path: string }
   | { type: "preview_image"; path: string }
@@ -128,7 +126,6 @@ export interface Answers {
   artifacts: ArtifactInfo[];
   artifact: { path: string; text: string };
   explainer: ExplainerAnswer;
-  folder_facts: FolderFacts;
   memory_places: MemoryPlaces;
   memory_file: { path: string; text: string };
 }
@@ -156,7 +153,6 @@ export function parseQuery(value: unknown): Query | null {
     case "outline":
     case "artifact":
     case "memory_file":
-    case "folder_facts":
       return { type: v["type"], path };
     case "definition":
     case "references":

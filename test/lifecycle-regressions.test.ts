@@ -429,9 +429,8 @@ describe("ThreadHub: two servers on one list of threads", () => {
     expect(() => second.hub.enter(id)).toThrow("This thread is open in another Pi Desk window.");
     expect(second.hub.hostOf(id)).toBeUndefined();
     expect(second.calls).toHaveLength(0);
-    // Nor may it be archived or deleted (with its session file) under the first server's Pi.
+    // Nor may it be archived under the first server's Pi.
     await expect(second.hub.archiveThread(id)).rejects.toThrow(/open in another Pi Desk window/);
-    await expect(second.hub.deleteThread(id)).rejects.toThrow(/open in another Pi Desk window/);
     expect(first.hub.state().threads.some((t) => t.id === id)).toBe(true);
 
     // The first server lets go when its Pi is gone; then the second may open the thread, on the same session.
@@ -539,7 +538,6 @@ describe("ThreadHub: wording", () => {
     expect(() => r.hub.createWorkspace("  ")).toThrow("A project needs a name.");
     expect(() => r.hub.renameWorkspace("gone", "x")).toThrow("That project is not in the list any more.");
     expect(() => r.hub.addWorkspaceFolder("gone", dir("x"))).toThrow("That project is not in the list any more.");
-    await expect(r.hub.folderFacts(dir("y"))).rejects.toThrow("That folder is not in a project.");
     await expect(r.hub.createThread({ workspaceId: "app", title: "t", folders: [{ path: dir("z"), access: "write" }] })).rejects.toThrow(/is not one of the project's folders\.$/);
     await r.hub.stop();
   });

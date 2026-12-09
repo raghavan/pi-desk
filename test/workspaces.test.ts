@@ -16,7 +16,7 @@ import { evaluate } from "../src/pi-extension/policy.ts";
 import type { PolicyEnv } from "../src/pi-extension/policy.ts";
 import { AgentHost } from "../src/server/agent-host.ts";
 import { BlobStore } from "../src/server/blob-store.ts";
-import { kbFile, listArtifacts, memoryPlaces, readArtifactText, readExplainer, resolveKbRoot, saveSnapshot, workDir } from "../src/server/knowledge.ts";
+import { kbFile, listArtifacts, memoryPlaces, readArtifactText, readExplainer, resolveKbRoot, workDir } from "../src/server/knowledge.ts";
 import { NARRATION_VOICE, buildNarration, findKokoroPython } from "../src/server/narration.ts";
 import type { RunPython } from "../src/server/narration.ts";
 import { contextParts, memoryFiles } from "../src/server/overview.ts";
@@ -26,10 +26,9 @@ import type { HostSpec } from "../src/server/thread-hub.ts";
 import { startWebServer } from "../src/server/web-server.ts";
 import type { RunningWebServer } from "../src/server/web-server.ts";
 import { MAX_THREADS, WorkspaceStore } from "../src/server/workspace-store.ts";
-import { addWorktree, changedFiles, currentBranch, folderFacts, worktreePath } from "../src/server/worktrees.ts";
-import { artifactPrompt } from "../src/shared/artifact-prompts.ts";
+import { changedFiles, currentBranch } from "../src/server/worktrees.ts";
 import { formatFolderNote, formatMemoryNote, parseMemoryNote, parsePromptNotes } from "../src/shared/folders.ts";
-import { DEFAULT_THREAD_TITLE, NO_FOLDER_WORKSPACE, defaultMemoryProject, reviewQueue, isBranchName, parseExplainerScript, readingSeconds, slugify, titleFromMessage } from "../src/shared/hub.ts";
+import { DEFAULT_THREAD_TITLE, NO_FOLDER_WORKSPACE, defaultMemoryProject, reviewQueue, parseExplainerScript, readingSeconds, slugify, titleFromMessage } from "../src/shared/hub.ts";
 import type { HubState } from "../src/shared/hub.ts";
 import { encodeAsk } from "../src/shared/permission-wire.ts";
 import { PROTOCOL_VERSION, parseClientMsg, parseServerMsg } from "../src/shared/protocol.ts";
@@ -71,6 +70,16 @@ function repo(name: string): string {
   return path;
 }
 
+/**
+ * A worktree of `repoPath` on a new branch, made with git as a person would make one. Pi Desk makes none
+ * itself; a thread that works in one is shown with its repository and branch all the same.
+ */
+function worktree(repoPath: string, topic: string, branch: string): string {
+  const path = join(base, ".worktrees", basename(repoPath), topic);
+  execFileSync("git", ["-C", repoPath, "worktree", "add", "-q", "-b", branch, path], { stdio: "pipe" });
+  return path;
+}
+
 // ---- small pure things ---------------------------------------------------------
 
 describe("names", () => {
@@ -88,10 +97,6 @@ describe("names", () => {
     expect(titleFromMessage("")).toBe("");
   });
 
-  it("accepts ordinary branch names and nothing that git would read as something else", () => {
-    for (const good of ["feat/offline-sync", "fix-1", "release/1.2.x"]) expect(isBranchName(good), good).toBe(true);
-    for (const bad of ["", "-b", "--upload-pack=x", "a..b", "a b", "/a", "a/", "a.lock", "a//b", "a~1", "a:b", "a\nb", "a."]) expect(isBranchName(bad), JSON.stringify(bad)).toBe(false);
-  });
 });
 
 describe("the explainer script", () => {
@@ -261,48 +266,17 @@ describe("a folder added for reading only", () => {
 // ---- git ------------------------------------------------------------------------
 
 describe("worktrees", () => {
-  it("tells a repository's top folder from a plain folder and from a folder inside one", async () => {
+  it("reports the branch of a worktree and what changed in it, apart from its repository", async () => {
     const r = repo("repo");
-    expect(await folderFacts(r)).toMatchObject({ repo: true, branch: "main", name: "repo" });
-    expect(await folderFacts(dir("plain"))).toMatchObject({ repo: false });
-    expect((await folderFacts(dir("repo", "sub"))).repo).toBe(false);
-    const empty = dir("empty");
-    execFileSync("git", ["-C", empty, "init", "-q"], { stdio: "pipe" });
-    expect((await folderFacts(empty)).repo).toBe(false); // nothing to check out a second time
-  });
-
-  it("makes a worktree beside the repository on a new branch, and reports what changed in it", async () => {
-    const r = repo("repo");
-    const path = worktreePath(r, "offline-sync");
-    expect(path).toBe(join(base, ".worktrees", "repo", "offline-sync"));
-    const made = await addWorktree(r, path, "feat/offline-sync");
-    expect(made).toBe(path);
-    expect(readFileSync(join(made, "a.txt"), "utf8")).toBe("a\n");
+    const made = worktree(r, "offline-sync", "feat/offline-sync");
     expect(await currentBranch(made)).toBe("feat/offline-sync");
-    expect(await currentBranch(r)).toBe("main"); // the repository itself is left where it was
+    expect(await currentBranch(r)).toBe("main");
     expect(await changedFiles(made)).toEqual([]);
     writeFileSync(join(made, "b.txt"), "b");
     writeFileSync(join(made, "a.txt"), "changed");
     expect((await changedFiles(made))?.sort()).toEqual(["a.txt", "b.txt"]);
     expect(await changedFiles(r)).toEqual([]);
     expect(await changedFiles(dir("plain"))).toBeUndefined();
-  });
-
-  it("checks out a branch that exists, and refuses one that is checked out elsewhere", async () => {
-    const r = repo("repo");
-    execFileSync("git", ["-C", r, "branch", "existing"], { stdio: "pipe" });
-    await addWorktree(r, worktreePath(r, "one"), "existing");
-    await expect(addWorktree(r, worktreePath(r, "two"), "existing")).rejects.toThrow(/already checked out/);
-    await expect(addWorktree(r, worktreePath(r, "three"), "main")).rejects.toThrow(/already checked out/);
-  });
-
-  it("refuses a branch name that is an option, and a place that is taken", async () => {
-    const r = repo("repo");
-    await expect(addWorktree(r, worktreePath(r, "x"), "--detach")).rejects.toThrow(/branch name/);
-    await expect(addWorktree(r, worktreePath(r, "x"), "a b")).rejects.toThrow(/branch name/);
-    const taken = dir(".worktrees", "repo", "taken");
-    await expect(addWorktree(r, taken, "feat/x")).rejects.toThrow(/already exists/);
-    expect(existsSync(join(taken, "a.txt"))).toBe(false);
   });
 });
 
@@ -418,16 +392,6 @@ describe("the knowledge base", () => {
     expect(readArtifactText(kb, join(work, "problems.md")).text).toContain("Save lost offline");
     expect(() => readArtifactText(kb, join(work, "diagrams", "data-flow.svg"))).toThrow(/not text/);
     expect(() => readArtifactText(kb, join(work, "traces", "2026-12-05-session.md"))).toThrow(/not in the knowledge base/);
-  });
-
-  it("writes snapshots side by side, never one over another", () => {
-    const now = new Date(2026, 11, 5, 11, 20);
-    const first = saveSnapshot(work, "one", now);
-    const second = saveSnapshot(work, "two", now);
-    expect(first).toBe(join(work, "snapshots", "2026-12-05-1120-2.md")); // the fixture already has 1120
-    expect(second).toBe(join(work, "snapshots", "2026-12-05-1120-3.md"));
-    expect(readFileSync(join(work, "snapshots", "2026-12-05-1120.md"), "utf8")).toBe("# Snapshot: Offline\n");
-    expect(readFileSync(first, "utf8")).toBe("one");
   });
 
   it("reads an explainer with the sound that is still current", () => {
@@ -557,9 +521,7 @@ describe("the new messages", () => {
 
   it("accepts what the page sends", () => {
     expect(parse({ kind: "open_thread", threadId: "abc123" })).toEqual({ kind: "open_thread", reqId: "c1", threadId: "abc123" });
-    expect(parse({ kind: "create_thread", workspaceId: "w", title: "", folders: [{ path: "/a", access: "write", branch: "feat/x" }, { path: "/b", access: "read" }] })).toMatchObject({ kind: "create_thread", folders: [{ branch: "feat/x" }, { access: "read" }] });
-    expect(parse({ kind: "save_snapshot" })).toEqual({ kind: "save_snapshot", reqId: "c1", note: "" });
-    expect(parse({ kind: "make_artifact", artifact: "data-flow" })).toMatchObject({ artifact: "data-flow" });
+    expect(parse({ kind: "create_thread", workspaceId: "w", title: "", folders: [{ path: "/a", access: "write" }, { path: "/b", access: "read" }] })).toMatchObject({ kind: "create_thread", folders: [{ path: "/a", access: "write" }, { path: "/b", access: "read" }] });
     expect(parse({ kind: "choose_workspace_folder" })).toEqual({ kind: "choose_workspace_folder", reqId: "c1" });
     expect(parse({ kind: "set_folder_access", path: "/a", access: "read" })).toMatchObject({ access: "read" });
   });
@@ -570,13 +532,10 @@ describe("the new messages", () => {
       { kind: "open_thread", threadId: 7 },
       { kind: "create_thread", workspaceId: "w", title: "t", folders: [{ path: "relative", access: "write" }] },
       { kind: "create_thread", workspaceId: "w", title: "t", folders: [{ path: "/a", access: "admin" }] },
-      { kind: "create_thread", workspaceId: "w", title: "t", folders: [{ path: "/a", access: "write", branch: "--force" }] },
       { kind: "create_thread", workspaceId: "w", title: "t", folders: "all" },
       { kind: "create_thread", workspaceId: "w", title: "x".repeat(500), folders: [] },
       { kind: "create_thread", workspaceId: "w", title: "t", folders: Array.from({ length: 50 }, (_, i) => ({ path: `/f${i}`, access: "read" })) },
-      { kind: "make_artifact", artifact: "anything" },
       { kind: "set_folder_access", path: "/a", access: "all" },
-      { kind: "save_snapshot", note: "x".repeat(5000) },
       { kind: "rename_thread", threadId: "t", title: "" },
       { kind: "create_workspace", name: "" },
     ]) {
@@ -592,24 +551,12 @@ describe("the new messages", () => {
     expect(parseQuery({ type: "explainer", rel: "projects/p/work/t/explainer/script.json" })).toMatchObject({ rel: "projects/p/work/t/explainer/script.json" });
     expect(parseQuery({ type: "explainer", rel: 5 })).toBeNull();
     expect(parseQuery({ type: "artifact", path: "/kb/x.md" })).toEqual({ type: "artifact", path: "/kb/x.md" });
-    expect(parseQuery({ type: "folder_facts" })).toBeNull();
     expect(parseServerMsg(JSON.stringify({ kind: "hub", hub: { workspaces: [], threads: [] }, current: null }))).not.toBeNull();
     expect(parseServerMsg(JSON.stringify({ kind: "hub", hub: [], current: null }))).toBeNull();
   });
 
-  it("names the place and the shape in what it asks Pi", () => {
-    expect(artifactPrompt("explainer", "/kb/work/t")).toContain("/kb/work/t/explainer/script.json");
-    expect(artifactPrompt("data-flow", "/kb/work/t")).toContain("/kb/work/t/diagrams/data-flow.svg");
-    expect(artifactPrompt("architecture", "/kb/work/t")).toContain("/kb/work/t/diagrams/architecture.svg");
-    expect(artifactPrompt("problems", "/kb/work/t")).toContain("/kb/work/t/problems.md");
-    for (const kind of ["explainer", "data-flow", "architecture", "problems"] as const) {
-      expect(artifactPrompt(kind, "/d")).toContain("Leave out secrets");
-      expect(titleFromMessage(artifactPrompt(kind, "/d"))).not.toMatch(/^\[/); // reads as a title if it is the first message
-    }
-  });
-
   it("drops the old conversation from the page when the thread changes", () => {
-    const hub: HubState = { workspaces: [], threads: [], archived: [], kbRoot: "/kb", folderDialog: false };
+    const hub: HubState = { workspaces: [], threads: [], kbRoot: "/kb", folderDialog: false };
     let ui = uiReducer(initialUiState, { type: "server", msg: { kind: "hub", hub, current: "a" } });
     ui = uiReducer(ui, { type: "server", msg: { kind: "snapshot", protocol: PROTOCOL_VERSION, seq: 7, state: initialAppState({ cwd: "/a" }) } });
     expect(ui).toMatchObject({ current: "a", seq: 7 });
@@ -702,6 +649,19 @@ function rig(options: { maxLive?: number; grace?: number; legacy?: Record<string
   const states: HubState[] = [];
   hub.subscribe((state) => states.push(state));
   return { hub, store, kb, children: spawner.children, calls: spawner.calls, specs, sessions, states };
+}
+
+/**
+ * A thread that works in a worktree, as the list of threads holds one. Written into the list here, as an
+ * earlier version or another window would have left it: the hub itself makes no worktree.
+ */
+function worktreeThread(r: Rig, workspaceId: string, repoPath: string, topic: string, branch: string, extras: Array<{ path: string; access: "read" | "write" }> = []): { id: string; path: string } {
+  const path = worktree(repoPath, topic, branch);
+  const id = `aa${String(r.store.read().threads.length).padStart(10, "0")}`;
+  const when = new Date().toISOString();
+  r.store.mutate((data) => void data.threads.push({ id, workspaceId, title: topic, topic, created: when, lastActive: when, cwd: path, worktree: { repo: repoPath, branch }, extras }));
+  r.hub.outcome(id); // a question about it makes the hub read the list again
+  return { id, path };
 }
 
 const stored = (path: string, firstMessage: string, modified: string, extra: Partial<StoredSession> = {}): StoredSession => ({ path, id: path.replace(/^.*\/|\.jsonl$/g, ""), modified: new Date(modified), messageCount: 2, firstMessage, ...extra });
@@ -799,9 +759,8 @@ describe("the hub: starting", () => {
     const a = repo("a");
     await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
     const workspaceId = r.hub.state().workspaces[0]!.id;
-    const thread = await r.hub.createThread({ workspaceId, title: "Feature", folders: [{ path: a, access: "write", branch: "feat/x" }] });
-    const worktree = r.hub.state().threads.find((t) => t.id === thread)!.folders[0]!.path;
-    const opened = await r.hub.init({ projectDir: worktree, noFolder: false, fresh: false });
+    const { id: thread, path } = worktreeThread(r, workspaceId, a, "feature", "feat/x");
+    const opened = await r.hub.init({ projectDir: path, noFolder: false, fresh: false });
     expect(opened).toBe(thread);
     expect(r.hub.state().workspaces).toHaveLength(1);
   });
@@ -1022,7 +981,7 @@ describe("the hub: threads and their Pi", () => {
   });
 });
 
-describe("the hub: branching, restoring and deleting", () => {
+describe("the hub: branching", () => {
   /** A hub with one thread whose session file is really on disk, and a stand-in for Pi's copy of a session. */
   async function used() {
     const forks: Array<{ from: string; cwd: string }> = [];
@@ -1082,61 +1041,9 @@ describe("the hub: branching, restoring and deleting", () => {
     await expect(r.hub.branchThread(id)).rejects.toThrow(/session file of that thread was not found/);
   });
 
-  it("puts an archived thread back on the list", async () => {
-    const { r, id } = await used();
-    const other = await r.hub.createThread({ workspaceId: "app", title: "Other", folders: [] });
-    await r.hub.archiveThread(other);
-    expect(r.hub.state().threads.map((t) => t.id)).toEqual([id]);
-    expect(r.hub.state().archived.map((t) => t.id)).toEqual([other]);
-    r.hub.unarchiveThread(other);
-    expect(r.hub.state().archived).toEqual([]);
-    expect(r.hub.state().threads.map((t) => t.id).sort()).toEqual([id, other].sort());
-    expect(() => r.hub.unarchiveThread(other)).toThrow(/not among the archived/);
-  });
-
-  it("deletes a thread and its session file, and leaves its folder, its saved work and its branches", async () => {
-    const { r, project, session, id } = await used();
-    const child = await r.hub.branchThread(id);
-    const other = await r.hub.createThread({ workspaceId: "app", title: "Other", folders: [] });
-    r.hub.enter(id);
-    await ready(r, id);
-    await expect(r.hub.deleteThread(id)).rejects.toThrow(/Open another thread first/);
-    r.hub.prepareForPrompt(id);
-    const work = r.hub.state().threads.find((t) => t.id === id)!.folders.find((f) => f.role === "work")!.path;
-    writeFileSync(join(work, "notes.md"), "kept");
-    r.hub.leave(id);
-    r.hub.enter(other);
-    await r.hub.deleteThread(id);
-    expect(existsSync(session)).toBe(false);
-    expect(existsSync(project)).toBe(true);
-    expect(readFileSync(join(work, "notes.md"), "utf8")).toBe("kept");
-    expect(r.store.read().threads.some((t) => t.id === id)).toBe(false);
-    // The branch is a thread of its own now, with its own copy of the conversation.
-    const left = r.hub.state().threads.find((t) => t.id === child)!;
-    expect(left.parentId).toBeUndefined();
-    expect(existsSync(join(base, "sessions", "fork1.jsonl"))).toBe(true);
-    // The file is gone, so Pi no longer lists the session and it is not taken in again as a thread.
-    r.sessions.set(project, []);
-    await r.hub.init({ projectDir: project, noFolder: false, fresh: false });
-    expect(r.hub.state().threads.map((t) => t.id).sort()).toEqual([child, other].sort());
-    await expect(r.hub.deleteThread(id)).rejects.toThrow(/not there any more/);
-    await r.hub.stop();
-  });
-
-  it("deletes an archived thread, and never a session file another thread names", async () => {
-    const { r, session, id } = await used();
-    r.store.mutate((data) => void data.threads.push({ ...data.threads.find((t) => t.id === id)!, id: "twin" }));
-    await r.hub.archiveThread(id);
-    await r.hub.deleteThread(id);
-    expect(r.hub.state().archived).toEqual([]);
-    expect(existsSync(session)).toBe(true); // "twin" still names it
-  });
-
-  it("accepts the three requests from a page, by thread id only", () => {
-    for (const kind of ["branch_thread", "unarchive_thread", "delete_thread"]) {
-      expect(parseClientMsg(JSON.stringify({ kind, reqId: "1", threadId: "abc123" }))).toEqual({ kind, reqId: "1", threadId: "abc123" });
-      expect(parseClientMsg(JSON.stringify({ kind, reqId: "1", threadId: "../x" }))).toBeNull();
-    }
+  it("accepts the request from a page, by thread id only", () => {
+    expect(parseClientMsg(JSON.stringify({ kind: "branch_thread", reqId: "1", threadId: "abc123" }))).toEqual({ kind: "branch_thread", reqId: "1", threadId: "abc123" });
+    expect(parseClientMsg(JSON.stringify({ kind: "branch_thread", reqId: "1", threadId: "../x" }))).toBeNull();
   });
 });
 
@@ -1204,27 +1111,25 @@ describe("agent-requested project handoffs", () => {
 });
 
 describe("the hub: making a thread", () => {
-  it("gives each thread its own worktree and branch, so two threads in one repository never share files", async () => {
+  it("shows a thread that works in a worktree with its repository and branch, and starts its Pi there", async () => {
     const r = rig();
     const a = repo("a");
     const lib = dir("lib");
     await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
     r.hub.addWorkspaceFolder("a", lib);
-    const one = await r.hub.createThread({ workspaceId: "a", title: "Offline sync", folders: [{ path: a, access: "write", branch: "feat/offline-sync" }, { path: lib, access: "read" }] });
-    const two = await r.hub.createThread({ workspaceId: "a", title: "Reading progress", folders: [{ path: a, access: "write", branch: "feat/reading-progress" }] });
+    const one = worktreeThread(r, "a", a, "offline-sync", "feat/offline-sync", [{ path: lib, access: "read" }]);
+    const two = worktreeThread(r, "a", a, "reading-progress", "feat/reading-progress");
     const info = (id: string) => r.hub.state().threads.find((t) => t.id === id)!;
-    expect(info(one).folders).toEqual([
-      { path: join(base, ".worktrees", "a", "offline-sync"), role: "primary", access: "write", worktree: { repo: a, branch: "feat/offline-sync" } },
+    expect(info(one.id).folders).toEqual([
+      { path: one.path, role: "primary", access: "write", worktree: { repo: a, branch: "feat/offline-sync" } },
       { path: lib, role: "extra", access: "read" },
     ]);
-    expect(info(two).folders[0]?.path).toBe(join(base, ".worktrees", "a", "reading-progress"));
-    writeFileSync(join(info(one).folders[0]!.path, "a.txt"), "changed in one");
-    expect(readFileSync(join(info(two).folders[0]!.path, "a.txt"), "utf8")).toBe("a\n");
-    expect(readFileSync(join(a, "a.txt"), "utf8")).toBe("a\n");
+    expect(info(two.id).folders[0]).toMatchObject({ path: two.path, worktree: { repo: a, branch: "feat/reading-progress" } });
+    expect((await r.hub.overview(one.id)).folders[0]).toMatchObject({ name: "a", branch: "feat/offline-sync", changed: 0 });
 
-    r.hub.enter(one);
-    await ready(r, one);
-    expect(r.calls[0]?.cwd).toBe(join(base, ".worktrees", "a", "offline-sync"));
+    r.hub.enter(one.id);
+    await ready(r, one.id);
+    expect(r.calls[0]?.cwd).toBe(one.path);
     // The gate of that thread: the library may be read, not changed.
     const list = readFolderList(r.specs[0]!.foldersFile, "new0", dir("home"));
     expect(list).toMatchObject({ folders: [lib], readOnly: [lib] });
@@ -1235,13 +1140,12 @@ describe("the hub: making a thread", () => {
     const r = rig();
     const a = repo("a");
     await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
-    await r.hub.createThread({ workspaceId: "a", title: "Same", folders: [{ path: a, access: "write", branch: "one" }] });
-    await r.hub.createThread({ workspaceId: "a", title: "Same", folders: [{ path: a, access: "write", branch: "two" }] });
+    await r.hub.createThread({ workspaceId: "a", title: "Same", folders: [{ path: a, access: "write" }] });
+    await r.hub.createThread({ workspaceId: "a", title: "Same", folders: [{ path: a, access: "write" }] });
     expect(r.store.read().threads.map((t) => t.topic)).toEqual([undefined, "same", "same-2"]);
-    expect(existsSync(join(base, ".worktrees", "a", "same-2", "a.txt"))).toBe(true);
   });
 
-  it("uses a folder as it is when asked, and runs without a folder when every folder is read-only", async () => {
+  it("uses a folder as it is, and runs without a folder when every folder is read-only", async () => {
     const r = rig();
     const a = repo("a");
     await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
@@ -1253,11 +1157,10 @@ describe("the hub: making a thread", () => {
     r.hub.enter(reading);
     await ready(r, reading);
     expect(r.specs[0]).toMatchObject({ noFolder: true, projectDir: join(base, "state", "conversations") });
-    expect(existsSync(join(base, ".worktrees"))).toBe(false);
     await r.hub.stop();
   });
 
-  it("refuses folders the workspace does not list, a worktree of what is not a repository, and a worktree for reading", async () => {
+  it("refuses folders the workspace does not list, and a folder chosen twice", async () => {
     const r = rig();
     const a = repo("a");
     const plain = dir("plain");
@@ -1267,14 +1170,9 @@ describe("the hub: making a thread", () => {
     const before = count();
     await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: dir("elsewhere"), access: "write" }] })).rejects.toThrow(/not one of the project's folders/);
     await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: "/etc", access: "read" }] })).rejects.toThrow(/not one of the project's folders/);
-    await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: plain, access: "write", branch: "b" }] })).rejects.toThrow(/Not a git repository/);
-    await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: a, access: "read", branch: "b" }] })).rejects.toThrow(/only read/);
     await expect(r.hub.createThread({ workspaceId: "a", title: "x", folders: [{ path: a, access: "write" }, { path: a, access: "read" }] })).rejects.toThrow(/twice/);
     await expect(r.hub.createThread({ workspaceId: "gone", title: "x", folders: [] })).rejects.toThrow(/not in the list/);
     await expect(r.hub.createThread({ workspaceId: NO_FOLDER_WORKSPACE, title: "x", folders: [{ path: a, access: "write" }] })).rejects.toThrow(/not one of the project's folders/);
-    expect(count()).toBe(before);
-    // A second worktree failing leaves the first where it is, and says so.
-    await expect(r.hub.createThread({ workspaceId: "a", title: "half", folders: [{ path: a, access: "write", branch: "ok" }, { path: plain, access: "write", branch: "b" }] })).rejects.toThrow(/left in place.*\.worktrees\/a\/half/);
     expect(count()).toBe(before);
   });
 
@@ -1297,7 +1195,6 @@ describe("the hub: making a thread", () => {
     r.hub.renameWorkspace(id, "Renamed");
     r.hub.removeWorkspaceFolder(id, a);
     expect(r.hub.state().workspaces[0]).toMatchObject({ id: "my-app", name: "Renamed", folders: [], kbProject: "my-app" });
-    await expect(r.hub.folderFacts(a)).rejects.toThrow(/not in a project/);
     r.hub.removeWorkspace(id);
     expect(r.hub.state().workspaces.map((w) => w.id)).not.toContain("my-app");
   });
@@ -1336,12 +1233,11 @@ describe("the hub: New project from the folder dialog", () => {
     const fresh = dir("fresh");
     const linked = dir("linked");
     r.hub.addWorkspaceFolder("a", linked); // linked to "a", not its first folder
-    const thread = await r.hub.createThread({ workspaceId: "a", title: "Feature", folders: [{ path: a, access: "write", branch: "feat/x" }] });
-    const worktree = r.hub.state().threads.find((t) => t.id === thread)!.folders[0]!.path; // a thread's worktree
+    const made = worktreeThread(r, "a", a, "feature", "feat/x").path; // a thread's worktree
     const cases: Array<[string, string]> = [
       [fresh, "fresh"],
       [linked, "linked"],
-      [worktree, basename(worktree)],
+      [made, basename(made)],
     ];
     for (const [folder, name] of cases) {
       const before = sent.length;
@@ -1555,9 +1451,9 @@ describe("the hub: folders of a running thread", () => {
     expect(readFolderList(r.specs[0]!.foldersFile, "new0", home)).toMatchObject({ folders: [notes], readOnly: [notes] });
 
     r.hub.renameThread(id, "Offline sync");
-    const snapshot = await r.hub.saveSnapshot(id, "");
+    r.hub.prepareForPrompt(id); // makes the thread's work folder
     const work = join(notes, "work", "offline-sync");
-    expect(snapshot.startsWith(join(work, "snapshots"))).toBe(true);
+    expect(existsSync(work)).toBe(true);
     const list = readFolderList(r.specs[0]!.foldersFile, "new0", home);
     expect(list).toMatchObject({ folders: [notes, work], readOnly: [notes] });
     const env: PolicyEnv = { cwd: a, home, folders: list.folders, readOnly: list.readOnly ?? [] };
@@ -1585,7 +1481,7 @@ describe("the hub: a work folder that appears while Pi runs", () => {
     const gate = () => readFolderList(r.specs[0]!.foldersFile, "new0", home);
     expect(gate()).toMatchObject({ folders: [notes], readOnly: [notes] });
     // Someone makes the thread's work folder by hand (or another window of Pi Desk does).
-    await r.hub.saveSnapshot(id, ""); // settles the topic and makes the folder ...
+    r.hub.prepareForPrompt(id); // settles the topic and makes the folder ...
     const work = join(notes, "work", "offline");
     rmSync(work, { recursive: true }); // ... which then goes away again
     r.hub.syncFolders(id);
@@ -1615,50 +1511,31 @@ describe("the hub: the knowledge base", () => {
     return { r, a, id, host };
   }
 
-  it("saves a snapshot of where the thread stands, without the conversation", async () => {
-    const { r, a, id, host } = await started();
+  it("names a thread's work folder without a word of the conversation, and keeps the name when the thread is renamed", async () => {
+    const { r, id, host } = await started();
     await host.prompt("The secret plan is to rename everything");
     await until(() => r.hub.state().threads[0]?.title.startsWith("The secret plan") === true);
     finish(r.children[0]!);
     await ready(r, id);
-    // The title was made up from what was said. Nothing said goes into the knowledge base: not as a folder name, not as a heading.
-    const auto = await r.hub.saveSnapshot(id, "");
-    expect(auto).toMatch(/\/work\/thread-\d{4}-\d\d-\d\d-[0-9a-f]{4}\/snapshots\//);
-    expect(readFileSync(auto, "utf8")).not.toMatch(/secret/i);
+    const work = () => r.hub.state().threads[0]!.folders.find((f) => f.role === "work")!.path;
+    // The title was made up from what was said. Nothing said goes into the knowledge base: not as a folder name.
+    r.hub.prepareForPrompt(id);
+    expect(work()).toMatch(/\/work\/thread-\d{4}-\d\d-\d\d-[0-9a-f]{4}$/); // an untitled thread still gets a place
+    expect(host.getState().folders).toContain(work());
     rmSync(join(r.kb, "projects"), { recursive: true });
     r.store.mutate((data) => void delete data.threads[0]!.topic);
     r.hub.renameThread(id, "The secret plan is to rename everything"); // now it is your title
-    writeFileSync(join(a, "new file.txt"), "x");
-    const path = await r.hub.saveSnapshot(id, "Queue works; conflicts are next.");
-    expect(path).toMatch(/kb\/projects\/reader\/work\/the-secret-plan-is-to-rename\/snapshots\/\d{4}-\d\d-\d\d-\d{4}\.md$/);
-    const text = readFileSync(path, "utf8");
-    expect(text).toContain("# Snapshot: The secret plan is to rename everything");
-    expect(text).toContain("Queue works; conflicts are next.");
-    expect(text).toContain("branch main");
-    expect(text).toContain("changed: `new file.txt`"); // the name as it is, not as git quotes it
-    expect(text).toContain("- Messages: 1");
-    expect(text.match(/The secret plan/g)).toHaveLength(1); // the title only: nothing that was said is copied
+    r.hub.prepareForPrompt(id);
+    expect(work()).toBe(join(r.kb, "projects", "reader", "work", "the-secret-plan-is-to-rename"));
     // The topic does not move when the thread is renamed.
     r.hub.renameThread(id, "Renamed");
-    expect(await r.hub.saveSnapshot(id, "")).toContain("/work/the-secret-plan-is-to-rename/snapshots/");
-    expect(r.hub.artifacts(id).map((artifact) => artifact.kind)).toEqual(["snapshot", "snapshot"]);
+    r.hub.prepareForPrompt(id);
+    expect(work()).toBe(join(r.kb, "projects", "reader", "work", "the-secret-plan-is-to-rename"));
+    // A snapshot saved there by an earlier version is still listed, as the thread's.
+    file(join(work(), "snapshots", "2026-12-05-1120.md"), "# Snapshot: Offline\n");
+    expect(r.hub.artifacts(id).map((artifact) => artifact.kind)).toEqual(["snapshot"]);
     expect(r.hub.artifacts()[0]).toMatchObject({ workspaceId: "reader", threadId: id, project: "reader" });
     await r.hub.stop();
-  });
-
-  it("asks Pi for an artifact in the thread, in a work folder Pi may write in", async () => {
-    const { r, id, host } = await started();
-    await r.hub.makeArtifact(id, "data-flow");
-    const prompt = r.children[0]!.received.find((c) => c.type === "prompt");
-    const work = join(r.kb, "projects", "reader", "work");
-    const topic = readdirSync(work)[0]!;
-    expect(topic).toMatch(/^thread-\d{4}-\d\d-\d\d-[0-9a-f]{4}$/); // an untitled thread still gets a place
-    expect(String(prompt?.["message"])).toContain(`${join(work, topic)}/diagrams/data-flow.svg`);
-    expect(host.getState().folders).toContain(join(work, topic));
-    await until(() => r.hub.state().threads[0]?.activity === "working");
-    await expect(r.hub.makeArtifact(id, "problems")).rejects.toThrow(/Pi is working/);
-    await r.hub.stop();
-    await expect(r.hub.makeArtifact(id, "problems")).rejects.toThrow(/not running/);
   });
 
   it("answers the overview from what Pi reports and what is on disk", async () => {
@@ -1687,7 +1564,7 @@ describe("the hub: the knowledge base", () => {
     const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
     r.hub.renameThread(id, "Offline");
     expect(r.hub.explainer(id).script).toBeNull();
-    await r.hub.saveSnapshot(id, ""); // makes the work folder
+    r.hub.prepareForPrompt(id); // makes the work folder
     const work = workDir(r.kb, "reader", "offline");
     await expect(r.hub.narrate(id)).rejects.toThrow(/no explainer yet/);
     file(join(work, "explainer", "script.json"), JSON.stringify({ title: "Offline", scenes: [{ id: "one", title: "One", image: "one.svg", beats: [{ text: "A." }] }] }));
@@ -1816,9 +1693,10 @@ describe("a page and the hub", () => {
     const { ws, ask } = await serve(r, (purpose) => asked.push(purpose));
     await ready(r, id);
     expect(await ask({ kind: "query", query: { type: "overview" } })).toMatchObject({ ok: true, data: { threadId: id, folders: [{ name: "reader", branch: "main" }] } });
-    expect(await ask({ kind: "query", query: { type: "folder_facts", path: a } })).toMatchObject({ ok: true, data: { repo: true, branch: "main" } });
-    expect(await ask({ kind: "query", query: { type: "folder_facts", path: "/etc" } })).toMatchObject({ ok: false });
-    expect(await ask({ kind: "save_snapshot", note: "n" })).toMatchObject({ ok: true });
+    // A snapshot an earlier version saved in the thread's work folder: still listed, still read.
+    r.hub.renameThread(id, "Offline");
+    r.hub.prepareForPrompt(id);
+    file(join(r.kb, "projects", "reader", "work", "offline", "snapshots", "2026-12-05-1120.md"), "# Snapshot: Offline\n");
     const artifacts = await ask({ kind: "query", query: { type: "artifacts", scope: "thread" } });
     expect(artifacts).toMatchObject({ ok: true, data: [{ kind: "snapshot" }] });
     const path = (artifacts as { data: Array<{ path: string }> }).data[0]!.path;
@@ -1905,7 +1783,7 @@ describe("a page and the hub", () => {
     expect(r.hub.state().threads.map((t) => t.id)).toEqual([only]);
     expect(await ask({ kind: "archive_thread", threadId: only })).toMatchObject({ ok: true });
     expect(r.hub.state().threads).toEqual([]);
-    expect(r.hub.state().archived.map((t) => t.id)).toEqual([only]);
+    expect(r.store.read().threads.find((t) => t.id === only)?.archived).toBe(true); // off the list, not forgotten
     const last = msgs.filter((m) => m.kind === "hub").at(-1);
     expect(last).toMatchObject({ current: null });
     expect(await ask({ kind: "prompt", text: "hello" })).toMatchObject({ ok: false, error: expect.stringContaining("No thread is open") });
@@ -1922,7 +1800,7 @@ describe("a page and the hub", () => {
     expect(msgs[0]).toMatchObject({ kind: "hub", current: null });
     expect(await ask({ kind: "prompt", text: "hello" })).toMatchObject({ ok: false, error: expect.stringContaining("No thread is open") });
     expect(await ask({ kind: "query", query: { type: "files" } })).toMatchObject({ ok: false });
-    expect(await ask({ kind: "save_snapshot" })).toMatchObject({ ok: false });
+    expect(await ask({ kind: "build_narration" })).toMatchObject({ ok: false });
     ws.send(JSON.stringify({ kind: "resync" }));
     await until(() => msgs.filter((m) => m.kind === "hub").length >= 2);
     ws.close();
@@ -1957,25 +1835,8 @@ describe("found by review", () => {
     file(join(r, "hook.sh"), `#!/bin/sh\ntouch "${proof}"\n`);
     execFileSync("chmod", ["+x", join(r, "hook.sh")]);
     execFileSync("git", ["-C", r, "config", "core.fsmonitor", join(r, "hook.sh")]);
-    file(join(r, ".git", "hooks", "post-checkout"), `#!/bin/sh\ntouch "${proof}"\n`);
-    execFileSync("chmod", ["+x", join(r, ".git", "hooks", "post-checkout")]);
     expect(await changedFiles(r)).toEqual(["hook.sh"]);
-    await addWorktree(r, worktreePath(r, "t"), "feat/t");
     expect(existsSync(proof)).toBe(false);
-  });
-
-  it("starts a branch that exists only on the remote from the remote's commits, and tracks it", async () => {
-    const origin = repo("origin");
-    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=Test", "-c", "user.email=test", "-c", "commit.gpgsign=false", ...args], { stdio: "pipe" }).toString();
-    git(origin, "checkout", "-q", "-b", "feat");
-    writeFileSync(join(origin, "team.txt"), "theirs");
-    git(origin, "add", "team.txt");
-    git(origin, "commit", "-q", "-m", "team work");
-    git(origin, "checkout", "-q", "main");
-    execFileSync("git", ["clone", "-q", origin, join(base, "clone")], { stdio: "pipe" });
-    const made = await addWorktree(join(base, "clone"), worktreePath(join(base, "clone"), "t"), "feat");
-    expect(readFileSync(join(made, "team.txt"), "utf8")).toBe("theirs");
-    expect(git(made, "rev-parse", "--abbrev-ref", "feat@{upstream}").trim()).toBe("origin/feat");
   });
 
   it("never gives a new thread a work folder that is already there, nor two threads one folder", async () => {
@@ -1989,8 +1850,8 @@ describe("found by review", () => {
     expect(r.store.read().threads.find((t) => t.id === id)?.topic).toBe("offline-sync-2");
     expect(r.hub.artifacts(id)).toEqual([]);
     const [one, two] = await Promise.all([
-      r.hub.createThread({ workspaceId: "reader", title: "Same title", folders: [{ path: a, access: "write", branch: "one" }] }),
-      r.hub.createThread({ workspaceId: "reader", title: "Same title", folders: [{ path: b, access: "write", branch: "two" }] }),
+      r.hub.createThread({ workspaceId: "reader", title: "Same title", folders: [{ path: a, access: "write" }] }),
+      r.hub.createThread({ workspaceId: "reader", title: "Same title", folders: [{ path: b, access: "write" }] }),
     ]);
     const topics = r.store.read().threads.filter((t) => t.id === one || t.id === two).map((t) => t.topic);
     expect(new Set(topics).size).toBe(2);
@@ -1999,7 +1860,7 @@ describe("found by review", () => {
     const linked = await r.hub.createThread({ workspaceId: "reader", title: "Linked", folders: [{ path: a, access: "write" }] });
     symlinkSync(dir("outside"), join(r.kb, "projects", "reader", "work", "linked"));
     expect(r.hub.state().threads.find((t) => t.id === linked)?.folders.some((f) => f.role === "work")).toBe(false);
-    await expect(r.hub.saveSnapshot(linked, "")).rejects.toThrow(/outside the knowledge base/);
+    r.hub.prepareForPrompt(linked); // would make the work folder: not through the link
     expect(readdirSync(join(base, "outside"))).toEqual([]);
   });
 
@@ -2274,7 +2135,8 @@ describe("a thread's memory", () => {
     const saved = await r.hub.init({ projectDir: conversations, noFolder: true, fresh: true });
     const host2 = r.hub.enter(saved);
     await ready(r, saved);
-    await r.hub.saveSnapshot(saved, "");
+    r.hub.prepareForPrompt(saved);
+    file(join(r.hub.state().threads.find((t) => t.id === saved)!.folders.find((f) => f.role === "work")!.path, "notes.md"), "kept");
     host2.addFolder(reader);
     expect(memoryOf(r, saved)?.project).toBe("conversations");
     expect(r.hub.state().threads.find((t) => t.id === saved)?.workspaceId).toBe("feed-reader"); // listed there all the same

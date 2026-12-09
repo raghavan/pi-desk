@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { DEFAULT_THREAD_TITLE, MAX_THREAD_FOLDERS, NO_FOLDER_WORKSPACE, reviewQueue } from "../../shared/hub.ts";
-import type { ArtifactInfo, ArtifactRequest, HubState, NewThreadFolder, ThreadInfo } from "../../shared/hub.ts";
+import type { ArtifactInfo, HubState, NewThreadFolder, ThreadInfo } from "../../shared/hub.ts";
 import type { ToolRun } from "../../shared/state/app-state.ts";
 import type { ImageRef } from "../../shared/images.ts";
 import { DEFAULT_CHOICES } from "../../shared/permission-wire.ts";
@@ -45,7 +45,7 @@ const NO_QUEUE: never[] = [];
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const commandKey = (event: KeyboardEvent): boolean => (IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey);
 
-/** Is a dialog (save snapshot, an artifact, open by name, an enlarged picture) over the page? */
+/** Is a dialog (an artifact, open by name, an enlarged picture) over the page? */
 const dialogOpen = (): boolean => document.querySelector('[role="dialog"]') !== null;
 
 /**
@@ -87,12 +87,8 @@ interface Chrome {
   contextAsked: number;
   sidebarShown: boolean;
   onToggleSidebar: () => void;
-  /** Changes when the knowledge base should be read again. */
-  refreshKey: string;
   onOpenArtifact: (artifact: ArtifactInfo) => void;
   onOpenThread: (threadId: string) => void;
-  onMake: (kind: ArtifactRequest) => void;
-  onSnapshot: () => void;
   /** Closes what is shown over the page (an artifact), so the reader underneath can be seen. */
   onCloseOverlays: () => void;
 }
@@ -127,8 +123,6 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
   }, []);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [artifact, setArtifact] = useState<ArtifactInfo | null>(null);
-  const [snapshot, setSnapshot] = useState(false);
-  const [refresh, setRefresh] = useState(0);
   const archiving = useRef(false);
 
   const thread = hub.threads.find((t) => t.id === current) ?? null;
@@ -159,24 +153,15 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     },
     [connection, hub, thread, openThread],
   );
-  const make = useCallback(
-    (kind: ArtifactRequest) => {
-      setView("conversation"); // the request is a message in the thread: show it being answered
-      void connection.call({ kind: "make_artifact", artifact: kind }).catch(() => undefined);
-    },
-    [connection],
-  );
-
   // Keys that work anywhere: ⌘N new thread, ⌘B the context, ⇧⌘B the library, ⇧⌘S sidebar, ⌘1 to ⌘9 a thread, ⌘E the next to review.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      // Esc closes whatever dialog is open, wherever the focus went (a click on a dialog's text takes it out of the
+      // Esc closes the artifact that is open, wherever the focus went (a click on its text takes it out of the
       // dialog's controls). It reaches here only when the dialog itself did not handle it.
-      if (event.key === "Escape" && (artifact !== null || snapshot)) {
+      if (event.key === "Escape" && artifact !== null) {
         event.preventDefault();
         event.stopImmediatePropagation(); // and it does not go on to stop Pi's run
         setArtifact(null);
-        setSnapshot(false);
         return;
       }
       if (event.shiftKey && event.key.toLowerCase() === "a" && !event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -220,7 +205,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [hub, expanded, current, thread, view, openThread, startThread, toggleSidebar, toggleContext, artifact, snapshot, connection]);
+  }, [hub, expanded, current, thread, view, openThread, startThread, toggleSidebar, toggleContext, artifact, connection]);
 
   const chrome: Chrome = {
     hub,
@@ -232,11 +217,8 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     contextAsked,
     sidebarShown,
     onToggleSidebar: toggleSidebar,
-    refreshKey: String(refresh),
     onOpenArtifact: setArtifact,
     onOpenThread: openThread,
-    onMake: make,
-    onSnapshot: () => setSnapshot(true),
     onCloseOverlays: () => setArtifact(null),
   };
 
@@ -287,79 +269,6 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
       {/* A new thread is a new window onto another conversation: the reader, the draft and what was followed start again. */}
       <Workbench key={current ?? "none"} store={store} connection={connection} chrome={chrome} />
       {artifact && <ArtifactView artifact={artifact} connection={connection} onClose={() => setArtifact(null)} onOpenThread={openThread} />}
-      {snapshot && thread && (
-        <SnapshotDialog
-          thread={thread}
-          connection={connection}
-          onClose={(saved) => {
-            setSnapshot(false);
-            if (saved) setRefresh((n) => n + 1);
-          }}
-        />
-      )}
-    </div>
-  );
-}
-
-/** "Save snapshot": an optional note, then the server writes the file. */
-function SnapshotDialog({ thread, connection, onClose }: { thread: ThreadInfo; connection: Connection; onClose: (saved: boolean) => void }) {
-  const [note, setNote] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const save = () => {
-    if (saving) return;
-    setSaving(true);
-    connection.call({ kind: "save_snapshot", note }).then(
-      () => onClose(true),
-      (err: Error) => {
-        setSaving(false);
-        setError(err.message);
-      },
-    );
-  };
-  return (
-    <div className="quick-open" role="dialog" aria-modal="true" aria-label="Save snapshot" onMouseDown={(event) => event.target === event.currentTarget && onClose(false)}>
-      <form
-        className="dialog dialog-small"
-        onSubmit={(event) => {
-          event.preventDefault();
-          save();
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.stopPropagation();
-            onClose(false);
-          } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-            event.preventDefault();
-            save();
-          }
-        }}
-      >
-        <div className="dialog-head">
-          <h1>Save snapshot</h1>
-        </div>
-        <p className="dialog-help">
-          Saves where "{thread.title}" stands to the knowledge base: its folders, branches and changed files, the context figures, its artifacts, and your note. The conversation is not copied.
-        </p>
-        <label className="field">
-          <span>Note (optional)</span>
-          <textarea autoFocus rows={3} maxLength={4000} value={note} placeholder="What works, what is next" onChange={(event) => setNote(event.target.value)} />
-        </label>
-        {error !== "" && (
-          <p className="panel-note panel-error" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="dialog-foot">
-          <span className="spacer" />
-          <button type="button" className="btn btn-quiet" onClick={() => onClose(false)}>
-            Cancel
-          </button>
-          <button type="submit" className="btn btn-send" disabled={saving}>
-            {saving ? "Saving…" : "Save ⌘↵"}
-          </button>
-        </div>
-      </form>
     </div>
   );
 }
@@ -560,7 +469,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
   }, [busy, stop, refreshFiles, question, connection, view, chrome?.thread, toggleDock]);
 
   // The knowledge base is read again when a run ends: Pi may have saved something.
-  const refreshKey = `${chrome?.refreshKey ?? ""}:${runPhase === "idle" ? "idle" : "busy"}:${chrome?.thread?.folders.length ?? 0}:${ui.outcomeRev}`;
+  const refreshKey = `${runPhase === "idle" ? "idle" : "busy"}:${chrome?.thread?.folders.length ?? 0}:${ui.outcomeRev}`;
   const canAsk = canPrompt(ui);
   // The artifacts panel looks again whenever a tool finishes: Pi saves artifacts with its tools, in the middle of a run.
   const toolsDone = Object.values(tools).filter((run) => run.status === "done").length;

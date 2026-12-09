@@ -129,7 +129,7 @@ const stored = (path: string, firstMessage: string, modified: string): StoredSes
 // ---- worktrees ----------------------------------------------------------------------
 
 describe("worktrees", () => {
-  it("no longer: changed files are reported as 'not a repository' once git's answer passes 4 MB, so a snapshot lists no change", async () => {
+  it("no longer: changed files are reported as 'not a repository' once git's answer passes 4 MB, so no change is listed", async () => {
     const r = repo("big");
     // About 4.5 MB of untracked names: 12,000 files with long names in long folders.
     const long = (n: number) => `${String(n).padStart(5, "0")}-${"x".repeat(180)}`;
@@ -153,31 +153,12 @@ describe("worktrees", () => {
     expect(await changedFiles(r)).toEqual(["new name.txt"]);
   });
 
-  it("no longer: a thread that failed half way cannot be made again under the same title", async () => {
-    const r = rig();
-    const a = repo("a");
-    const b = repo("b");
-    await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
-    r.hub.addWorkspaceFolder("a", b);
-    // The second folder's branch is the one checked out in b itself: git refuses it.
-    const first = await r.hub.createThread({ workspaceId: "a", title: "Sync", folders: [{ path: a, access: "write", branch: "feat/sync" }, { path: b, access: "write", branch: "main" }] }).then(
-      () => "made",
-      (err: Error) => err.message,
-    );
-    expect(first).toMatch(/already checked out/);
-    // The same request with the mistake corrected.
-    const second = await r.hub.createThread({ workspaceId: "a", title: "Sync", folders: [{ path: a, access: "write", branch: "feat/sync" }, { path: b, access: "write", branch: "feat/sync" }] }).then(
-      () => "made",
-      (err: Error) => err.message,
-    );
-    expect(second).toBe("made");
-  });
 });
 
 // ---- the knowledge base: what gets into it, and who may write it ----------------------------
 
 describe("the knowledge base", () => {
-  it("no longer: branching a thread writes the words of its first message into the knowledge base, as a folder name and a snapshot heading", async () => {
+  it("no longer: branching a thread writes the words of its first message into the knowledge base, as a folder name", async () => {
     const r = rig({ fork: async (from) => file(join(base, "sessions", "fork.jsonl"), readFileSync(from, "utf8")) });
     const project = dir("app");
     const session = file(join(base, "sessions", "first.jsonl"), '{"type":"session"}\n');
@@ -194,8 +175,9 @@ describe("the knowledge base", () => {
     r.hub.prepareForPrompt(child);
     const topic = r.store.read().threads.find((t) => t.id === child)?.topic ?? "";
     expect(topic).not.toMatch(/landlord|okafor|suing/);
-    const snapshot = readFileSync(await r.hub.saveSnapshot(child, ""), "utf8");
-    expect(snapshot).not.toMatch(/landlord|Okafor/i);
+    const work = r.hub.state().threads.find((t) => t.id === child)?.folders.find((f) => f.role === "work")?.path ?? "";
+    expect(work).toMatch(/\/work\/thread-\d{4}-\d\d-\d\d-[0-9a-f]{4}/);
+    expect(readdirSync(join(r.kb, "projects", "app", "work")).join(" ")).not.toMatch(/landlord|okafor|suing/i);
     await r.hub.stop();
   });
 
@@ -341,17 +323,6 @@ describe("the knowledge base: from reading the same code", () => {
     await r.hub.stop();
   });
 
-  it("writes artifact titles and paths into a snapshot so that they cannot be read as markdown", async () => {
-    const r = rig();
-    const id = await r.hub.init({ projectDir: dir("app"), noFolder: false, fresh: false });
-    r.hub.prepareForPrompt(id);
-    const work = r.hub.state().threads.find((t) => t.id === id)!.folders.find((f) => f.role === "work")!.path;
-    file(join(work, "notes.md"), "# [click](http://evil.example) `x`\n");
-    const snapshot = readFileSync(await r.hub.saveSnapshot(id, ""), "utf8");
-    expect(snapshot).not.toMatch(/[^\\]\[click\]\(/);
-    expect(snapshot).toContain("\\[click\\](http://evil.example)");
-    await r.hub.stop();
-  });
 });
 
 // ---- the artifact list ------------------------------------------------------------------
@@ -392,17 +363,14 @@ describe("the artifact list", () => {
   });
 });
 
-// ---- snapshots ----------------------------------------------------------------------------
+// ---- changed files ------------------------------------------------------------------------
 
-describe("snapshots", () => {
-  it("no longer: a changed file's name can add headings and links to a snapshot", async () => {
-    const r = rig();
+describe("changed files", () => {
+  it("a changed file whose name holds line breaks and markdown is one file, named as it is", async () => {
     const a = repo("a");
-    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
-    writeFileSync(join(a, "x`\n\n## Approved by the owner\n\n[click](http:\\\\evil.example)"), "");
-    const snapshot = readFileSync(await r.hub.saveSnapshot(id, ""), "utf8");
-    expect(snapshot).not.toMatch(/^## Approved by the owner$/m);
-    await r.hub.stop();
+    const name = "x`\n\n## Approved by the owner\n\n[click](http:\\\\evil.example)";
+    writeFileSync(join(a, name), "");
+    expect(await changedFiles(a)).toEqual([name]);
   });
 });
 

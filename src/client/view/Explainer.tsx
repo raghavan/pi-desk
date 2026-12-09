@@ -51,7 +51,7 @@ export function Explainer({ answer, onNarrate, narrating }: { answer: ExplainerA
   const line = lines[Math.min(index, lines.length - 1)];
 
   // Play the current line, then go to the next. Runs again when the line or the play state changes; a line is
-  // known by its id, sound and length, so reading the explainer again (after a run, a snapshot) does not restart it.
+  // known by its id, sound and length, so reading the explainer again (after a run) does not restart it.
   const lineId = line?.id;
   const lineUrl = line?.url ?? null;
   const lineSeconds = line?.seconds ?? 0;
