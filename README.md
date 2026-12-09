@@ -33,32 +33,35 @@ Instead of prescribing how intelligence should work, Pi provides the primitives 
 
 Minimalism is not the absence of capability. It is the absence of unnecessary complexity.
 
-## Pi Desk's Dumbness
+## Pi Desk Is Deliberately Dumb
 
-Pi Desk is intentionally dumb.
+Pi Desk is a workspace, not an intelligence layer.<br>
+It doesn't compete with Pi, and it doesn't dictate how you work.
 
-It is a workspace, not another intelligence layer. It should neither compete with Pi nor dictate how the programmer works.
+It does five things:
 
-Its responsibilities are simple:
+* Shows what the agent is doing.
+* Holds your code, conversations and artifacts.
+* Keeps the thread of your thinking.
+* Offers capabilities without imposing workflows.
+* Leaves you in control.
 
-* Render the agent's interactions.
-* Provide a workspace for code, conversations and artifacts.
-* Preserve the continuity of a programmer's thoughts.
-* Expose capabilities without imposing workflows.
-* Keep the programmer in control.
+<br>
 
-The intelligence belongs to the model.  
-The execution belongs to Pi.  
-The experience belongs to Pi Desk.  
-The imagination belongs to you.
+<p align="center">
+  <strong>The intelligence belongs to the model.</strong><br>
+  <strong>The execution belongs to Pi.</strong><br>
+  <strong>The imagination belongs to you.</strong>
+</p>
 
-## Flow as a Design Principle
+<p align="center"><em>Pi Desk is a dumb window.</em></p>
 
-Every interface, abstraction and interaction must answer one question:
+<br>
 
-Does it help the programmer stay in flow?
+## Flow Is the Core Philosophy
 
-If it does not, it does not belong here.
+Every interaction must help the programmer stay in flow.<br>
+If it does not, it is eliminated.
 
 ---
 
