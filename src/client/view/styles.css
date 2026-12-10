@@ -4325,6 +4325,11 @@ button.intent-chip:focus-visible {
   color: var(--muted);
 }
 
+/* Off: the slash is cut out of the ghost by a line in the chip's own colour. */
+.ghost-slash-gap {
+  stroke: var(--surface);
+}
+
 .net-chip {
   padding: 0.05rem 0.35rem;
 }

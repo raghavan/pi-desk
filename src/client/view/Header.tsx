@@ -599,11 +599,18 @@ function PermissionChips({ setup, connection, open, onToggle, onClose }: { setup
         }
         onClick={() => connection.setReadOnlyInternet(!setup.readOnly)}
       >
-        <svg className="ghost-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
-          <path d="M3 14V7a5 5 0 0 1 10 0v7l-1.7-1.3L9.7 14 8 12.7 6.3 14 4.7 12.7Z" />
-          <circle cx="6.2" cy="7" r="0.6" fill="currentColor" stroke="none" />
-          <circle cx="9.8" cy="7" r="0.6" fill="currentColor" stroke="none" />
-          {!setup.readOnly && <path d="M2 2l12 12" />}
+        <svg className="ghost-icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
+          <path
+            fill="currentColor"
+            fillRule="evenodd"
+            d="M2.6 14.4V7a5.4 5.4 0 0 1 10.8 0v7.4l-1.95-1.4-1.75 1.4L8 13l-1.7 1.4L4.55 13ZM6.2 6.1a0.95 0.95 0 1 0 0 1.9a0.95 0.95 0 0 0 0-1.9Zm3.6 0a0.95 0.95 0 1 0 0 1.9a0.95 0.95 0 0 0 0-1.9Z"
+          />
+          {!setup.readOnly && (
+            <>
+              <path className="ghost-slash-gap" d="M2 2l12 12" fill="none" strokeWidth="3.4" strokeLinecap="round" />
+              <path d="M2 2l12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </>
+          )}
         </svg>
       </button>
     </span>
