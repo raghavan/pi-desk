@@ -11,7 +11,20 @@
   border-left: 1px solid var(--border);
 }
 .context-dock-scroll { overflow: auto; min-height: 0; scrollbar-width: thin; }
-.context-dock-usage { margin: 12px 12px 0; }
+.context-dock-card { margin: 12px 12px 0; }
+/* The one figure the panel leads with. */
+.dock-figure { margin: 0.25rem 0 0.2rem; font-size: 26px; font-weight: 600; line-height: 1.15; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.dock-line { display: flex; justify-content: space-between; align-items: baseline; gap: 0.6rem; padding: 0.3rem 0; font-variant-numeric: tabular-nums; }
+.dock-line-sub { padding: 0.18rem 0; color: var(--muted); }
+.dock-line-sub .figure { display: inline-block; min-width: 3.2em; text-align: right; }
+.dock-line-gap { margin-top: 0.35rem; border-top: 1px solid var(--border); padding-top: 0.5rem; }
+.context-dock-card .context-bar { margin: 0.15rem 0 0.4rem; }
+.dock-saving { margin: 0.5rem 0 0.35rem; padding: 0.45rem 0.6rem; border-radius: 5px; background: var(--add-bg); color: var(--text); }
+.dock-saving strong { color: var(--add); }
+/* A line of two rows: a name and a figure, then where it is. */
+.ctx-row-path { font-family: var(--mono); font-size: 10.5px; }
+.ctx-group { margin: 0.75rem 0 0.2rem; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }
+.ctx-group:first-of-type { margin-top: 0.4rem; }
 .context-dock .ctx { display: flex; flex-direction: column; container-type: normal; }
 .context-dock .ctx-side { padding: 12px; overflow: visible; }
 .context-dock .ctx-detail { padding: 0 12px 12px; overflow: visible; }

@@ -313,7 +313,7 @@ describe("the knowledge base: from reading the same code", () => {
       const thread = data.threads.find((t) => t.id === yours)!;
       thread.intent = { text: "Pricing page", by: "you", setTurn: 0, checkedTurn: 0, suggestion: { text: "Dispute with the landlord", turn: 0 } };
     });
-    r.hub.outcome(yours); // any call that reads the list again: the hub now knows the suggestion
+    (r.hub as unknown as { refresh(): void }).refresh(); // the hub reads the list again: it now knows the suggestion
     const child = await r.hub.intentAction(yours, { action: "split" });
     expect(child).toBeDefined();
     r.hub.prepareForPrompt(child!);

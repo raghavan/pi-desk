@@ -197,4 +197,22 @@ describe("ToolCard", () => {
     const blocked = render(call("read", { path: "/etc/hosts" }), ran("read", { status: "error", output: "outside the project", permission: "blocked" }));
     expect(text(blocked)).toContain("Blocked by Pi Desk's rules. You were not asked.");
   });
+
+  it("draws a folder question with the folder, the file, and the yes", () => {
+    const html = renderToStaticMarkup(
+      createElement(ToolCard, {
+        block: { type: "toolCall", toolCallId: "c1", name: "write", argsText: "{}", args: { path: "/w/repo/a.ts" } },
+        run: { toolCallId: "c1", name: "write", args: { path: "/w/repo/a.ts" }, status: "running", output: "", clippedChars: 0, images: 0 },
+        messageStatus: "complete",
+        live: true,
+        cwd: "/p",
+        permission: { requestId: "q1", toolCallId: "c1", toolName: "write", kind: "folder", path: "/w/repo/a.ts", folder: "/w/repo", choices: ["folder", "deny"] },
+        onPermission: () => {},
+      } as never),
+    );
+    expect(html).toContain("change a file outside");
+    expect(html).toContain("/w/repo/a.ts");
+    expect(html).toContain("Allow folder");
+    expect(html).not.toContain("Allow once");
+  });
 });

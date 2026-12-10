@@ -2,7 +2,7 @@
  * Lifecycle, concurrency and state consistency of the server: regression tests.
  *
  * Each of these was a fault once: two Pi processes on one session file, a Pi left running after the server
- * quit, messages or receipts lost when a thread was put to sleep, and so on. Each test states what is right.
+ * quit, messages lost when a thread was put to sleep, and so on. Each test states what is right.
  * No real Pi, no fixed port, no network: hosts run the scripted stand-in from `helpers/fake-child.ts`.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -12,7 +12,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFolderList } from "../src/pi-extension/folder-list.ts";
 import { AgentHost } from "../src/server/agent-host.ts";
 import { BlobStore } from "../src/server/blob-store.ts";
-import { OutcomeStore } from "../src/server/outcome-store.ts";
 import { ThreadHub } from "../src/server/thread-hub.ts";
 import type { HostSpec, ReaderLike } from "../src/server/thread-hub.ts";
 import { createJsonlFramer } from "../src/server/transport/jsonl.ts";
@@ -361,37 +360,6 @@ describe("ThreadHub: putting a thread to sleep", () => {
     await sent;
   });
 
-  it("closes the receipt of a run cut short by shutdown as interrupted", async () => {
-    const r = rig();
-    const project = dir("app");
-    const a = await r.hub.init({ projectDir: project, noFolder: false, fresh: false });
-    const host = r.hub.enter(a);
-    await ready(r, a);
-    await host.send("a long job");
-    await until(() => activity(r, a) === "working");
-    const outcomes = new OutcomeStore(join(r.stateDir, "outcomes"));
-    expect(outcomes.read(a).receipts.map((receipt) => receipt.result)).toEqual(["running"]);
-    expect(r.hub.outcome(a).own.receipts.map((receipt) => receipt.result)).toEqual(["running"]); // it is running: reading does not close it
-    await r.hub.stop(); // Quit while Pi works
-    // No Pi is running any more, so no receipt may claim a run is going on: it could then never be reviewed or scored.
-    const [receipt] = outcomes.read(a).receipts;
-    expect(receipt).toMatchObject({ result: "interrupted" });
-    expect(receipt?.ended).not.toBeNull();
-  });
-
-  it("closes a receipt a killed server left 'running' when the thread's record is next read", async () => {
-    const r = rig();
-    const a = await r.hub.init({ projectDir: dir("app"), noFolder: false, fresh: false });
-    // What a server that was killed mid-run leaves behind.
-    const outcomes = new OutcomeStore(join(r.stateDir, "outcomes"));
-    outcomes.mutate(a, (record) => void record.receipts.push({ id: "r1", started: "2026-01-01T00:00:00.000Z", ended: null, elapsedMs: null, model: "p/m", thinking: "off", tokens: null, estimatedCost: null, permissions: 0, retries: 0, failedTools: 0, result: "running", feedback: "unreviewed", note: "" }));
-    expect(r.hub.outcome(a).own.receipts.map((receipt) => receipt.result)).toEqual(["interrupted"]);
-    expect(outcomes.read(a).receipts.map((receipt) => receipt.result)).toEqual(["interrupted"]);
-    r.hub.editOutcome(a, { op: "feedback", receiptId: "r1", feedback: "rework", note: "cut short" }); // it can be reviewed now
-    expect(outcomes.read(a).receipts[0]).toMatchObject({ feedback: "rework" });
-    await r.hub.stop();
-  });
-
   it("gives a thread no page has shown yet the same grace as one a page just left", async () => {
     // A thread made by the thread tool is started before any page shows it.
     const r = rig({ maxLive: 1, grace: 60_000 });
@@ -497,7 +465,7 @@ describe("ThreadHub: the header's folders and the gate's", () => {
       }
     }
     expect(granted).toBe(14);
-    expect(refusal).toBe("A thread can have at most 14 added folders. Remove one under Folders in play first.");
+    expect(refusal).toBe("A thread can have at most 14 added folders. Remove one under Folders used by this thread first.");
     expect(() => host.addFolder(dir("lib-late"))).toThrow(/at most/); // nor by answering the gate's own question
     r.hub.prepareForPrompt(a);
     const shown = r.hub.state().threads.find((t) => t.id === a)!.folders.filter((f) => f.role !== "primary").map((f) => f.path);

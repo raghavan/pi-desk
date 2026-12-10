@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import type { ArtifactInfo, ContextPart, HubState, MemoryFile, MemoryPlaces, OverviewAnswer, OverviewFolder, ThreadInfo } from "../../shared/hub.ts";
 import type { AppState } from "../../shared/state/app-state.ts";
 import type { Connection } from "../net/connection.ts";
-import { conversationSplit, filesRead, toolResults } from "../view-model/context.ts";
+import { conversationSplit, filesRead, instructionReads, toolResults } from "../view-model/context.ts";
 import type { ContextEntry } from "../view-model/context.ts";
 import { formatTokens } from "../view-model/header.ts";
 import { tildePath } from "../view-model/hub.ts";
@@ -12,7 +12,6 @@ import { Markdown } from "./Markdown.tsx";
 import { FileLink, LinkedText } from "./FileLink.tsx";
 import { openInReader } from "../view-model/file-links.ts";
 import { MemoryPicker, memoryChoice } from "./MemoryPicker.tsx";
-import { OutcomeDetail, OutcomeSummary, useOutcome } from "./Outcome.tsx";
 import type { MemoryValue } from "./MemoryPicker.tsx";
 
 const PART_TONE: Record<string, string> = { "System and tools": "muted", "Memory files": "warn", Conversation: "accent", "Files read": "text", "Other tool results": "user" };
@@ -27,7 +26,7 @@ const PART_ABOUT: Record<string, string> = {
 const SHORT_LIST = 12;
 
 /** What is shown beside the list: nothing until something is chosen, then the context as a whole, one part of it, a memory file, or a folder. */
-type Selection = { kind: "outcome" } | { kind: "context" } | { kind: "part"; label: string } | { kind: "memory"; path: string } | { kind: "folder"; path: string };
+type Selection = { kind: "context" } | { kind: "part"; label: string } | { kind: "memory"; path: string } | { kind: "folder"; path: string };
 const same = (a: Selection | null, b: Selection): boolean => a !== null && a.kind === b.kind && ("label" in a ? a.label === (b as typeof a).label : "path" in a ? a.path === (b as typeof a).path : true);
 
 export interface ContextProps {
@@ -39,8 +38,6 @@ export interface ContextProps {
   /** Changes when the view should be read again: a run ended. */
   refreshKey: string;
   onOpenArtifact: (artifact: ArtifactInfo) => void;
-  /** Can Pi be asked something now (it is ready and idle)? The outcome panel's run buttons wait for it. */
-  canAsk?: boolean;
 }
 
 /**
@@ -56,8 +53,7 @@ export interface ContextProps {
  * What the thread has saved is not here: that is the artifacts panel, beside
  * the conversation.
  */
-export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifact, canAsk = false }: ContextProps) {
-  const outcome = useOutcome(connection, thread.id, refreshKey);
+export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifact }: ContextProps) {
   const [overview, setOverview] = useState<OverviewAnswer | null>(null);
   const [error, setError] = useState("");
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -84,6 +80,8 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
   const scale = Math.max(context?.window ?? 0, shown, 1);
   const loaded = overview?.memory.filter((file) => file.how === "loaded") ?? [];
   const available = overview?.memory.filter((file) => file.how === "available") ?? [];
+  // Instruction files Pi was not handed but opened itself since: a subfolder's, an added folder's.
+  const readSince = useMemo(() => (app && overview ? instructionReads(app.tools, app.timeline, app.project.cwd, overview.memory.map((entry) => entry.path)) : []), [app, overview]);
   const usedText = context?.used != null && context.window !== null ? `${formatTokens(context.used)} of ${formatTokens(context.window)}${context.percent !== null ? ` · ${Math.round(context.percent)}%` : ""}` : overview ? "Pi has not said yet" : "…";
 
   const pick = (next: Selection) => ({
@@ -91,11 +89,14 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
     onClick: () => setSelection(same(selection, next) ? null : next),
   });
   const memoryRow = (file: MemoryFile) => (
-    <button key={file.path} type="button" className="ctx-row" title={tildePath(file.path)} {...pick({ kind: "memory", path: file.path })}>
-      <span className="ctx-row-name">
-        {file.name} <span className="panel-sub">· {file.from}</span>
+    <button key={file.path} type="button" className="ctx-row ctx-row-folder" {...pick({ kind: "memory", path: file.path })}>
+      <span className="ctx-row-line">
+        <span className="ctx-row-name">
+          {file.name} <span className="panel-sub">· {file.from}</span>
+        </span>
+        <span className="panel-sub ctx-row-side">{formatTokens(file.tokens)}</span>
       </span>
-      <span className="panel-sub">{formatTokens(file.tokens)}</span>
+      <span className="panel-sub card-path ctx-row-path">{tildePath(file.path)}</span>
     </button>
   );
 
@@ -106,14 +107,7 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
 
   return (
     <div className="ctx">
-      <aside className="ctx-side" aria-label="Context, memory and folders">
-        <div className="card">
-          <button type="button" className="ctx-head" {...pick({ kind: "outcome" })}>
-            <h2>Outcome</h2>
-            <OutcomeSummary answer={outcome.answer} />
-          </button>
-          <p className="card-note">What done means here, what each run cost, lessons and evaluations</p>
-        </div>
+      <aside className="ctx-side" aria-label="Context, folders and agent instructions">
         <div className="card">
           <button type="button" className="ctx-head" {...pick({ kind: "context" })}>
             <h2>Context used</h2>
@@ -137,24 +131,9 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
 
         <div className="card">
           <div className="card-head">
-            <h2>Memory</h2>
-            <span className="panel-sub">
-              {loaded.length} loaded · {formatTokens(loaded.reduce((sum, entry) => sum + entry.tokens, 0))}
-            </span>
+            <h2>Folders used by this thread</h2>
           </div>
-          <p className="card-note">What Pi reads by itself when it starts in this thread's folder</p>
-          {loaded.length === 0 && overview && <p className="panel-sub">No AGENTS.md or CLAUDE.md in this folder or above it.</p>}
-          {loaded.map(memoryRow)}
-          {available.length > 0 && <p className="card-note card-note-gap">Project notes in the knowledge base. Pi may read them; it is not handed them.</p>}
-          {available.map(memoryRow)}
-        </div>
-
-        <div className="card">
-          <div className="card-head">
-            <h2>Folders in play</h2>
-            <AddFolder dialog={hub.folderDialog} connection={connection} onAdded={load} />
-          </div>
-          {overview?.folders.length === 0 && <p className="panel-sub">This thread has no folder yet. Add one with + folder.</p>}
+          {overview?.folders.length === 0 && <p className="panel-sub">This thread has no folder yet. Add one with + folder under the message box.</p>}
           {overview?.folders.map((entry) => (
             <button key={entry.path} type="button" className="ctx-row ctx-row-folder" {...pick({ kind: "folder", path: entry.path })}>
               <span className="ctx-row-line">
@@ -163,9 +142,33 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
                 </span>
                 <span className="panel-sub ctx-row-side">{entry.access === "write" ? "read and write" : "read only"}</span>
               </span>
-              <span className="panel-sub card-path">{[tildePath(entry.path), entry.changed !== undefined ? `${entry.changed} ${entry.changed === 1 ? "file" : "files"} changed` : ""].filter(Boolean).join(" · ")}</span>
+              <span className="panel-sub card-path ctx-row-path">{tildePath(entry.path)}</span>
+              <span className="panel-sub">{[ROLE_LABEL[entry.role], entry.changed !== undefined ? `${entry.changed} ${entry.changed === 1 ? "file" : "files"} changed` : ""].filter(Boolean).join(" · ")}</span>
             </button>
           ))}
+        </div>
+        <div className="card">
+          <div className="card-head">
+            <h2>Agent instructions</h2>
+            <span className="panel-sub">
+              {loaded.length + readSince.length} {loaded.length + readSince.length === 1 ? "file" : "files"} · {formatTokens([...loaded, ...readSince].reduce((sum, entry) => sum + entry.tokens, 0))}
+            </span>
+          </div>
+          <h3 className="ctx-group">Given to Pi when the thread starts</h3>
+          {loaded.length === 0 && overview && <p className="panel-sub">No AGENTS.md or CLAUDE.md in this thread's folder or above it.</p>}
+          {loaded.map(memoryRow)}
+          {readSince.length > 0 && <h3 className="ctx-group">Read by Pi during the thread</h3>}
+          {readSince.map((entry) => (
+            <button key={entry.path} type="button" className="ctx-row ctx-row-folder" title="Open in the code reader" onClick={() => openInReader({ path: entry.path })}>
+              <span className="ctx-row-line">
+                <span className="ctx-row-name">{entry.name} <span className="panel-sub">· {entry.from}</span></span>
+                <span className="panel-sub ctx-row-side">{formatTokens(entry.tokens)}</span>
+              </span>
+              <span className="panel-sub card-path ctx-row-path">{tildePath(entry.path)}</span>
+            </button>
+          ))}
+          {available.length > 0 && <h3 className="ctx-group">Project notes Pi may read, not given up front</h3>}
+          {available.map(memoryRow)}
         </div>
         <p className="card-note">{tildePath(hub.kbRoot)} · on this Mac only</p>
       </aside>
@@ -182,8 +185,6 @@ export function Context({ hub, thread, connection, app, refreshKey, onOpenArtifa
           <FolderDetail key={folder.path} folder={folder} overview={overview} hub={hub} thread={thread} connection={connection} onOpenArtifact={onOpenArtifact} onOpenMemory={(path) => setSelection({ kind: "memory", path })} onChanged={load} />
         ) : part ? (
           <PartDetail key={part.label} part={part} overview={overview} app={app} onOpenMemory={(path) => setSelection({ kind: "memory", path })} />
-        ) : selection?.kind === "outcome" ? (
-          outcome.answer === null ? <p className="reader-note">{outcome.error || "Reading the outcome…"}</p> : <OutcomeDetail answer={outcome.answer} connection={connection} canAsk={canAsk} onChanged={outcome.reload} />
         ) : selection?.kind === "context" ? (
           <WholeDetail overview={overview} usedText={usedText} scale={scale} onOpenPart={(label) => setSelection({ kind: "part", label })} />
         ) : null}
@@ -220,45 +221,6 @@ function ContextDetails({ open, onClose, children }: { open: boolean; onClose: (
         {children}
       </div>
     </div>, document.body,
-  );
-}
-
-/**
- * "+ folder": in the app, the Mac's folder dialog (the page never names the folder itself); in the browser form,
- * which has no dialog, a path typed here. The folder joins the thread shown, with read and write access.
- */
-function AddFolder({ dialog, connection, onAdded }: { dialog: boolean; connection: Connection; onAdded: () => void }) {
-  const [typing, setTyping] = useState(false);
-  const [path, setPath] = useState("");
-  const [error, setError] = useState("");
-  const fail = (err: Error) => setError(err.message);
-  if (!typing) {
-    return (
-      <span className="folder-add-wrap">
-        <button type="button" className="link-button" title="Let Pi work in another folder in this thread. Folders can be added and removed at any time." onClick={() => (dialog ? connection.call({ kind: "choose_folder" }).catch(fail) : setTyping(true))}>
-          + folder
-        </button>
-        {error !== "" && <span className="panel-error" role="alert"> {error}</span>}
-      </span>
-    );
-  }
-  return (
-    <form
-      className="folder-add-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        connection.call({ kind: "add_folder", path: path.trim() }).then(() => {
-          setTyping(false);
-          setPath("");
-          setError("");
-          onAdded();
-        }, fail);
-      }}
-    >
-      <input autoFocus aria-label="Folder path" placeholder="/full/path/to/folder" value={path} onChange={(event) => setPath(event.target.value)} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), setTyping(false))} />
-      <button type="submit" className="btn btn-quiet" disabled={path.trim() === ""}>Add</button>
-      {error !== "" && <span className="panel-error" role="alert">{error}</span>}
-    </form>
   );
 }
 
@@ -490,6 +452,7 @@ function MemoryDetail({ file, connection, refreshKey }: { file: MemoryFile; conn
   );
 }
 
+const ROLE_LABEL: Record<OverviewFolder["role"], string> = { primary: "Working folder", extra: "Added folder", notes: "Knowledge base", work: "Knowledge base" };
 const ROLE_ABOUT: Record<OverviewFolder["role"], string> = {
   primary: "Pi's working folder: where it starts, and where its commands run.",
   extra: "A folder added to this thread, beside the working folder.",

@@ -48,9 +48,6 @@ import type {
   WorkspaceInfo,
 } from "../shared/hub.ts";
 import type { AppAction, AppState } from "../shared/state/app-state.ts";
-import { MAX_RECEIPTS, OutcomeError, approvedLessons, editOutcome, interruptRunning, markStageRun, workflowPrompt } from "../shared/outcomes.ts";
-import type { OutcomeAnswer, OutcomeEdit, OutcomeRecord, RunReceipt } from "../shared/outcomes.ts";
-import { OutcomeStore } from "./outcome-store.ts";
 import { HostError } from "./agent-host.ts";
 import type { AgentHost } from "./agent-host.ts";
 import { listArtifacts, memoryPlaces, projectDir, readArtifactText, readExplainer, workDir } from "./knowledge.ts";
@@ -135,20 +132,6 @@ interface Live {
   /** How many sockets are showing this thread. */
   viewers: number;
   lastViewed: number;
-  /** The run going on now, counted in memory and written when it starts and ends. */
-  run?: OpenRun;
-  /** The last run that ended: Pi's usage figures for it arrive just after, and are added then. */
-  lastRun?: { id: string; baseTokens: number | null; baseCost: number | null };
-}
-
-interface OpenRun {
-  id: string;
-  startedMs: number;
-  baseTokens: number | null;
-  baseCost: number | null;
-  permissions: number;
-  retries: number;
-  failedTools: number;
 }
 
 const DEFAULT_MAX_LIVE = 4;
@@ -200,15 +183,6 @@ const isDir = (path: string): boolean => {
 };
 const newId = (): string => randomBytes(6).toString("hex");
 
-/**
- * What a run added to the session's totals. Unknown (null) when either end is unknown, or when the totals went
- * down (a new session): never a guess, and never zero for "not reported".
- */
-export function usageGrowth(base: { baseTokens: number | null; baseCost: number | null }, now: { tokens: number | null; cost: number | null }): { tokens: number | null; estimatedCost: number | null } {
-  const grow = (from: number | null, to: number | null) => (from === null || to === null || to < from ? null : to - from);
-  return { tokens: grow(base.baseTokens, now.tokens), estimatedCost: grow(base.baseCost, now.cost) };
-}
-
 /** Pi finished a turn in it that you have not seen yet. */
 export function waitsForReview(thread: Pick<StoredThread, "queuedAt" | "reviewedAt">): boolean {
   if (thread.queuedAt === undefined) return false;
@@ -241,13 +215,9 @@ export class ThreadHub {
   private readonly lockOwner = newId();
   /** The threads this hub holds the lock of. */
   private readonly held = new Set<string>();
-  /** Threads whose receipts were looked through for runs a killed server left "running". */
-  private readonly receiptsChecked = new Set<string>();
   /** Threads already told that their work folder could not be made: said once, not before every prompt. */
   private readonly noWorkDirSaid = new Set<string>();
   private frontId: string | null = null;
-  private outcomeStore: OutcomeStore | null = null;
-  private readonly outcomeListeners = new Set<(threadId: string) => void>();
   private clock = 0;
   private stopped = false;
 
@@ -658,11 +628,6 @@ export class ThreadHub {
     const { unsubscribe } = host.subscribe((msg) => {
       if (msg.kind !== "action" || this.live.get(threadId) !== entry) return;
       if (msg.action.type === "pi_event") this.watchForDrift(threadId, msg.action.event);
-      try {
-        this.trackRun(threadId, entry, msg.action);
-      } catch (err) {
-        console.error("[thread-hub] could not keep the run's receipt:", err); // the receipt is bookkeeping: the conversation goes on
-      }
       this.onHostAction(threadId, entry, msg.action.type);
     });
     entry.unsubscribe = unsubscribe;
@@ -721,191 +686,6 @@ export class ThreadHub {
     } else this.emit();
   }
 
-  // ---- outcomes: receipts, the outcome card, lessons, evaluations, the workflow ---------------
-
-  private outcomes(): OutcomeStore {
-    return (this.outcomeStore ??= new OutcomeStore(join(this.options.stateDir, "outcomes")));
-  }
-
-  /**
-   * Keep a receipt of each run from what the conversation reports: opened when a run starts, counted as
-   * questions, retries and failed tools happen, closed when Pi settles or stops. Tokens and the cost estimate
-   * are what the session's totals grew by; when Pi had not reported totals, they stay unknown rather than zero.
-   */
-  private trackRun(threadId: string, entry: Live, action: AppAction): void {
-    const state = entry.host.getState();
-    const totals = () => ({ tokens: state.usage?.tokens.total ?? null, cost: state.usage?.cost ?? null });
-    const busy = state.agent.phase === "ready" && state.run.phase !== "idle";
-    const run = entry.run;
-    if (run) {
-      if (action.type === "permission_requested") run.permissions++;
-      else if (action.type === "pi_event" && action.event.type === "auto_retry_start") run.retries++;
-      else if (action.type === "pi_event" && action.event.type === "tool_execution_end" && action.event.isError) run.failedTools++;
-    }
-    if (!run && busy) {
-      const { tokens, cost } = totals();
-      const model = state.session?.model;
-      const opened: OpenRun = { id: newId(), startedMs: this.now().getTime(), baseTokens: tokens, baseCost: cost, permissions: 0, retries: 0, failedTools: 0 };
-      entry.run = opened;
-      entry.lastRun = undefined;
-      this.receiptsChecked.add(threadId);
-      this.outcomes().mutate(threadId, (record) => {
-        interruptRunning(record); // one run at a time: any other still "running" was cut short by a server that died
-        record.receipts.push({ id: opened.id, started: new Date(opened.startedMs).toISOString(), ended: null, elapsedMs: null, model: model ? `${model.provider}/${model.id}` : "unknown", thinking: state.session?.thinkingLevel ?? "unknown", tokens: null, estimatedCost: null, permissions: 0, retries: 0, failedTools: 0, result: "running", feedback: "unreviewed", note: "" });
-        if (record.receipts.length > MAX_RECEIPTS) record.receipts.splice(0, record.receipts.length - MAX_RECEIPTS);
-      });
-      this.emitOutcome(threadId);
-      return;
-    }
-    if (run && !busy) {
-      this.closeRun(threadId, entry, state.agent.phase !== "ready" ? "interrupted" : state.run.phase === "idle" && state.run.lastAborted ? "aborted" : "settled");
-      return;
-    }
-    // Pi reports the session's totals just after a run ends: they belong to that run.
-    if (!run && action.type === "session_usage" && entry.lastRun) {
-      const last = entry.lastRun;
-      this.outcomes().mutate(threadId, (record) => {
-        const receipt = record.receipts.find((r) => r.id === last.id);
-        if (receipt) Object.assign(receipt, usageGrowth(last, totals()));
-      });
-      this.emitOutcome(threadId);
-    }
-  }
-
-  /** Write the end of the run going on in a thread, if one is, into its receipt. */
-  private closeRun(threadId: string, entry: Live, result: RunReceipt["result"]): void {
-    const run = entry.run;
-    if (!run) return;
-    const state = entry.host.getState();
-    entry.run = undefined;
-    entry.lastRun = { id: run.id, baseTokens: run.baseTokens, baseCost: run.baseCost };
-    const end = this.now().getTime();
-    this.outcomes().mutate(threadId, (record) => {
-      const receipt = record.receipts.find((r) => r.id === run.id);
-      if (!receipt) return;
-      Object.assign(receipt, { ended: new Date(end).toISOString(), elapsedMs: Math.max(0, end - run.startedMs), permissions: run.permissions, retries: run.retries, failedTools: run.failedTools, result }, usageGrowth(run, { tokens: state.usage?.tokens.total ?? null, cost: state.usage?.cost ?? null }));
-    });
-    this.emitOutcome(threadId);
-  }
-
-  /**
-   * A thread's Pi is about to be stopped by this server and the hub will not hear how its run ends: the run
-   * going on, if any, is written down as interrupted. Left "running", it could never be reviewed or scored.
-   */
-  private interruptRun(threadId: string, entry: Live): void {
-    try {
-      this.closeRun(threadId, entry, "interrupted");
-    } catch (err) {
-      console.error("[thread-hub] could not close a run's receipt:", err);
-    }
-  }
-
-  /**
-   * A thread's outcome record. The first time it is read, receipts that say "running" although no run is going
-   * on (the server was killed mid-run) are closed as interrupted.
-   */
-  private readOutcome(threadId: string): OutcomeRecord {
-    const record = this.outcomes().read(threadId);
-    if (this.receiptsChecked.has(threadId) || !record.receipts.some((receipt) => receipt.result === "running")) return record;
-    // A run going on here, or in another window that has the thread open, is running.
-    if (this.live.get(threadId)?.run !== undefined || this.heldElsewhere(threadId)) return record;
-    this.receiptsChecked.add(threadId);
-    try {
-      return this.outcomes().mutate(threadId, (stored) => void interruptRunning(stored));
-    } catch (err) {
-      console.error("[thread-hub] could not close a run's receipt:", err);
-      return record;
-    }
-  }
-
-  /** Tell the pages a thread's outcome record changed (they ask for it again). */
-  private emitOutcome(threadId: string): void {
-    for (const listener of this.outcomeListeners) {
-      try {
-        listener(threadId);
-      } catch (err) {
-        console.error("[thread-hub] outcome listener threw:", err);
-      }
-    }
-  }
-
-  /** Be told when a thread's outcome record changes. */
-  onOutcome(listener: (threadId: string) => void): () => void {
-    this.outcomeListeners.add(listener);
-    return () => this.outcomeListeners.delete(listener);
-  }
-
-  /** The threads whose memory is in the same knowledge base project as this one, this one first. */
-  private projectThreads(threadId: string): StoredThread[] {
-    const thread = this.thread(threadId);
-    const project = this.kbProjectOf(thread);
-    // Conversations that belong to no project share nothing with one another.
-    if (project === NO_FOLDER_PROJECT) return [thread];
-    return [thread, ...this.data.threads.filter((t) => t.id !== threadId && !t.archived && this.kbProjectOf(t) === project)];
-  }
-
-  outcome(threadId: string): OutcomeAnswer {
-    this.refresh();
-    const records = this.projectThreads(threadId).map((t) => this.readOutcome(t.id));
-    const own = records[0]!;
-    return { threadId, own, projectLessons: records.flatMap((r) => r.lessons), projectCases: records.flatMap((r) => r.cases), projectResults: records.flatMap((r) => r.results) };
-  }
-
-  /** An edit by the owner, from the page. */
-  editOutcome(threadId: string, edit: OutcomeEdit): void {
-    const project = this.outcome(threadId);
-    try {
-      this.outcomes().mutate(threadId, (record) => editOutcome(record, edit, { threadId, now: this.now().toISOString(), newId: newId(), cases: project.projectCases, lessons: project.projectLessons }));
-    } catch (err) {
-      if (err instanceof OutcomeError) throw new HostError(err.message);
-      throw err;
-    }
-    this.emitOutcome(threadId);
-  }
-
-  private idleHost(threadId: string): AgentHost {
-    const host = this.live.get(threadId)?.host;
-    if (!host || host.getState().agent.phase !== "ready") throw new HostError("The agent is not running.");
-    if (host.getState().run.phase !== "idle") throw new HostError("Pi is working. Ask again when it is done.");
-    return host;
-  }
-
-  /** Ask Pi for the workflow's current stage, and only that one. The stage then waits for the owner's review. */
-  async runWorkflowStage(threadId: string): Promise<void> {
-    const host = this.idleHost(threadId);
-    const answer = this.outcome(threadId);
-    let prompt: string;
-    try {
-      prompt = workflowPrompt(answer.own, answer.projectLessons);
-    } catch (err) {
-      throw new HostError(err instanceof Error ? err.message : String(err));
-    }
-    this.prepareForPrompt(threadId);
-    await host.prompt(prompt);
-    this.outcomes().mutate(threadId, (record) => {
-      if (record.workflow?.state === "ready") markStageRun(record);
-    });
-    this.emitOutcome(threadId);
-  }
-
-  /** Ask Pi an evaluation case's prompt, word for word, in this thread. The owner scores the run afterwards. */
-  async runEvalCase(threadId: string, caseId: string): Promise<void> {
-    const host = this.idleHost(threadId);
-    const found = this.outcome(threadId).projectCases.find((c) => c.id === caseId);
-    if (!found) throw new HostError("That evaluation case is not in this project any more.");
-    this.prepareForPrompt(threadId);
-    await host.prompt(found.prompt);
-  }
-
-  /** Give Pi the project's approved lessons, as notes, in a message the owner sees. */
-  async briefLessons(threadId: string): Promise<void> {
-    const host = this.idleHost(threadId);
-    const notes = approvedLessons(this.outcome(threadId).projectLessons);
-    if (notes === "") throw new HostError("No lessons are approved for this project yet.");
-    this.prepareForPrompt(threadId);
-    await host.prompt(`${notes}\n\nKeep these in mind in this thread. Reply with one line, and do nothing else now.`);
-  }
-
   /** You have seen what Pi did in a thread: it leaves the review queue. */
   markReviewed(id: string): void {
     this.thread(id);
@@ -947,7 +727,6 @@ export class ThreadHub {
     const entry = this.live.get(threadId);
     if (!entry) return;
     this.live.delete(threadId);
-    this.interruptRun(threadId, entry);
     entry.unsubscribe();
     // `host.stop()` resolves when the thread's Pi is gone, however long it takes to leave.
     const gone = Promise.allSettled([entry.host.stop(), entry.reader?.stop()]);
@@ -966,7 +745,6 @@ export class ThreadHub {
     const entries = [...this.live.entries()];
     this.live.clear();
     for (const [threadId, entry] of entries) {
-      this.interruptRun(threadId, entry);
       entry.unsubscribe();
     }
     await Promise.allSettled([...entries.flatMap(([, entry]) => [entry.host.stop(), entry.reader?.stop()]), ...this.stopping.values()]);
@@ -1022,7 +800,7 @@ export class ThreadHub {
   }
 
   private tooManyFolders(thread: StoredThread): HostError {
-    return new HostError(`A thread can have at most ${this.maxExtras(thread)} added folders. Remove one under Folders in play first.`);
+    return new HostError(`A thread can have at most ${this.maxExtras(thread)} added folders. Remove one under Folders used by this thread first.`);
   }
 
   /** The host's list changed because a folder was added or removed in the header. Throws, before anything is kept, when a folder too many was added. */
