@@ -288,8 +288,8 @@ the top.
 
 - A read-only folder is closed to the `write` and `edit` tools. A shell command is not confined by it: when
   Pi asks before every command you see each one; in Auto and Approve all a command may write to any local file.
-- What a new thread starts with (when Pi asks, and read-only internet) is kept per working folder, so a thread
-  in a worktree starts with Ask and read-only internet, not with what was chosen for the repository.
+- What a new thread starts with (when Pi asks, and ghost mode) is kept per working folder, so a thread
+  in a worktree starts with Ask and ghost mode, not with what was chosen for the repository.
 - Go to definition works in the thread's working folder, not in its added folders.
 - "References" finds callers across the project when the project has a `tsconfig.json`. Without one the
   language server knows only the files it has been shown, and lists the callers in those.
@@ -323,7 +323,7 @@ The settings of a conversation are in a row under the message box:
 |---|---|
 | Folder chips | The folders Pi works in, always shown under the message box: a filled dot where Pi may change files, a half one where it may only read. Click them for the folders panel: make one read only, remove it, or turn on "Read anywhere". **+ folder** adds another. See [Projects and threads](#projects-and-threads) |
 | Mode chip (`ask`, `auto`, `approve all`) | When Pi asks before a command, in this thread. Click to change it. Amber when nothing waits for you. See [What the agent may do](#what-the-agent-may-do) |
-| `read-only internet` chip | A filled dot: commands run without your logins, so they can fetch but not publish. Click to switch it off or on for this thread. See [Read-only internet](#read-only-internet) |
+| `ghost mode` chip | A filled dot: commands run without your logins, so they can fetch but not publish. Click to switch it off or on for this thread. See [Ghost mode](#ghost-mode) |
 | `84% full` | Shown only once the model's context window is 80% full. Hover for the breakdown |
 | Model name | Click to choose another model and how much it thinks. The foot of the panel says how full the context is and the tokens used this session |
 
@@ -424,7 +424,7 @@ If you set up [web search](#searching-the-web), Pi's `web_search` tool sends eac
 Search (`api.search.brave.com`), with your key. Nothing else goes with it.
 
 Commands can use the network too (`npm install`, `curl`). In Ask you are shown each command before it runs; in
-Auto and Approve all you are not. With [read-only internet](#read-only-internet) on, a command runs without your
+Auto and Approve all you are not. With [ghost mode](#ghost-mode) on, a command runs without your
 logins, so it can fetch but cannot publish as you; it can still send what it can read to a server that asks for
 no login.
 
@@ -538,7 +538,7 @@ What stays closed with it on:
 
 Limits: the list goes by names. A secret in a file called `notes.txt` is read like any other file. What Pi
 reads is sent to the model as part of the conversation. A shell command is not judged by this rule: in Ask
-you see each one; with read-only internet on it cannot read the places in the first bullet above, and can read
+you see each one; with ghost mode on it cannot read the places in the first bullet above, and can read
 any other file.
 
 The reader opens the same files Pi may read, so a file Pi read elsewhere can be clicked and looked at.
@@ -571,7 +571,7 @@ What Auto judges against is the last message you typed, not the model's plan. Wh
 decision model can be talked into a yes by text Pi read, like any model. It spares you questions; read-only
 internet is what keeps a command from acting as you.
 
-### Read-only internet
+### Ghost mode
 
 The second chip. On (a filled dot) is how every thread starts. Mac only: elsewhere the chip is off and cannot be
 switched on, and commands run with your logins.
@@ -784,7 +784,7 @@ src/pi-extension/     code Pi loads into its own process
   policy.ts           what may run, what is refused, what must ask (pure)
   permission-gate.ts  applies the policy to every tool call and asks you
   folder-list.ts      the added folders, as the server writes them and the gate reads them
-  permission-settings.ts  each thread's mode and "read-only internet", and what a project's new threads start with, on disk
+  permission-settings.ts  each thread's mode and "ghost mode", and what a project's new threads start with, on disk
   judge.ts            "auto" mode's question to a decision model, through Pi
   sandbox.ts          the macOS sandbox profile that keeps your logins from a command
   bash-tool.ts        Pi's `bash`, run the way the gate decided: as usual, or inside the sandbox

@@ -83,7 +83,7 @@ function promptFor(request: PermissionRequest): Omit<PermissionPrompt, "subjects
       subjects,
       question: "Pi wants to run this command with your logins:",
       subject: request.command ?? "",
-      note: "Read-only internet is on, so commands run without your keys, tokens and keychain. With them, this one can act as you: push, publish, or reach a private place.",
+      note: "Ghost mode is on, so commands run without your keys, tokens and keychain. With them, this one can act as you: push, publish, or reach a private place.",
       choices: choices({ once: "Allow with my logins", deny: "Deny" }),
     };
   }

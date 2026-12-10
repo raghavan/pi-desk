@@ -693,7 +693,7 @@ describe("the modes on the wire and on the card", () => {
 
     const logins = permissionPrompt({ requestId: "d3", toolCallId: "c3", toolName: "bash", kind: "logins", command: `${LOGINS_MARKER} git push`, choices: ["once", "deny"] });
     expect(logins.question).toBe("Pi wants to run this command with your logins:");
-    expect(logins.note).toContain("Read-only internet is on");
+    expect(logins.note).toContain("Ghost mode is on");
     expect(logins.choices).toEqual([{ choice: "once", label: "Allow with my logins" }, { choice: "deny", label: "Deny" }]);
   });
 

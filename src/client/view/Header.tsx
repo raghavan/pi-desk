@@ -591,15 +591,15 @@ function PermissionChips({ setup, connection, open, onToggle, onClose }: { setup
         disabled={!setup.readOnlyAvailable}
         title={
           !setup.readOnlyAvailable
-            ? "Read-only internet needs macOS's sandbox, which is not available here. Commands run with your logins."
+            ? "Ghost mode needs macOS's sandbox, which is not available here. Commands run with your logins."
             : setup.readOnly
-              ? "On: commands run without your logins (keys, tokens, the keychain), so they can fetch but not publish. Click to switch it off for this thread."
+              ? "Browses without your logins"
               : "Off: commands run with your logins. Click to switch it on for this thread."
         }
         onClick={() => connection.setReadOnlyInternet(!setup.readOnly)}
       >
         <span className={`folder-dot${setup.readOnly ? "" : " off"}`} aria-hidden="true" />
-        <span className="folder-chip-name">read-only internet</span>
+        <span className="folder-chip-name">ghost mode</span>
       </button>
     </span>
   );
