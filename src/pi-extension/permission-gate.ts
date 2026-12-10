@@ -92,10 +92,12 @@ export interface GateOptions {
 export type GateResult = { block: true; reason: string } | undefined;
 
 /** What the server told this process about itself, for the sandbox: the knowledge base and the server's own port. */
-function ownPlaces(): { kbRoot?: string; serverPort?: number } {
+function ownPlaces(): { kbRoot?: string; serverPort?: number; keyFiles?: string[] } {
   const kbRoot = process.env[KB_ROOT_ENV];
   const port = Number(process.env[SERVER_PORT_ENV]);
-  return { ...(kbRoot !== undefined && kbRoot !== "" ? { kbRoot } : {}), ...(Number.isInteger(port) && port > 0 ? { serverPort: port } : {}) };
+  // The secrets file `web_search` reads its key from holds other keys too: a command without logins does not read it.
+  const keys = process.env[WEB_SEARCH_KEYS_ENV];
+  return { ...(kbRoot !== undefined && kbRoot !== "" ? { kbRoot } : {}), ...(Number.isInteger(port) && port > 0 ? { serverPort: port } : {}), ...(keys !== undefined && keys !== "" ? { keyFiles: [keys] } : {}) };
 }
 
 const DENIED = "The user denied permission for this call. Do not retry it or try to reach the same result another way. Tell the user what you wanted to do and ask how to proceed.";

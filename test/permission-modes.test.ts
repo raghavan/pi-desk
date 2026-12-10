@@ -441,6 +441,18 @@ describe.skipIf(!sandboxAvailable())("bash, run as the gate planned", () => {
     expect(guidelines.join(" ")).toContain(LOGINS_MARKER);
   });
 
+  it("without logins, cannot read a secrets file kept outside the usual places, when told where it is", async () => {
+    const keys = join(base, "my-keys.env");
+    writeFileSync(keys, "BRAVE_SEARCH_API_KEY=not-a-real-key\n");
+    const told = sandboxProfile({ sealed: [state], home, keyFiles: [keys] });
+    expect(told).toContain(`(literal "${keys}")`);
+    const closed = await bash(`cat ${JSON.stringify(keys)}`, told);
+    expect(closed.failed).toBe(true);
+    expect(closed.text).not.toContain("not-a-real-key");
+    // Not told about it, the sandbox has no way to know the file holds keys.
+    expect((await bash(`cat ${JSON.stringify(keys)}`, without())).text).toContain("not-a-real-key");
+  });
+
   it("without logins, the credentials of the environment and the SSH agent are gone; with them, they are there", async () => {
     const before = { token: process.env["GITHUB_TOKEN"], sock: process.env["SSH_AUTH_SOCK"] };
     process.env["GITHUB_TOKEN"] = "not-a-real-token";

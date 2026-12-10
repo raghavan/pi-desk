@@ -80,6 +80,8 @@ export interface SandboxOptions {
   kbRoot?: string;
   /** The port of Pi Desk's own server, when known: no connection is made to it. */
   serverPort?: number;
+  /** Files that hold keys outside the usual places, such as the secrets file `web_search` reads its key from: not read. */
+  keyFiles?: readonly string[];
 }
 
 /** The sandbox profile, in Apple's profile language. Later rules win over earlier ones. */
@@ -95,7 +97,8 @@ export function sandboxProfile(options: SandboxOptions): string {
   const port = options.serverPort;
   const server = port !== undefined && Number.isInteger(port) && port > 0 && port < 65536 ? [`(remote tcp "localhost:${port}")`] : [];
   const logins = loginPlaces(home);
-  const closed = [...logins.folders.map((path) => `(subpath ${quote(path)})`), ...logins.files.map((path) => `(literal ${quote(path)})`)];
+  const keyFiles = (options.keyFiles ?? []).filter((path) => path !== "").flatMap((path) => [...new Set([path, real(path)])]);
+  const closed = [...logins.folders.map((path) => `(subpath ${quote(path)})`), ...[...logins.files, ...keyFiles].map((path) => `(literal ${quote(path)})`)];
   // The sockets of the agents that sign for you: the SSH agent macOS starts, GPG's, 1Password's.
   const agents = ["/com\\.apple\\.launchd\\.[^/]+/Listeners$", `^${escapeRegex(home)}/\\.gnupg/`, "/Library/Group Containers/[^/]*1password[^/]*/"].map((pattern) => `(remote unix-socket (path-regex #"${pattern}"))`);
   return [
