@@ -38,14 +38,6 @@ Minimalism is not the absence of capability. It is the absence of unnecessary co
 Pi Desk is a workspace, not an intelligence layer.<br>
 It doesn't compete with Pi, and it doesn't dictate how you work.
 
-It does five things:
-
-* Shows what the agent is doing.
-* Holds your code, conversations and artifacts.
-* Keeps the thread of your thinking.
-* Offers capabilities without imposing workflows.
-* Leaves you in control.
-
 <br>
 
 <p align="center">
@@ -54,11 +46,11 @@ It does five things:
   <strong>The imagination belongs to you.</strong>
 </p>
 
-<p align="center"><em>Pi Desk is a dumb window.</em></p>
+<p align="center"><em>Pi Desk is just a window to observe them.</em></p>
 
 <br>
 
-## Flow Is the Core Philosophy
+## Core Philosophy - Flow
 
 Every interaction must help the programmer stay in flow.<br>
 If it does not, it is eliminated.
