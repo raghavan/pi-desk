@@ -35,13 +35,13 @@ function Spend({ usage }: { usage: SessionUsage | null }) {
     <section className="card context-dock-card" aria-label="Spent on this thread">
       <div className="card-head"><h2>Spent on this thread</h2></div>
       <p className="dock-figure" title={priced ? `$${usage.cost.toFixed(4)}` : undefined}>{priced ? `about ${formatDollars(usage.cost)}` : "—"}</p>
-      <p className="card-note">
-        {usage === null || usage.tokens.total === 0
-          ? "Nothing yet: Pi has not called a model in this thread."
-          : priced
-            ? "Every model call in this thread so far, at the model's list prices. An estimate, not a bill: on a subscription you are not charged this."
-            : "Pi has no list price for this model (a subscription or a local model), so there is no figure to show."}
-      </p>
+      {!priced && (
+        <p className="card-note">
+          {usage === null || usage.tokens.total === 0
+            ? "Nothing yet: Pi has not called a model in this thread."
+            : "Pi has no list price for this model, so there is no figure to show."}
+        </p>
+      )}
     </section>
   );
 }
@@ -75,10 +75,9 @@ function Tokens({ usage, prices }: { usage: SessionUsage | null; prices: ModelPr
         </>
       )}
       <div className="dock-line dock-line-gap"><span>Written by the model</span>{count(split.written)}</div>
-      {split.saved !== null && (
-        <p className="dock-saving">
-          The cache saved about <strong>{formatDollars(split.saved)}</strong>
-          {usage.cost > 0 && <span className="panel-sub"> · without it this thread would have cost about {formatDollars(usage.cost + split.saved)}</span>}
+      {split.saved !== null && usage.cost > 0 && (
+        <p className="dock-saving" title={`About ${formatDollars(split.saved)} less than without the cache`}>
+          The cache saved <strong>{shareOf(split.saved, usage.cost + split.saved)}</strong> of the cost
         </p>
       )}
       <p className="card-note">
