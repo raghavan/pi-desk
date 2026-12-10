@@ -21,3 +21,21 @@ export async function uploadImage(file: Blob): Promise<ImageRef> {
   if (!ref) throw new Error("The server's reply to the upload made no sense.");
   return ref;
 }
+
+/**
+ * Hand the text of an `.html` file the reader has open back to our own server,
+ * and get the address it serves it at as a locked-down page (see
+ * `server/page-store.ts`).
+ */
+export async function uploadPage(text: string): Promise<string> {
+  let response: Response;
+  try {
+    response = await fetch("/page", { method: "POST", body: text, headers: { "Content-Type": "application/octet-stream" }, credentials: "same-origin" });
+  } catch {
+    throw new Error("Could not reach the Pi Desk server.");
+  }
+  if (!response.ok) throw new Error((await response.text()).trim() || `The preview failed (${response.status}).`);
+  const { url } = (await response.json()) as { url?: unknown };
+  if (typeof url !== "string" || !/^\/page\/[0-9a-f]{64}$/.test(url)) throw new Error("The server's reply to the preview made no sense.");
+  return url;
+}

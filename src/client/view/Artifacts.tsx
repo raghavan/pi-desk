@@ -161,7 +161,7 @@ const PAGE_WIDTH = 1200;
  * there is less room than a page needs, it is laid out at full width and
  * shown smaller, the way a browser shows a page zoomed out.
  */
-function ArtifactPage({ src, title }: { src: string; title: string }) {
+export function ArtifactPage({ src, title }: { src: string; title: string }) {
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   useEffect(() => {

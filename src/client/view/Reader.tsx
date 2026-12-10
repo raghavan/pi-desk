@@ -9,6 +9,7 @@ import { chipLabel, outlineChips } from "../view-model/outline.ts";
 import { displayPath, plural } from "../view-model/tool-card.ts";
 import { ProposalDiff } from "./ProposalDiff.tsx";
 import { MarkdownPreview } from "./MarkdownPreview.tsx";
+import { HtmlPreview } from "./HtmlPreview.tsx";
 import "./reader-preview.css";
 import type { ProposalInfo } from "./ProposalDiff.tsx";
 
@@ -321,7 +322,9 @@ export function Reader({ state, dispatch, ask, proposalOf, cwd, changeSignal }: 
   const showingDiff = target?.proposal !== undefined;
   const file = !showingDiff && loaded.status === "ready" ? loaded.file : null;
   const markdown = file !== null && /\.(md|markdown)$/i.test(file.path);
-  const showingPreview = markdown && preview;
+  const html = file !== null && /\.html?$/i.test(file.path);
+  const previewable = markdown || html;
+  const showingPreview = previewable && preview;
   const goTo = (to: ReaderTarget) => {
     setPreview(false);
     dispatch({ type: "open", target: to });
@@ -341,8 +344,8 @@ export function Reader({ state, dispatch, ask, proposalOf, cwd, changeSignal }: 
           <bdi dir="ltr">{file?.displayPath ?? displayPath(path ?? "", cwd)}</bdi>
           {showingDiff && <span className="reader-mode"> · proposed change</span>}
         </span>
-        {markdown && (
-          <button type="button" className="link" aria-pressed={preview} title="Switch between Markdown preview and source" onClick={() => setPreview((value) => !value)}>
+        {previewable && (
+          <button type="button" className="link" aria-pressed={preview} title={markdown ? "Switch between Markdown preview and source" : "Switch between the page and its source"} onClick={() => setPreview((value) => !value)}>
             {preview ? "source" : "preview"}
           </button>
         )}
@@ -383,7 +386,8 @@ export function Reader({ state, dispatch, ask, proposalOf, cwd, changeSignal }: 
           <p className="reader-note">That tool call is no longer in this conversation.</p>
         )
       )}
-      {showingPreview && file && (
+      {showingPreview && file && html && <HtmlPreview text={file.text} title={file.displayPath} />}
+      {showingPreview && file && markdown && (
         <div className="reader-preview" aria-label="Markdown preview">
           <MarkdownPreview text={file.text} path={file.path} ask={ask} onOpenFile={goTo} />
         </div>

@@ -430,6 +430,30 @@ describe("the upload and image routes", () => {
     expect((await fetch(`${origin}/blob/..%2Findex.html`, { headers: { Cookie: cookie } })).status).toBe(404);
     expect((await fetch(`${origin}/blob/${ref.ref.toUpperCase()}`, { headers: { Cookie: cookie } })).status).toBe(404);
   });
+
+  it("serves a page the reader previews under the same lock as an .html artifact", async () => {
+    const { origin, cookie } = await boot();
+    const html = "<!doctype html><h1>Mock</h1><script>document.title = 'ran'</script>";
+    const post = (headers: Record<string, string>) => fetch(`${origin}/page`, { method: "POST", body: html, headers });
+    expect((await post({ Origin: origin })).status).toBe(401);
+    expect((await post({ Cookie: cookie, Origin: "https://evil.example" })).status).toBe(403);
+
+    const res = await post({ Cookie: cookie, Origin: origin });
+    expect(res.status).toBe(200);
+    const { url } = (await res.json()) as { url: string };
+    expect(url).toMatch(/^\/page\/[0-9a-f]{64}$/);
+    expect((await fetch(`${origin}${url}`)).status).toBe(401);
+    const got = await fetch(`${origin}${url}`, { headers: { Cookie: cookie } });
+    expect(got.status).toBe(200);
+    expect(got.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    const csp = got.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("sandbox allow-scripts");
+    expect(csp).not.toContain("allow-same-origin");
+    expect(await got.text()).toBe(html);
+    expect((await fetch(`${origin}/page/${REF_A}`, { headers: { Cookie: cookie } })).status).toBe(404);
+    expect((await fetch(`${origin}/page/..%2Findex.html`, { headers: { Cookie: cookie } })).status).toBe(404);
+  });
 });
 
 describe("the Mac app's attach dialog", () => {

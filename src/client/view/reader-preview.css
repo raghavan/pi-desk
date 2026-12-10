@@ -11,6 +11,22 @@
   margin: 0 auto;
 }
 
+/* An `.html` file shown as a page: the frame fills the pane. */
+.reader-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.reader-page > .artifact-page {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+}
+
 .reader-code[hidden] {
   display: none;
 }

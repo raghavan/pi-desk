@@ -18,9 +18,12 @@
  * socket (see `shared/images.ts`):
  *   POST /upload      the body is one image; the reply is its reference
  *   GET  /blob/<ref>  the bytes of an image in the blob store
- * The upload is the only request that changes anything, so it also has to
- * carry our own `Origin`: a page on another site cannot make the browser send
- * that, whatever cookie the browser holds.
+ * and two carry a page the reader previews (see `page-store.ts`):
+ *   POST /page        the body is the text of an `.html` file; the reply is its address
+ *   GET  /page/<id>   that page, locked down like an `.html` artifact
+ * The two POSTs are the only requests that change anything, so they also have
+ * to carry our own `Origin`: a page on another site cannot make the browser
+ * send that, whatever cookie the browser holds.
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createReadStream, existsSync, statSync } from "node:fs";
@@ -38,6 +41,7 @@ import type { Query } from "../shared/queries.ts";
 import type { AgentHost } from "./agent-host.ts";
 import type { BlobStore } from "./blob-store.ts";
 import { KB_MIME, KB_PAGE, kbFile } from "./knowledge.ts";
+import { MAX_PAGE_BYTES, PageStore, isPageId } from "./page-store.ts";
 import type { ThreadHub } from "./thread-hub.ts";
 import { applyUiPref, readUiPrefs, writeUiPrefs } from "./ui-prefs.ts";
 
@@ -116,6 +120,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const token = options.token ?? randomBytes(24).toString("base64url");
   const session = randomBytes(24).toString("base64url");
   let tokenSpent = false;
+  const pages = new PageStore();
   const server = createServer();
 
   await new Promise<void>((resolve, reject) => {
@@ -153,6 +158,11 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       if (!allowedOrigins.has(req.headers.origin ?? "")) return void sendText(res, 403, "Forbidden: unexpected Origin header.");
       return void receiveUpload(req, res, blobs);
     }
+    if (req.method === "POST" && url.pathname === "/page") {
+      if (!hasSession(req)) return void sendText(res, 401, "Not signed in to this Pi Desk server.");
+      if (!allowedOrigins.has(req.headers.origin ?? "")) return void sendText(res, 403, "Forbidden: unexpected Origin header.");
+      return void receivePage(req, res, pages);
+    }
     if (req.method === "POST" && url.pathname === "/prefs") {
       if (!hasSession(req)) return void sendText(res, 401, "Not signed in to this Pi Desk server.");
       if (!allowedOrigins.has(req.headers.origin ?? "")) return void sendText(res, 403, "Forbidden: unexpected Origin header.");
@@ -181,6 +191,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
 
     if (url.pathname === "/prefs") return void sendJson(res, 200, options.prefsFile ? readUiPrefs(options.prefsFile) : {});
     if (url.pathname.startsWith("/blob/")) return void serveBlob(blobs, url.pathname.slice("/blob/".length), req, res);
+    if (url.pathname.startsWith("/page/")) return void servePage(pages, url.pathname.slice("/page/".length), req, res);
     if (url.pathname.startsWith("/kb/")) return void serveKbFile(options.kbRoot, url.pathname.slice("/kb/".length), req, res);
     if (vite) return void vite(req, res, () => sendText(res, 404, "Not found."));
     serveStatic(options.clientDir, url.pathname, res);
@@ -612,8 +623,33 @@ function serveStatic(clientDir: string, pathname: string, res: ServerResponse): 
 
 /** Read one image from the request body into the blob store and answer with its reference. */
 function receiveUpload(req: IncomingMessage, res: ServerResponse, blobs: BlobStore): void {
-  const tooLarge = `The image is larger than ${Math.round(MAX_IMAGE_BYTES / (1024 * 1024))} MB.`;
-  if (Number(req.headers["content-length"] ?? 0) > MAX_IMAGE_BYTES) {
+  readBody(req, res, MAX_IMAGE_BYTES, `The image is larger than ${Math.round(MAX_IMAGE_BYTES / (1024 * 1024))} MB.`, (body) => {
+    const ref = blobs.put(body);
+    if (ref === null) return sendText(res, 415, "Not a PNG, JPEG, GIF or WebP image.");
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(ref));
+  });
+}
+
+/** Keep the text of one page the reader previews, and answer with the address it is served at. */
+function receivePage(req: IncomingMessage, res: ServerResponse, pages: PageStore): void {
+  readBody(req, res, MAX_PAGE_BYTES, `The page is larger than ${Math.round(MAX_PAGE_BYTES / (1024 * 1024))} MB.`, (body) => {
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ url: `/page/${pages.put(body)}` }));
+  });
+}
+
+/** A page the reader previews, under the same lock as an `.html` artifact (see `KB_PAGE_CSP`). */
+function servePage(pages: PageStore, id: string, req: IncomingMessage, res: ServerResponse): void {
+  const page = isPageId(id) ? pages.get(id) : undefined;
+  if (!page) return sendText(res, 404, "No such page. It may have been dropped to free memory.");
+  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": page.length, "Content-Security-Policy": KB_PAGE_CSP });
+  res.end(req.method === "HEAD" ? undefined : page);
+}
+
+/** Read a request body of at most `max` bytes, then hand it to `done`. Anything larger or empty is answered here. */
+function readBody(req: IncomingMessage, res: ServerResponse, max: number, tooLarge: string, done: (body: Buffer) => void): void {
+  if (Number(req.headers["content-length"] ?? 0) > max) {
     // Answer without reading the body; closing the connection stops the sender.
     res.setHeader("Connection", "close");
     return sendText(res, 413, tooLarge);
@@ -624,7 +660,7 @@ function receiveUpload(req: IncomingMessage, res: ServerResponse, blobs: BlobSto
   req.on("data", (chunk: Buffer) => {
     if (refused) return;
     size += chunk.length;
-    if (size > MAX_IMAGE_BYTES) {
+    if (size > max) {
       refused = true;
       res.setHeader("Connection", "close");
       sendText(res, 413, tooLarge);
@@ -638,10 +674,7 @@ function receiveUpload(req: IncomingMessage, res: ServerResponse, blobs: BlobSto
   req.on("end", () => {
     if (refused) return;
     if (size === 0) return sendText(res, 400, "The upload was empty.");
-    const ref = blobs.put(Buffer.concat(chunks));
-    if (ref === null) return sendText(res, 415, "Not a PNG, JPEG, GIF or WebP image.");
-    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify(ref));
+    done(Buffer.concat(chunks));
   });
 }
 
