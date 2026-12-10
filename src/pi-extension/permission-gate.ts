@@ -28,6 +28,7 @@ import type { BashPlan } from "./bash-tool.ts";
 import { FOLDERS_FILE_ENV, readFolderList } from "./folder-list.ts";
 import { registerIntentTool } from "./intent-tool.ts";
 import { KB_ROOT_ENV, registerKbTools } from "./kb-tools.ts";
+import { WEB_SEARCH_KEYS_ENV, registerWebSearch } from "./web-search.ts";
 import type { FolderList } from "./folder-list.ts";
 import { PERMISSIONS_FILE_ENV, readPermissionSettings } from "./permission-settings.ts";
 import type { PermissionSettings } from "./permission-settings.ts";
@@ -291,6 +292,9 @@ export default function permissionGate(pi: ExtensionAPI): void {
   // Looking things up in the knowledge base, when the server said where it is.
   const kbRoot = process.env[KB_ROOT_ENV];
   if (kbRoot !== undefined && kbRoot !== "") registerKbTools(pi, kbRoot);
+  // Searching the web with Brave, when the server named the secrets file that holds the key.
+  const webKeys = process.env[WEB_SEARCH_KEYS_ENV];
+  if (webKeys !== undefined && webKeys !== "") registerWebSearch(pi, webKeys);
   // Keeping the thread's intent current; it only reports to Pi Desk.
   registerIntentTool(pi);
   if (process.env[THREAD_TOOLS_ENV] === "1") registerThreadTools(pi);

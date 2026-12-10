@@ -93,6 +93,12 @@ export const KB_TOOLS: readonly string[] = ["kb_search", "kb_read"];
  */
 export const DESK_TOOLS: readonly string[] = ["set_intent"];
 
+/**
+ * Searching the web (`web-search.ts`), offered when the user named a secrets file with a Brave key. It takes no
+ * path and changes nothing; it sends only its query to Brave, which the transcript shows. It runs without a question.
+ */
+export const WEB_TOOLS: readonly string[] = ["web_search"];
+
 /** A standing permission for the rest of the session. */
 export type Grant =
   /** One exact shell command, character for character. */
@@ -141,7 +147,7 @@ export interface PolicyEnv {
 
 export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grants: ReadonlySet<string>): Verdict {
   // Thread tools use the owning host's bounded RPC bridge; start_thread asks once in execute().
-  if (KB_TOOLS.includes(toolName) || DESK_TOOLS.includes(toolName) || (THREAD_TOOLS as readonly string[]).includes(toolName)) return { action: "allow", standing: false };
+  if (KB_TOOLS.includes(toolName) || DESK_TOOLS.includes(toolName) || WEB_TOOLS.includes(toolName) || (THREAD_TOOLS as readonly string[]).includes(toolName)) return { action: "allow", standing: false };
   const rule = Object.hasOwn(TOOL_RULES, toolName) ? TOOL_RULES[toolName] : undefined;
   if (!rule) return block(`The "${toolName}" tool is not enabled. Tools that may run: ${ALLOWED_TOOLS.join(", ")}.`);
   const args = isRecord(input) ? input : {};

@@ -43,6 +43,7 @@ describe("the app's own code and the network", () => {
       "src/client/net/connection.ts", // one WebSocket, to the server the page came from
       "src/client/net/prefs.ts", // the view settings, read from and saved to the server the page came from (a path, never an address)
       "src/client/net/upload.ts", // an attached image, sent to the server the page came from (a path, never an address)
+      "src/pi-extension/web-search.ts", // web_search, inside Pi: a query to Brave Search, only when the user configured a key and Pi called the tool
       "src/server/web-server.ts", // the local server itself, bound to 127.0.0.1
     ]);
   });
@@ -55,7 +56,8 @@ describe("the app's own code and the network", () => {
     // Drop a port (or the colon before a computed one), then anything that is this machine or a placeholder.
     const hosts = new Set([...addresses].map((host) => host.replace(/:\d*$/, "")));
     const elsewhere = [...hosts].filter((host) => !["", "127.0.0.1", "localhost", "x"].includes(host));
-    expect(elsewhere.sort()).toEqual(["203.0.113.9", "example.com"]); // both only in the self-check, as targets that must be refused
+    // 203.0.113.9 and example.com only in the self-check, as targets that must be refused; Brave's API only in web_search.
+    expect(elsewhere.sort()).toEqual(["203.0.113.9", "api.search.brave.com", "example.com"]);
   });
 
   it("starts Pi with its own start-up requests switched off, no extensions and no MCP servers", () => {

@@ -51,6 +51,7 @@ const HOME_FILES = [".netrc", ".npmrc", ".pypirc", ".git-credentials", ".pgpass"
 /** File names that are secrets wherever they lie. Matched against the last part of the path, lower-cased. */
 const NAMES: readonly RegExp[] = [
   /^\.env(\..+)?$/,
+  /^\.secrets?(\..+)?$/,
   /\.(pem|key|p12|pfx|jks|keystore|kdbx|ovpn)$/,
   /^id_(rsa|dsa|ecdsa|ed25519)(\..+)?$/,
   /^credentials(\.(json|ya?ml|toml|ini|csv))?$/,

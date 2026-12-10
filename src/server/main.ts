@@ -13,7 +13,7 @@ import { BlobStore } from "./blob-store.ts";
 import { FolderStore, stateDir } from "./folder-store.ts";
 import { resolveKbRoot } from "./knowledge.ts";
 import { hasParent, onParentGone, onParentMessage, tellParent } from "./parent-link.ts";
-import { buildDemoLaunch, buildPiLaunch, findDefaultModel } from "./pi-launch.ts";
+import { buildDemoLaunch, buildPiLaunch, findDefaultModel, findSecretsFile } from "./pi-launch.ts";
 import { ReaderService } from "./reader/reader-service.ts";
 import { openInBrowser, projectFolderProblem } from "./startup.ts";
 import { ThreadHub } from "./thread-hub.ts";
@@ -92,9 +92,10 @@ let hub: ThreadHub | null = null;
 const blobs = new BlobStore();
 const kbRoot = resolveKbRoot(stateDir());
 // Read at every launch, so a change to settings.json applies to the next new conversation without a restart.
-const modelOption = (): { defaultModel?: string } => {
+const launchSettings = (): { defaultModel?: string; webSearchKeys?: string } => {
   const model = findDefaultModel(dirname(permissionsFile));
-  return model ? { defaultModel: model } : {};
+  const secrets = findSecretsFile(dirname(permissionsFile));
+  return { ...(model ? { defaultModel: model } : {}), ...(secrets ? { webSearchKeys: secrets } : {}) };
 };
 
 if (single) {
@@ -110,7 +111,7 @@ if (single) {
     // The permission mode and the saved "always allow" answers. The recording has no gate to read them.
     ...(values.demo ? {} : { permissionsFile }),
     launch: (resumeSessionFile) =>
-      values.demo ? buildDemoLaunch() : buildPiLaunch({ ephemeral: values.ephemeral, continueLast: !values.new, ...modelOption(), ...(resumeSessionFile !== undefined ? { resumeSessionFile } : {}) }),
+      values.demo ? buildDemoLaunch() : buildPiLaunch({ ephemeral: values.ephemeral, continueLast: !values.new, ...launchSettings(), ...(resumeSessionFile !== undefined ? { resumeSessionFile } : {}) }),
   });
 } else {
   const makeHost = (spec: HostSpec): AgentHost =>
@@ -132,7 +133,7 @@ if (single) {
       // A thread resumes its own session and nothing else: never "the folder's last one", which may be another thread's.
       launch: (resumeSessionFile) => {
         const resume = resumeSessionFile ?? spec.sessionFile();
-        return buildPiLaunch({ ephemeral: false, continueLast: false, threadTools: true, kbRoot, ...modelOption(), ...(resume !== undefined ? { resumeSessionFile: resume } : {}) });
+        return buildPiLaunch({ ephemeral: false, continueLast: false, threadTools: true, kbRoot, ...launchSettings(), ...(resume !== undefined ? { resumeSessionFile: resume } : {}) });
       },
     });
   const hubOptions = {
