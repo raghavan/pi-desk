@@ -658,7 +658,7 @@ function worktreeThread(r: Rig, workspaceId: string, repoPath: string, topic: st
   const id = `aa${String(r.store.read().threads.length).padStart(10, "0")}`;
   const when = new Date().toISOString();
   r.store.mutate((data) => void data.threads.push({ id, workspaceId, title: topic, topic, created: when, lastActive: when, cwd: path, worktree: { repo: repoPath, branch }, extras }));
-  r.hub.outcome(id); // a question about it makes the hub read the list again
+  (r.hub as unknown as { refresh(): void }).refresh(); // the hub reads the list again
   return { id, path };
 }
 
@@ -1264,75 +1264,6 @@ describe("the hub: New project from the folder dialog", () => {
   });
 });
 
-describe("the hub: outcomes", () => {
-  it("keeps a receipt of each run, adds Pi's usage when it arrives, and lets only the owner judge it", async () => {
-    const r = rig();
-    const a = dir("a");
-    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
-    const host = r.hub.enter(id);
-    await ready(r, id);
-    const changed: string[] = [];
-    r.hub.onOutcome((thread) => changed.push(thread));
-    const child = r.children[0]!;
-    await host.send("fix it", []);
-    await until(() => r.hub.outcome(id).own.receipts.length === 1);
-    expect(r.hub.outcome(id).own.receipts[0]).toMatchObject({ result: "running", model: "p/m", thinking: "off", feedback: "unreviewed" });
-    expect(() => r.hub.editOutcome(id, { op: "feedback", receiptId: r.hub.outcome(id).own.receipts[0]!.id, feedback: "accepted", note: "" })).toThrow(/still going/);
-    child.emitRecord({ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "x" } });
-    child.emitRecord({ type: "tool_execution_end", toolCallId: "t1", toolName: "bash", result: { content: [{ type: "text", text: "no" }] }, isError: true });
-    finish(child);
-    await until(() => r.hub.outcome(id).own.receipts[0]?.result === "settled");
-    const done = r.hub.outcome(id).own.receipts[0]!;
-    expect(done).toMatchObject({ failedTools: 1, retries: 0, permissions: 0 });
-    expect(done.elapsedMs).toBeGreaterThanOrEqual(0);
-    // The stand-in Pi reports the same totals before and after: the run added nothing it can see.
-    await until(() => r.hub.outcome(id).own.receipts[0]?.tokens !== null);
-    expect(r.hub.outcome(id).own.receipts[0]).toMatchObject({ tokens: 0, estimatedCost: 0 });
-    r.hub.editOutcome(id, { op: "feedback", receiptId: done.id, feedback: "accepted", note: "good" });
-    expect(r.hub.outcome(id).own.receipts[0]).toMatchObject({ feedback: "accepted", note: "good" });
-    expect(changed.every((t) => t === id) && changed.length >= 3).toBe(true);
-    // Stored where Pi's tools cannot write: beside workspaces.json, in the sealed settings folder.
-    expect(existsSync(join(base, "state", "outcomes", `${id}.json`))).toBe(true);
-    await r.hub.stop();
-  });
-
-  it("asks Pi for one workflow stage, then waits for the owner; and shares lessons and cases within a project only", async () => {
-    const r = rig();
-    const a = dir("a");
-    const id = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
-    const host = r.hub.enter(id);
-    await ready(r, id);
-    const child = r.children[0]!;
-    await expect(r.hub.runWorkflowStage(id)).rejects.toThrow(/no workflow stage/);
-    r.hub.editOutcome(id, { op: "card", goal: "Fix the parser", criteria: "a failing test passes", boundaries: "" });
-    r.hub.editOutcome(id, { op: "workflow-start" });
-    r.hub.editOutcome(id, { op: "lesson", text: "Parser tests live in test/parse", scope: "this repo", evidence: "ls test" });
-    const lesson = r.hub.outcome(id).own.lessons[0]!;
-    await expect(r.hub.briefLessons(id)).rejects.toThrow(/No lessons are approved/);
-    r.hub.editOutcome(id, { op: "lesson-status", lessonId: lesson.id, status: "approved" });
-    await r.hub.runWorkflowStage(id);
-    const prompt = String(child.received.filter((c) => c.type === "prompt").at(-1)?.["message"]);
-    expect(prompt).toContain("Reproduce");
-    expect(prompt).toContain("Parser tests live in test/parse");
-    expect(r.hub.outcome(id).own.workflow).toMatchObject({ stage: 0, state: "awaiting-review" });
-    await expect(r.hub.runWorkflowStage(id)).rejects.toThrow(/working|no workflow stage/);
-    finish(child);
-    await until(() => host.getState().run.phase === "idle");
-    await expect(r.hub.runWorkflowStage(id)).rejects.toThrow(/no workflow stage/);
-    r.hub.editOutcome(id, { op: "workflow-advance", evidence: "failing test added" });
-    expect(r.hub.outcome(id).own.workflow).toMatchObject({ stage: 1, state: "ready" });
-
-    // A second thread of the same project sees the lesson and can run the case; it cannot review the lesson.
-    r.hub.editOutcome(id, { op: "case", name: "parse", prompt: "Parse x", expected: "y", boundaries: "" });
-    const second = await r.hub.createThread({ workspaceId: r.hub.state().threads[0]!.workspaceId, title: "other", folders: [{ path: a, access: "write" }] });
-    const view = r.hub.outcome(second);
-    expect(view.projectLessons.map((l) => l.id)).toEqual([lesson.id]);
-    expect(view.projectCases).toHaveLength(1);
-    expect(() => r.hub.editOutcome(second, { op: "lesson-status", lessonId: lesson.id, status: "retired" })).toThrow(/another thread/);
-    await r.hub.stop();
-  });
-});
-
 describe("the hub: folders of a running thread", () => {
   it("adds the folder a question asked for before the gate hears yes, with only the access it asked for", async () => {
     const r = rig();
@@ -1357,7 +1288,7 @@ describe("the hub: folders of a running thread", () => {
     // Asked again for writing, the same folder is widened, not added twice.
     r.hub.grantFolder(id, lib, "write");
     expect(readFolderList(r.specs[0]!.foldersFile, "new0", home)).toMatchObject({ folders: [lib], readOnly: [] });
-    // Removed under Folders in play: gone from the thread and the gate, files untouched.
+    // Removed under Folders used by this thread: gone from the thread and the gate, files untouched.
     r.hub.removeFolder(id, lib);
     expect(readFolderList(r.specs[0]!.foldersFile, "new0", home).folders).toEqual([]);
     expect(existsSync(lib)).toBe(true);

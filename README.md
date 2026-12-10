@@ -120,7 +120,7 @@ Prefer to run the commands yourself? See [manual setup](#run).
 Everything below is reference. Read what you need, when you need it.
 
 **Working**  
-[How Pi Desk sits on Pi](#how-pi-desk-sits-on-pi) · [Projects and threads](#projects-and-threads) · [The header](#the-header) · [Keys](#keys) · [Queued messages](#queued-messages) · [Images](#images) · [Folders](#folders) · [Outcomes](#outcomes) · [The reader](#the-reader)
+[How Pi Desk sits on Pi](#how-pi-desk-sits-on-pi) · [Projects and threads](#projects-and-threads) · [The header](#the-header) · [Keys](#keys) · [Queued messages](#queued-messages) · [Images](#images) · [Folders](#folders) · [The reader](#the-reader)
 
 **Trust**  
 [What leaves your machine](#what-leaves-your-machine) · [What the agent may do](#what-the-agent-may-do) · [What the app window may do](#what-the-app-window-may-do) · [Keeping personal data out of the repository](#keeping-personal-data-out-of-the-repository)
@@ -395,9 +395,9 @@ A conversation does not need a folder to start, and can take more than one.
 |---|---|
 | Open the app from the Dock or Finder, or run `pi-desk` in your home folder | A conversation opens at once. It asks for no folder |
 | Run `pi-desk` inside a project | The conversation has that project as its folder, as before |
-| **File → Add Folder to Conversation… (⇧⌘O)**, **+ folder** beside the folder chips under the message box, or **+ folder** under *Folders in play* in the context view | The Mac's folder dialog opens. The folder you choose is added to the thread, read and write |
+| **File → Add Folder to Conversation… (⇧⌘O)** or **+ folder** beside the folder chips under the message box | The Mac's folder dialog opens. The folder you choose is added to the thread, read and write |
 | Pi needs a file in a folder the thread does not have | Pi Desk asks to allow the folder, naming it and the file. **Allow folder** adds it and the same call goes on; for a read, **Allow reading only** adds it read only; **Deny** refuses it, and Pi may ask again by trying the call again |
-| Click the folder chips under the message box, or an added folder under *Folders in play* | Make it read only or let Pi change files again, and remove it from the thread (nothing in it is deleted) |
+| Click the folder chips under the message box, or an added folder under *Folders used by this thread* | Make it read only or let Pi change files again, and remove it from the thread (nothing in it is deleted) |
 | In a conversation with no working folder, press the × on a folder under the message box | The folder is removed |
 
 Folders can be added and removed at any point, also while Pi is working: the change counts from Pi's next step.
@@ -417,22 +417,6 @@ folder itself, so nothing shown in the window can add a folder you did not pick.
 Which folders belong to which thread is kept with the list of threads, in `~/Library/Application Support/Pi Desk/workspaces.json`.
 Conversations without a project live in `conversations/` beside it; that folder is Pi's working folder for them
 and stays empty.
-
-## Outcomes
-
-A thread can say what it is for and keep evidence of how it got there. Open the context view (⌘B) and click
-**Outcome**. Everything in it is written by the server on your word, into `permissions/outcomes/` in Pi Desk's
-settings folder, which none of Pi's tools can write: Pi cannot mark its own work verified or accepted.
-
-| Part | What it holds |
-|---|---|
-| Outcome card | The goal, how it will be checked, what must not change, and a status: proposed → attempted → verified → accepted. Verifying and accepting need evidence; accepting needs verified first. A new goal or new checks set it back to proposed |
-| Run receipts | One per run, kept automatically: time, the tokens the session's totals grew by, Pi's list-price estimate, permission questions, retries, failed tools. You mark each **Accept** or **Rework**. The panel shows cost per accepted run and your attention (questions asked). A figure Pi did not report is "unknown", never 0, and the estimate is not a bill |
-| Workflow | Reproduce → Patch → Test → Review → Present evidence. **Run** asks Pi for that one stage, to stop there, with the outcome and your notes on earlier stages. The next stage opens only after you note what this one showed |
-| Lessons | Reusable knowledge for the project's threads, each with where it holds and its evidence. Proposed, then approved or retired, in the thread it came from. Only approved lessons reach Pi: in workflow stages, or with **Brief Pi with approved lessons** |
-| Evaluations | Named cases (a prompt word for word, what is correct, what is not allowed), shared by the project's threads. **Run here** sends the prompt; you score a finished run correct and safe, with evidence. Scores are compared per model and thinking level, with pass rate, rework, time and estimate. The panel names a configuration only after it passed three scored runs, and never changes the model for you |
-
-The recorded replays in Pi Desk's own tests (`npm run demo`) check the app, not the agent; evaluations are live runs.
 
 ## What leaves your machine
 
@@ -747,7 +731,6 @@ src/shared/     contract + state, used by both sides (pure, no I/O)
   images.ts           attached images: limits, reading the kind from the bytes, references instead of data
   folders.ts          the line that tells Pi which folders were added to the conversation
   hub.ts              workspaces, threads, artifacts, the explainer script: types and small pure helpers
-  outcomes.ts         outcome cards, run receipts, lessons, evaluations, the workflow: types and the rules (pure)
   viewing.ts          the "what you are viewing" header of a prompt: writing and reading it
   state/              AppState, actions, and the reducer
 bin/pi-desk.js  the `pi-desk` command: checks, builds what is stale, opens the app (or the server with --browser)
@@ -766,7 +749,6 @@ src/server/     Node process
   agent-host.ts       one conversation: owns its state, supervises its Pi, fans out to browsers
   thread-hub.ts       workspaces and threads: one agent host per open thread, started and stopped as needed
   workspace-store.ts  workspaces and threads between runs (one JSON file in Pi Desk's settings folder)
-  outcome-store.ts    each thread's outcome record, in the sealed settings folder
   worktrees.ts        the git questions Pi Desk asks (branch, changed files), all read-only
   knowledge.ts        the knowledge base: where artifacts go, how they are listed, what the page may be sent
   overview.ts         a thread's memory files and the estimate of where its context went

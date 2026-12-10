@@ -584,6 +584,8 @@ Asked for: "each time I am stuck at this flow … show a dialog and get permissi
 
 ### Outcomes
 
+**Removed 2026-12-09**, whole: the panel, the store, run receipts, the wire messages (protocol version 14). Kept below as a record of what was built.
+
 - **One record per thread** (`shared/outcomes.ts`, stored by `server/outcome-store.ts` in `permissions/outcomes/`, the sealed folder). All rules are in one pure function, `editOutcome`, used by the server and the tests.
 - **Receipts come from what the hub already sees** (`ThreadHub.trackRun`): a run opens when the conversation's run phase leaves idle and closes when it returns (or Pi stops). Tokens and cost are the growth of Pi's session totals; Pi reports totals just after a run ends, so the last closed run takes them when they arrive. Unknown stays null; totals that went down (a new session) are unknown, not negative.
 - **The page hears of changes** through a new server message, `outcome_changed`, and reads the record again (`query: outcome`). Protocol version 12.

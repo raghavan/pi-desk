@@ -32,7 +32,7 @@ import type { MemoryPaths } from "../shared/folders.ts";
 import { contextFileFor, writePromptContext } from "../pi-extension/prompt-context.ts";
 import { MAX_QUEUED, initialAppState } from "../shared/state/app-state.ts";
 import type { ModelsAnswer, SessionSummary } from "../shared/queries.ts";
-import type { AppAction, AppState, QueuedMessage, SessionInfo, SessionUsage } from "../shared/state/app-state.ts";
+import type { AppAction, AppState, ModelPrices, QueuedMessage, SessionInfo, SessionUsage } from "../shared/state/app-state.ts";
 import type { PiLaunch } from "./pi-launch.ts";
 import { listStoredSessions } from "./session-list.ts";
 import type { StoredSession } from "./session-list.ts";
@@ -908,6 +908,20 @@ export class AgentHost {
   }
 }
 
+/** The model's list prices, when Pi has them and they are more than nothing. */
+function modelPrices(model: object): { prices?: ModelPrices } {
+  const cost: unknown = "cost" in model ? model.cost : undefined;
+  if (typeof cost !== "object" || cost === null) return {};
+  const price = (key: string): number | null => {
+    const value = (cost as Record<string, unknown>)[key];
+    return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+  };
+  const input = price("input");
+  const cacheRead = price("cacheRead");
+  const cacheWrite = price("cacheWrite");
+  return input !== null && input > 0 && cacheRead !== null && cacheWrite !== null ? { prices: { input, cacheRead, cacheWrite } } : {};
+}
+
 function toSessionInfo(state: RpcSessionState): SessionInfo {
   return {
     sessionId: state.sessionId,
@@ -922,6 +936,7 @@ function toSessionInfo(state: RpcSessionState): SessionInfo {
             name: state.model.name,
             contextWindow: state.model.contextWindow,
             ...(Array.isArray(state.model.input) ? { imageInput: state.model.input.includes("image") } : {}),
+            ...modelPrices(state.model),
           },
         }
       : {}),

@@ -444,7 +444,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
   }, [busy, stop, refreshFiles, question, connection, view, chrome?.thread, toggleDock]);
 
   // The knowledge base is read again when a run ends: Pi may have saved something.
-  const refreshKey = `${runPhase === "idle" ? "idle" : "busy"}:${chrome?.thread?.folders.length ?? 0}:${ui.outcomeRev}`;
+  const refreshKey = `${runPhase === "idle" ? "idle" : "busy"}:${chrome?.thread?.folders.length ?? 0}`;
   const canAsk = canPrompt(ui);
   // The artifacts panel looks again whenever a tool finishes: Pi saves artifacts with its tools, in the middle of a run.
   const toolsDone = Object.values(tools).filter((run) => run.status === "done").length;
@@ -497,7 +497,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
         </div>
         {readerShown && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} cwd={cwd} changeSignal={fileChanges} />}
         {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} turn={app.timeline.filter((item) => item.kind === "user").length} onStatus={setDockStatus} />}
-        {contextShown && chrome?.thread && app !== null && <ContextDock key={chrome.thread.id} hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} canAsk={canAsk} onClose={chrome.onToggleContext} />}
+        {contextShown && chrome?.thread && app !== null && <ContextDock key={chrome.thread.id} hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} onClose={chrome.onToggleContext} />}
       </div>
       {quickOpen && <QuickOpen files={files} onPick={(path) => openFile({ path })} onClose={() => setQuickOpen(false)} />}
     </div>

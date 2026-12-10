@@ -33,6 +33,14 @@ export interface ModelRef {
   contextWindow: number;
   /** Does the model take images? Absent when Pi does not say. */
   imageInput?: boolean;
+  /** List prices in US dollars for a million tokens. Absent when Pi has none for the model (a subscription, a local model). */
+  prices?: ModelPrices;
+}
+
+export interface ModelPrices {
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
 }
 
 export interface ProjectInfo {

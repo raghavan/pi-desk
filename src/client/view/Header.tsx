@@ -277,7 +277,7 @@ export function Header({ ui, connection, busy, chrome, artifacts }: { ui: UiStat
           className="header-button devtools-toggle"
           aria-pressed={chrome.contextShown}
           aria-label={chrome.contextShown ? "Close Dev Tools" : "Open Dev Tools"}
-          title={chrome.contextShown ? "Hide Dev Tools (⌘B)" : "Show Dev Tools: context, memory and token usage (⌘B)"}
+          title={chrome.contextShown ? "Hide Dev Tools (⌘B)" : "Show Dev Tools: what the thread cost, its tokens, context, folders and agent instructions (⌘B)"}
           onClick={chrome.onToggleContext}
         >
           {chrome.contextShown && <span className="devtools-label">Dev Tools</span>}

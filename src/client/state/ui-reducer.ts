@@ -30,8 +30,6 @@ export interface UiState {
   inFlight: Record<string, Intent>;
   /** The most recent failure worth showing to the user. */
   error: string | null;
-  /** Counts changes to the outcome record of the thread shown; the outcome panel reads it again when this moves. */
-  outcomeRev: number;
 }
 
 export type UiAction =
@@ -53,7 +51,6 @@ export const initialUiState: UiState = {
   needsResync: false,
   inFlight: {},
   error: null,
-  outcomeRev: 0,
 };
 
 export function uiReducer(state: UiState, action: UiAction): UiState {
@@ -98,9 +95,6 @@ function onServerMsg(state: UiState, msg: ServerMsg): UiState {
       // Another thread is about to be shown: what is on screen belongs to the old one until its snapshot arrives.
       if (msg.current !== state.current) return { ...state, hub: msg.hub, current: msg.current, app: null, seq: 0, needsResync: false };
       return { ...state, hub: msg.hub };
-
-    case "outcome_changed":
-      return msg.threadId === state.current ? { ...state, outcomeRev: state.outcomeRev + 1 } : state;
 
     case "answer":
       return state; // a reply to the reader; `connection.ts` hands it to whoever asked
