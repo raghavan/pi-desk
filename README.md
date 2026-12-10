@@ -323,7 +323,7 @@ The settings of a conversation are in a row under the message box:
 |---|---|
 | Folder chips | The folders Pi works in, always shown under the message box: a filled dot where Pi may change files, a half one where it may only read. Click them for the folders panel: make one read only, remove it, or turn on "Read anywhere". **+ folder** adds another. See [Projects and threads](#projects-and-threads) |
 | Mode chip (`ask`, `auto`, `approve all`) | When Pi asks before a command, in this thread. Click to change it. Amber when nothing waits for you. See [What the agent may do](#what-the-agent-may-do) |
-| `ghost mode` chip | A filled dot: commands run without your logins, so they can fetch but not publish. Click to switch it off or on for this thread. See [Ghost mode](#ghost-mode) |
+| Ghost icon (ghost mode) | Coloured: commands run without your logins, so they can fetch but not publish. Click to switch it off or on for this thread. See [Ghost mode](#ghost-mode) |
 | `84% full` | Shown only once the model's context window is 80% full. Hover for the breakdown |
 | Model name | Click to choose another model and how much it thinks. The foot of the panel says how full the context is and the tokens used this session |
 

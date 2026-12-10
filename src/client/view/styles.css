@@ -4315,12 +4315,16 @@ button.intent-chip:focus-visible {
   color: var(--warn);
 }
 
-/* Read-only internet off: commands run with your logins. */
-.folder-dot.off {
-  border: 1px solid var(--muted);
-  background: none;
+/* Ghost mode: an icon, in the accent colour when on; muted and struck through when off (commands run with your logins). */
+.ghost-icon {
+  display: block;
+  color: var(--accent);
 }
 
-.mode-off .folder-chip-name {
+.net-chip.mode-off .ghost-icon {
   color: var(--muted);
+}
+
+.net-chip {
+  padding: 0.05rem 0.35rem;
 }

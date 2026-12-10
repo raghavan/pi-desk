@@ -587,6 +587,7 @@ function PermissionChips({ setup, connection, open, onToggle, onClose }: { setup
         type="button"
         role="switch"
         aria-checked={setup.readOnly}
+        aria-label="Ghost mode"
         className={`folder-chip mode-chip net-chip${setup.readOnly ? "" : " mode-off"}`}
         disabled={!setup.readOnlyAvailable}
         title={
@@ -598,8 +599,12 @@ function PermissionChips({ setup, connection, open, onToggle, onClose }: { setup
         }
         onClick={() => connection.setReadOnlyInternet(!setup.readOnly)}
       >
-        <span className={`folder-dot${setup.readOnly ? "" : " off"}`} aria-hidden="true" />
-        <span className="folder-chip-name">ghost mode</span>
+        <svg className="ghost-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+          <path d="M3 14V7a5 5 0 0 1 10 0v7l-1.7-1.3L9.7 14 8 12.7 6.3 14 4.7 12.7Z" />
+          <circle cx="6.2" cy="7" r="0.6" fill="currentColor" stroke="none" />
+          <circle cx="9.8" cy="7" r="0.6" fill="currentColor" stroke="none" />
+          {!setup.readOnly && <path d="M2 2l12 12" />}
+        </svg>
       </button>
     </span>
   );
