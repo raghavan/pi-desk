@@ -2,10 +2,12 @@
  * Where Pi lives and how we start it. All launch policy is in this one file.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KB_ROOT_ENV } from "../pi-extension/kb-tools.ts";
-import { ALLOWED_TOOLS, DESK_TOOLS, KB_TOOLS } from "../pi-extension/policy.ts";
+import { ALLOWED_TOOLS, DESK_TOOLS, KB_TOOLS, WEB_TOOLS } from "../pi-extension/policy.ts";
+import { WEB_SEARCH_KEYS_ENV } from "../pi-extension/web-search.ts";
 import { THREAD_TOOLS, THREAD_TOOLS_ENV } from "../shared/thread-tool-wire.ts";
 
 export interface PiLaunch {
@@ -27,6 +29,29 @@ export interface PiLaunchOptions {
   threadTools?: boolean;
   /** Model for a new session (`provider/id`, Pi's `--model`). Never applied to a resumed one, which keeps its own. */
   defaultModel?: string;
+  /** The secrets file that holds the Brave Search key. With it, Pi gets `web_search`. */
+  webSearchKeys?: string;
+}
+
+/**
+ * The secrets file `web_search` reads its Brave key from: `PI_DESK_SECRETS_FILE`, else `"secretsFile"` in
+ * `settings.json` in Pi Desk's settings folder (sealed against Pi). It must be an absolute path to a file that
+ * exists; only its path is passed to Pi, never what it holds. Neither set: no web search.
+ */
+export function findSecretsFile(settingsDir: string): string | undefined {
+  let file = process.env["PI_DESK_SECRETS_FILE"];
+  if (!file) {
+    try {
+      const settings: unknown = JSON.parse(readFileSync(join(settingsDir, "settings.json"), "utf8"));
+      const value = typeof settings === "object" && settings !== null ? (settings as Record<string, unknown>)["secretsFile"] : undefined;
+      if (typeof value === "string") file = value;
+    } catch {
+      // no settings file, or not JSON: nothing was configured there
+    }
+  }
+  if (!file) return undefined;
+  if (file.startsWith("~/")) file = join(homedir(), file.slice(2));
+  return isAbsolute(file) && existsSync(file) ? file : undefined;
 }
 
 /**
@@ -75,8 +100,8 @@ const PERMISSION_GATE = fileURLToPath(new URL("../pi-extension/permission-gate.t
  * Pi in a container, VM or separate account; this layering reduces what the
  * model is offered, it does not make hostile code safe to run.
  */
-function safetyArgs(kb: boolean, threads: boolean): string[] {
-  return ["--tools", [...ALLOWED_TOOLS, ...DESK_TOOLS, ...(kb ? KB_TOOLS : []), ...(threads ? THREAD_TOOLS : [])].join(","), "--no-mcp", "--no-extensions", "--no-approve", "--no-themes", "--extension", PERMISSION_GATE];
+function safetyArgs(kb: boolean, threads: boolean, web: boolean): string[] {
+  return ["--tools", [...ALLOWED_TOOLS, ...DESK_TOOLS, ...(kb ? KB_TOOLS : []), ...(threads ? THREAD_TOOLS : []), ...(web ? WEB_TOOLS : [])].join(","), "--no-mcp", "--no-extensions", "--no-approve", "--no-themes", "--extension", PERMISSION_GATE];
 }
 
 /** Path of the `pi` CLI inside the locally installed, version-pinned package. */
@@ -91,7 +116,8 @@ export function resolvePiCli(): string {
 
 export function buildPiLaunch(options: PiLaunchOptions): PiLaunch {
   const kb = options.kbRoot !== undefined && options.kbRoot !== "";
-  const args = [resolvePiCli(), "--mode", "rpc", ...safetyArgs(kb, options.threadTools === true)];
+  const web = options.webSearchKeys !== undefined && options.webSearchKeys !== "";
+  const args = [resolvePiCli(), "--mode", "rpc", ...safetyArgs(kb, options.threadTools === true, web)];
   if (options.ephemeral) args.push("--no-session");
   else if (options.resumeSessionFile && existsSync(options.resumeSessionFile)) args.push("--session", options.resumeSessionFile);
   else if (options.continueLast) args.push("--continue");
@@ -105,7 +131,7 @@ export function buildPiLaunch(options: PiLaunchOptions): PiLaunch {
     // catalog refresh). Model inference is then the only outbound traffic.
     // Passed on with the rest of this process's environment: the port of the server's own web server
     // (`SERVER_PORT_ENV`, set by `web-server.ts` once it listens), which the sandbox closes to unasked commands.
-    env: { ...process.env, PI_OFFLINE: "1", [THREAD_TOOLS_ENV]: options.threadTools ? "1" : "0", ...(kb ? { [KB_ROOT_ENV]: options.kbRoot } : {}) },
+    env: { ...process.env, PI_OFFLINE: "1", [THREAD_TOOLS_ENV]: options.threadTools ? "1" : "0", ...(kb ? { [KB_ROOT_ENV]: options.kbRoot } : {}), ...(web ? { [WEB_SEARCH_KEYS_ENV]: options.webSearchKeys } : {}) },
   };
 }
 

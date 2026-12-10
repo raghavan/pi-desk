@@ -428,6 +428,9 @@ to.** It carries your prompt, any images you attached, the conversation so far, 
 output the agent read on the way. Pi may also contact that provider to renew your sign-in. What the provider keeps is a matter between you
 and them; this app cannot see or change it.
 
+If you set up [web search](#searching-the-web), Pi's `web_search` tool sends each query it makes to Brave
+Search (`api.search.brave.com`), with your key. Nothing else goes with it.
+
 Commands can use the network too (`npm install`, `curl`). In Ask you are shown each command before it runs; in
 Auto and Approve all you are not. With [read-only internet](#read-only-internet) on, a command runs without your
 logins, so it can fetch but cannot publish as you; it can still send what it can read to a server that asks for
@@ -450,6 +453,22 @@ lists the sockets of every process it started, ten times a second. It passes onl
 
 Outside the app's control: macOS may contact Apple when any app is first opened; installing (`npm install`)
 downloads the dependencies; `npm run smoke` deliberately makes model calls.
+
+### Searching the web
+
+Pi Desk can give Pi a `web_search` tool that uses the [Brave Search API](https://brave.com/search/api/). It is a
+tool of Pi Desk's own extension, not an MCP server and not a shell command, so it needs no question per search and
+the key never reaches the conversation or a command's environment.
+
+1. Keep the key in a secrets file of `KEY=value` lines (one you may already keep for other keys), as
+   `BRAVE_SEARCH_API_KEY=<key>`. Make it readable by you only (`chmod 600`).
+2. Name that file in `permissions/settings.json` in Pi Desk's settings folder, as `"secretsFile"` (an absolute
+   path, or one starting with `~/`), or in `PI_DESK_SECRETS_FILE`.
+3. Start a new thread, or restart the agent. Pi now has `web_search`.
+
+Only the file's path is passed to Pi; the tool reads the key from it at each search, so a key changed later works
+at once. A file named `.secrets.env` or `.env` stays closed to "Read anywhere". Searches run without asking: the
+query, which Pi is told never to fill with secrets or private text, is shown in the transcript.
 
 ## The reader
 
@@ -487,6 +506,7 @@ file open at a time, and loads only the project that file belongs to.
 | `write`, `edit` | Run without asking, inside the project folder only. The card shows the change. A folder added as read only is refused |
 | `bash` | By the thread's mode: **Ask** shows you the whole command first, **Auto** asks a decision model first and you only when it is not sure, **Approve all** runs it. See [When Pi asks](#when-pi-asks-ask-auto-approve-all) |
 | `kb_search`, `kb_read` | Run without asking. They read text files of the knowledge base's projects and nothing else |
+| `web_search` | Runs without asking. Sends its query, and nothing else, to Brave Search. Offered only when you configured a key (see [Searching the web](#searching-the-web)) |
 | A file tool on a path outside the thread's folders | You are asked whether to add the folder it is in (its repository, else the deepest folder that exists). Never offered, and blocked without asking: your home folder or a folder holding it, places that hold keys and logins, Pi Desk's own settings, the knowledge base |
 | Anything else | Blocked. You are not asked |
 
@@ -777,6 +797,7 @@ src/pi-extension/     code Pi loads into its own process
   sandbox.ts          the macOS sandbox profile that keeps your logins from a command
   bash-tool.ts        Pi's `bash`, run the way the gate decided: as usual, or inside the sandbox
   kb-tools.ts         `kb_search` and `kb_read`: looking things up in the knowledge base, read only
+  web-search.ts       `web_search`: the Brave Search API, when a secrets file holds a key
 src/demo/             a stand-in for Pi that replays a recording (`npm run demo`)
 src/client/     browser
   net/                WebSocket with reconnect; image upload
