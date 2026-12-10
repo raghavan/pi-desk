@@ -65,6 +65,14 @@ const EXAMPLES = /\.(example|sample|template|dist)$/;
 
 const within = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 
+/**
+ * The places in the home folder that hold keys and logins, as full paths: what a command run "without your
+ * logins" may not read (`sandbox.ts`). The same list the reading tools go by, less the rules about file names.
+ */
+export function loginPlaces(home: string): { folders: string[]; files: string[] } {
+  return { folders: HOME_FOLDERS.map((folder) => join(home, folder)), files: HOME_FILES.map((file) => join(home, file)) };
+}
+
 /** Why `real` (a real, absolute path) may not be read from outside the thread's folders, or null when it may. */
 export function secretReason(real: string, home: string): string | null {
   for (const folder of HOME_FOLDERS) if (within(real, join(home, folder))) return `~/${folder} holds keys or logins`;

@@ -210,39 +210,37 @@ describe("a folder added for reading only", () => {
   });
 
   it("may be read", () => {
-    expect(evaluate("read", { path: join(notes, "CONTEXT.md") }, env, none)).toMatchObject({ action: "allow" });
-    expect(evaluate("grep", { pattern: "x", path: notes }, env, none)).toMatchObject({ action: "allow" });
+    expect(evaluate("read", { path: join(notes, "CONTEXT.md") }, env)).toMatchObject({ action: "allow" });
+    expect(evaluate("grep", { pattern: "x", path: notes }, env)).toMatchObject({ action: "allow" });
   });
 
-  it("may not be changed, with or without a standing grant, in either mode", () => {
+  it("may not be changed, in any mode", () => {
     const target = { path: join(notes, "CONTEXT.md"), content: "x" };
     for (const tool of ["write", "edit"]) {
-      expect(evaluate(tool, target, env, none)).toMatchObject({ action: "block" });
-      expect(evaluate(tool, target, env, new Set(["change"]))).toMatchObject({ action: "block" });
-      expect(evaluate(tool, target, { ...env, auto: { saved: new Set() } }, none)).toMatchObject({ action: "block" });
+      for (const mode of ["ask", "auto", "all"] as const) expect(evaluate(tool, target, { ...env, mode }), mode).toMatchObject({ action: "block" });
     }
-    const verdict = evaluate("write", target, env, none);
+    const verdict = evaluate("write", target, env);
     expect(verdict.action === "block" && verdict.reason).toContain("reading only");
   });
 
   it("does not close a folder for writing that lies inside it", () => {
-    expect(evaluate("write", { path: join(work, "problems.md"), content: "x" }, env, none)).toMatchObject({ action: "allow" });
-    expect(evaluate("write", { path: join(work, "new", "deep", "file.md"), content: "x" }, env, none)).toMatchObject({ action: "allow" });
+    expect(evaluate("write", { path: join(work, "problems.md"), content: "x" }, env)).toMatchObject({ action: "allow" });
+    expect(evaluate("write", { path: join(work, "new", "deep", "file.md"), content: "x" }, env)).toMatchObject({ action: "allow" });
   });
 
   it("leaves the project folder and ordinary added folders writable", () => {
-    expect(evaluate("write", { path: "a.ts", content: "x" }, env, none)).toMatchObject({ action: "allow" });
+    expect(evaluate("write", { path: "a.ts", content: "x" }, env)).toMatchObject({ action: "allow" });
     const other = dir("other");
-    expect(evaluate("write", { path: join(other, "a.ts"), content: "x" }, { ...env, folders: [notes, other] }, none)).toMatchObject({ action: "allow" });
+    expect(evaluate("write", { path: join(other, "a.ts"), content: "x" }, { ...env, folders: [notes, other] })).toMatchObject({ action: "allow" });
   });
 
   it("is judged by where the path really is, not by its spelling", () => {
     symlinkSync(notes, join(project, "link"));
     // Through the project by name, into the read-only folder in fact.
-    expect(evaluate("write", { path: join(project, "link", "CONTEXT.md"), content: "x" }, env, none)).toMatchObject({ action: "block" });
+    expect(evaluate("write", { path: join(project, "link", "CONTEXT.md"), content: "x" }, env)).toMatchObject({ action: "block" });
     // A new file in a new folder below the read-only one.
-    expect(evaluate("write", { path: join(notes, "new", "x.md"), content: "x" }, env, none)).toMatchObject({ action: "block" });
-    expect(evaluate("write", { path: join(notes, "work", "..", "CONTEXT.md"), content: "x" }, env, none)).toMatchObject({ action: "block" });
+    expect(evaluate("write", { path: join(notes, "new", "x.md"), content: "x" }, env)).toMatchObject({ action: "block" });
+    expect(evaluate("write", { path: join(notes, "work", "..", "CONTEXT.md"), content: "x" }, env)).toMatchObject({ action: "block" });
   });
 
   it("is carried by the gate's file, and a damaged list closes every folder", () => {
@@ -1457,9 +1455,9 @@ describe("the hub: folders of a running thread", () => {
     const list = readFolderList(r.specs[0]!.foldersFile, "new0", home);
     expect(list).toMatchObject({ folders: [notes, work], readOnly: [notes] });
     const env: PolicyEnv = { cwd: a, home, folders: list.folders, readOnly: list.readOnly ?? [] };
-    expect(evaluate("write", { path: join(work, "problems.md"), content: "x" }, env, new Set())).toMatchObject({ action: "allow" });
-    expect(evaluate("write", { path: join(notes, "CONTEXT.md"), content: "x" }, env, new Set())).toMatchObject({ action: "block" });
-    expect(evaluate("write", { path: join(notes, "work", "another-thread", "x.md"), content: "x" }, env, new Set())).toMatchObject({ action: "block" });
+    expect(evaluate("write", { path: join(work, "problems.md"), content: "x" }, env)).toMatchObject({ action: "allow" });
+    expect(evaluate("write", { path: join(notes, "CONTEXT.md"), content: "x" }, env)).toMatchObject({ action: "block" });
+    expect(evaluate("write", { path: join(notes, "work", "another-thread", "x.md"), content: "x" }, env)).toMatchObject({ action: "block" });
     expect(r.hub.state().threads[0]?.folders.map((f) => [f.role, f.access])).toEqual([["primary", "write"], ["notes", "read"], ["work", "write"]]);
     // Removing a knowledge base folder in the header does not make it one of the thread's own.
     host.removeFolder(work);
@@ -1492,7 +1490,7 @@ describe("the hub: a work folder that appears while Pi runs", () => {
     r.hub.syncFolders(id); // what the web server does before passing a prompt on
     expect(gate()).toMatchObject({ folders: [notes, work], readOnly: [notes] });
     const env: PolicyEnv = { cwd: a, home, folders: gate().folders, readOnly: gate().readOnly ?? [] };
-    expect(evaluate("edit", { path: join(work, "problems.md") }, env, new Set())).toMatchObject({ action: "allow" });
+    expect(evaluate("edit", { path: join(work, "problems.md") }, env)).toMatchObject({ action: "allow" });
     // Nothing changed: Pi is not told about its folders again for nothing.
     const told = host.getState().folders;
     r.hub.syncFolders(id);
@@ -1825,8 +1823,8 @@ describe("found by review", () => {
     const vendor = dir("p", "vendor");
     file(join(vendor, "lib.js"), "x");
     const env: PolicyEnv = { cwd: project, home: dir("home"), folders: [vendor], readOnly: [vendor], sealed: [dir("p", "settings")] };
-    expect(evaluate("edit", { path: join(project, "VENDOR", "lib.js") }, env, new Set())).toMatchObject({ action: "block" });
-    expect(evaluate("read", { path: join(project, "SETTINGS", "x.json") }, env, new Set())).toMatchObject({ action: "block" });
+    expect(evaluate("edit", { path: join(project, "VENDOR", "lib.js") }, env)).toMatchObject({ action: "block" });
+    expect(evaluate("read", { path: join(project, "SETTINGS", "x.json") }, env)).toMatchObject({ action: "block" });
   });
 
   it("does not run what a repository's own settings name when it asks git about it", async () => {
@@ -2098,7 +2096,7 @@ describe("a thread's memory", () => {
     await host.prompt("back in reader");
     expect(parsePromptNotes(prompts(r).at(-1)!).memory).toEqual({ work: first, notes }); // Pi is told of the new place
     const env: PolicyEnv = { cwd: a, home, folders: gate().folders, readOnly: gate().readOnly ?? [] };
-    expect(evaluate("write", { path: join(second, "problems.md"), content: "x" }, env, new Set())).toMatchObject({ action: "block" });
+    expect(evaluate("write", { path: join(second, "problems.md"), content: "x" }, env)).toMatchObject({ action: "block" });
     expect(() => r.hub.setMemory(id, { project: "feeds", topic: "gone" })).toThrow(/not in the knowledge base/);
     await r.hub.stop();
   });
@@ -2128,8 +2126,8 @@ describe("a thread's memory", () => {
     await until(() => gate().folders.includes(notes));
     expect(gate()).toMatchObject({ folders: [notes, reader], readOnly: [notes] });
     const env: PolicyEnv = { cwd: conversations, home, folders: gate().folders, readOnly: gate().readOnly ?? [] };
-    expect(evaluate("read", { path: join(notes, "CONTEXT.md") }, env, new Set())).toMatchObject({ action: "allow" });
-    expect(evaluate("read", { path: join(r.kb, "AGENTS.md") }, env, new Set())).toMatchObject({ action: "block" }); // the rest of the knowledge base stays closed
+    expect(evaluate("read", { path: join(notes, "CONTEXT.md") }, env)).toMatchObject({ action: "allow" });
+    expect(evaluate("read", { path: join(r.kb, "AGENTS.md") }, env)).toMatchObject({ action: "block" }); // the rest of the knowledge base stays closed
 
     // A conversation that has saved something keeps its place.
     const saved = await r.hub.init({ projectDir: conversations, noFolder: true, fresh: true });

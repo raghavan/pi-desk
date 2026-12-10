@@ -23,7 +23,6 @@ import type { PolicyEnv, Verdict } from "../src/pi-extension/policy.ts";
 let base: string;
 let project: string;
 let env: PolicyEnv;
-const none: ReadonlySet<string> = new Set();
 
 beforeAll(() => {
   base = realpathSync(mkdtempSync(join(tmpdir(), "pi-desk-policy-")));
@@ -113,7 +112,7 @@ describe("resolveInProject: what counts as inside the project", () => {
 });
 
 describe("evaluate: which calls run, which are refused, which ask", () => {
-  const verdict = (tool: string, input: unknown, grants: ReadonlySet<string> = none): Verdict => evaluate(tool, input, env, grants);
+  const verdict = (tool: string, input: unknown): Verdict => evaluate(tool, input, env);
 
   it("enables exactly these tools", () => {
     expect(ALLOWED_TOOLS).toEqual(["read", "ls", "grep", "find", "write", "edit", "bash"]);
@@ -123,16 +122,16 @@ describe("evaluate: which calls run, which are refused, which ask", () => {
   });
 
   it("lets the read-only tools run inside the project without asking, on the checked path", () => {
-    expect(verdict("read", { path: "src/a.ts" })).toEqual({ action: "allow", standing: false, path: join(project, "src/a.ts") });
-    expect(verdict("ls", {})).toEqual({ action: "allow", standing: false }); // no path: Pi uses the project folder
-    expect(verdict("ls", { path: null })).toEqual({ action: "allow", standing: false });
+    expect(verdict("read", { path: "src/a.ts" })).toEqual({ action: "allow", path: join(project, "src/a.ts") });
+    expect(verdict("ls", {})).toEqual({ action: "allow" }); // no path: Pi uses the project folder
+    expect(verdict("ls", { path: null })).toEqual({ action: "allow" });
     expect(verdict("grep", { pattern: "x", path: "src", glob: "**/*.ts" })).toMatchObject({ action: "allow", path: join(project, "src") });
     expect(verdict("find", { pattern: "*.ts" })).toMatchObject({ action: "allow" });
   });
 
   it("refuses every file tool outside the project, without asking", () => {
     for (const tool of ["read", "ls", "grep", "find", "write", "edit"]) {
-      const v = verdict(tool, { path: "/etc/hosts", pattern: "x", content: "x", edits: [] }, new Set(["change"]));
+      const v = verdict(tool, { path: "/etc/hosts", pattern: "x", content: "x", edits: [] });
       expect(v, tool).toMatchObject({ action: "block", reason: expect.stringContaining("outside it") });
     }
     expect(verdict("read", { path: "link-out/secret" })).toMatchObject({ action: "block" });
@@ -150,21 +149,13 @@ describe("evaluate: which calls run, which are refused, which ask", () => {
   });
 
   it("changes a file in the project without asking, on the exact path that was checked", () => {
-    expect(verdict("write", { path: "new.txt", content: "x" })).toEqual({ action: "allow", standing: false, path: join(project, "new.txt") });
-    expect(verdict("edit", { path: "src/a.ts", edits: [] })).toEqual({ action: "allow", standing: false, path: join(project, "src/a.ts") });
+    expect(verdict("write", { path: "new.txt", content: "x" })).toEqual({ action: "allow", path: join(project, "new.txt") });
+    expect(verdict("edit", { path: "src/a.ts", edits: [] })).toEqual({ action: "allow", path: join(project, "src/a.ts") });
     expect(verdict("write", { path: "../outside/x", content: "x" })).toMatchObject({ action: "block" });
   });
 
   it("asks before running a command, naming the exact command", () => {
-    expect(verdict("bash", { command: "npm test" })).toEqual({ action: "ask", kind: "command", grant: "command:npm test", command: "npm test" });
-  });
-
-  it("a session grant for a command covers that exact command only", () => {
-    const grants = new Set(["command:npm test"]);
-    expect(verdict("bash", { command: "npm test" }, grants)).toEqual({ action: "allow", standing: true });
-    for (const command of ["npm test && rm -rf .", "npm test ", " npm test", "npm  test", "NPM test", "npm test\nrm x"]) {
-      expect(verdict("bash", { command }, grants), JSON.stringify(command)).toMatchObject({ action: "ask" });
-    }
+    expect(verdict("bash", { command: "npm test" })).toEqual({ action: "ask", kind: "command", command: "npm test", judge: false });
   });
 
   it("refuses calls whose arguments make no sense, rather than guessing", () => {

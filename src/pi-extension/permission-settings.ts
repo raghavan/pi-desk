@@ -1,26 +1,27 @@
 /**
- * What the user has settled about permissions, kept between runs: the mode of
- * each project, and the internet commands they said to always allow.
+ * What the user has settled about permissions, kept between runs: for each
+ * thread, when Pi asks before a command (the mode) and whether commands run
+ * without the user's logins ("read-only internet"); and what a new thread of
+ * each project starts with.
  *
  * One JSON file in Pi Desk's own settings folder, outside every project. The
- * server is the only writer (the header's switch, an "always allow" answer).
- * The permission gate, inside Pi, reads it before every tool call, which is
- * how a change of mode takes effect in the middle of a run. This is the same
- * arrangement as the list of added folders (`folder-list.ts`), and for the
- * same reason: Pi gives an extension no way to be told something from
- * outside.
+ * server is the only writer (the chips under the message box). The permission
+ * gate, inside Pi, reads it before every tool call, which is how a change
+ * takes effect in the middle of a run. This is the same arrangement as the
+ * list of added folders (`folder-list.ts`), and for the same reason: Pi gives
+ * an extension no way to be told something from outside.
  *
  * The folder is sealed: no file tool may touch it, and commands that run
- * without asking cannot write to it (`sandbox.ts`). Otherwise the agent could
- * give itself permissions.
+ * without the user's logins cannot write to it (`sandbox.ts`). Otherwise the
+ * agent could give itself permissions.
  *
- * Reading fails closed. A missing or damaged file means "ask every time, and
- * nothing is saved".
+ * Reading fails closed. A missing or damaged file means "ask every time,
+ * without your logins".
  */
 import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isPermissionMode } from "../shared/permission-wire.ts";
-import type { PermissionMode, RuleScope } from "../shared/permission-wire.ts";
+import type { PermissionMode } from "../shared/permission-wire.ts";
 
 export const PERMISSIONS_FILE_ENV = "PI_DESK_PERMISSIONS_FILE";
 
@@ -36,33 +37,35 @@ export function permissionsFileIn(stateDir: string): string {
   return join(stateDir, "permissions", "permissions.json");
 }
 
-export const MAX_RULES = 200;
-export const MAX_RULE_CHARS = 4000;
+/** Tells the gate which thread it serves (the server sets it when it starts Pi). Absent: the project's own settings apply. */
+export const THREAD_ENV = "PI_DESK_THREAD";
 
-/** The settings as they apply to one project. */
+/** Threads remembered. The oldest are forgotten first; a forgotten thread starts again from its project's settings. */
+export const MAX_THREADS = 500;
+const MAX_THREAD_CHARS = 200;
+
+/** The settings as they apply to one thread. */
 export interface PermissionSettings {
   mode: PermissionMode;
-  /** The mode a project starts in when nothing was chosen for it. */
-  defaultMode: PermissionMode;
-  /** Internet commands always allowed in this project (see `internet.ts` for what a rule is). */
-  projectRules: string[];
-  /** The same, for every project. */
-  globalRules: string[];
+  /** "Read-only internet": commands run without the user's logins. */
+  readOnly: boolean;
+  /** What a new thread of this project starts with. */
+  projectMode: PermissionMode;
+  projectReadOnly: boolean;
   /** May the reading tools leave the thread's folders (see `policy.ts`, rule 3a)? One switch for every project. Off unless chosen. */
   readAnywhere: boolean;
 }
 
-export const NO_SETTINGS: PermissionSettings = { mode: "ask", defaultMode: "ask", projectRules: [], globalRules: [], readAnywhere: false };
+export const NO_SETTINGS: PermissionSettings = { mode: "ask", readOnly: true, projectMode: "ask", projectReadOnly: true, readAnywhere: false };
 
-interface StoredProject {
+interface Choice {
   mode?: PermissionMode;
-  internet: string[];
+  readOnly?: boolean;
 }
 interface Stored {
   readAnywhere: boolean;
-  defaultMode: PermissionMode;
-  internet: string[];
-  projects: Record<string, StoredProject>;
+  projects: Record<string, Choice>;
+  threads: Record<string, Choice>;
 }
 
 /** A project is known by where its folder really is. */
@@ -74,79 +77,89 @@ export function projectKey(projectDir: string): string {
   }
 }
 
-/** Read the settings for `projectDir`. Never throws. */
-export function readPermissionSettings(file: string | undefined, projectDir: string): PermissionSettings {
+const isThread = (thread: string | undefined): thread is string => typeof thread === "string" && thread !== "" && thread.length <= MAX_THREAD_CHARS;
+
+function settingsOf(stored: Stored, projectDir: string, thread: string | undefined): PermissionSettings {
+  const key = projectKey(projectDir);
+  const project: Choice = Object.hasOwn(stored.projects, key) ? (stored.projects[key] as Choice) : {};
+  const own: Choice = isThread(thread) && Object.hasOwn(stored.threads, thread) ? (stored.threads[thread] as Choice) : {};
+  const projectMode = project.mode ?? NO_SETTINGS.mode;
+  const projectReadOnly = project.readOnly ?? NO_SETTINGS.readOnly;
+  return { mode: own.mode ?? projectMode, readOnly: own.readOnly ?? projectReadOnly, projectMode, projectReadOnly, readAnywhere: stored.readAnywhere };
+}
+
+/** Read the settings for `thread` of the project in `projectDir` (no thread: the project's own). Never throws. */
+export function readPermissionSettings(file: string | undefined, projectDir: string, thread?: string): PermissionSettings {
   if (file === undefined || file === "") return NO_SETTINGS;
-  const stored = load(file);
-  const project = Object.hasOwn(stored.projects, projectKey(projectDir)) ? stored.projects[projectKey(projectDir)] : undefined;
-  return { mode: project?.mode ?? stored.defaultMode, defaultMode: stored.defaultMode, projectRules: project?.internet ?? [], globalRules: stored.internet, readAnywhere: stored.readAnywhere };
+  return settingsOf(load(file), projectDir, thread);
 }
 
 export type SettingsChange =
   | { type: "mode"; mode: PermissionMode }
-  | { type: "default_mode"; mode: PermissionMode }
-  | { type: "read_anywhere"; on: boolean }
-  | { type: "add_rules"; scope: RuleScope; rules: readonly string[] }
-  | { type: "remove_rule"; scope: RuleScope; rule: string };
+  | { type: "read_only"; on: boolean }
+  /** Make what this thread has now what a new thread of the project starts with. */
+  | { type: "project_default" }
+  | { type: "read_anywhere"; on: boolean };
 
-/** Apply one change for `projectDir` and return the settings as they now are. */
-export function changePermissionSettings(file: string, projectDir: string, change: SettingsChange): PermissionSettings {
+/** Apply one change for `thread` (no thread: for the project) and return the settings as they now are. */
+export function changePermissionSettings(file: string, projectDir: string, change: SettingsChange, thread?: string): PermissionSettings {
   const stored = load(file);
   const key = projectKey(projectDir);
-  const project: StoredProject = Object.hasOwn(stored.projects, key) ? (stored.projects[key] as StoredProject) : { internet: [] };
-  const inScope = (scope: RuleScope) => (scope === "project" ? project.internet : stored.internet);
+  const project: Choice = Object.hasOwn(stored.projects, key) ? (stored.projects[key] as Choice) : {};
+  const now = settingsOf(stored, projectDir, thread);
+  /** The thread's own choice, moved to the end so that it is the last to be forgotten. */
+  const mine = (): Choice => {
+    if (!isThread(thread)) return project;
+    const own: Choice = Object.hasOwn(stored.threads, thread) ? (stored.threads[thread] as Choice) : {};
+    delete stored.threads[thread];
+    stored.threads[thread] = own;
+    return own;
+  };
   switch (change.type) {
     case "mode":
-      project.mode = change.mode;
+      mine().mode = change.mode;
       break;
-    case "default_mode":
-      stored.defaultMode = change.mode;
+    case "read_only":
+      mine().readOnly = change.on;
+      break;
+    case "project_default":
+      project.mode = now.mode;
+      project.readOnly = now.readOnly;
       break;
     case "read_anywhere":
       stored.readAnywhere = change.on;
       break;
-    case "add_rules": {
-      const list = inScope(change.scope);
-      for (const rule of change.rules) {
-        if (isRule(rule) && !list.includes(rule) && list.length < MAX_RULES) list.push(rule);
-      }
-      break;
-    }
-    case "remove_rule": {
-      const list = inScope(change.scope);
-      const at = list.indexOf(change.rule);
-      if (at !== -1) list.splice(at, 1);
-      break;
-    }
   }
   stored.projects[key] = project;
+  const threads = Object.keys(stored.threads);
+  for (const old of threads.slice(0, Math.max(0, threads.length - MAX_THREADS))) delete stored.threads[old];
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const next = `${file}.next`;
-  writeFileSync(next, `${JSON.stringify({ version: 1, ...stored }, null, 1)}\n`, { mode: 0o600 });
+  writeFileSync(next, `${JSON.stringify({ version: 2, ...stored }, null, 1)}\n`, { mode: 0o600 });
   renameSync(next, file);
-  return readPermissionSettings(file, projectDir);
+  return settingsOf(stored, projectDir, thread);
 }
 
-const isRule = (value: unknown): value is string => typeof value === "string" && value.trim() !== "" && value.length <= MAX_RULE_CHARS;
-const rulesOf = (value: unknown): string[] => (Array.isArray(value) ? [...new Set(value.filter(isRule))].slice(0, MAX_RULES) : []);
+function choices(raw: unknown): Record<string, Choice> {
+  const out: Record<string, Choice> = {};
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return out;
+  for (const [name, value] of Object.entries(raw)) {
+    if (typeof value !== "object" || value === null) continue;
+    const entry = value as Record<string, unknown>;
+    // A mode this version does not know (an older file's) is no choice: the thread asks every time.
+    out[name] = { ...(isPermissionMode(entry["mode"]) ? { mode: entry["mode"] } : {}), ...(typeof entry["readOnly"] === "boolean" ? { readOnly: entry["readOnly"] } : {}) };
+  }
+  return out;
+}
 
 function load(file: string): Stored {
-  const empty: Stored = { readAnywhere: false, defaultMode: "ask", internet: [], projects: {} };
+  const empty: Stored = { readAnywhere: false, projects: {}, threads: {} };
   try {
     const data: unknown = JSON.parse(readFileSync(file, "utf8"));
     if (typeof data !== "object" || data === null || Array.isArray(data)) return empty;
     const record = data as Record<string, unknown>;
-    const projects: Record<string, StoredProject> = {};
-    const raw = record["projects"];
-    if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
-      for (const [dir, value] of Object.entries(raw)) {
-        if (typeof value !== "object" || value === null) continue;
-        const entry = value as Record<string, unknown>;
-        projects[dir] = { ...(isPermissionMode(entry["mode"]) ? { mode: entry["mode"] } : {}), internet: rulesOf(entry["internet"]) };
-      }
-    }
     // Only an explicit `true` opens reading up: a damaged file must not.
-    return { readAnywhere: record["readAnywhere"] === true, defaultMode: isPermissionMode(record["defaultMode"]) ? record["defaultMode"] : "ask", internet: rulesOf(record["internet"]), projects };
+    return { readAnywhere: record["readAnywhere"] === true, projects: choices(record["projects"]), threads: choices(record["threads"]) };
   } catch {
     return empty;
   }

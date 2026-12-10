@@ -295,9 +295,9 @@ the top.
 **Limits.**
 
 - A read-only folder is closed to the `write` and `edit` tools. A shell command is not confined by it: when
-  Pi asks before every command you see each one; when it asks before internet commands only, a command may write to any local file, as before.
-- The permission mode is kept per working folder, so a thread in a worktree starts in the default mode, not in
-  the mode chosen for the repository.
+  Pi asks before every command you see each one; in Auto and Approve all a command may write to any local file.
+- What a new thread starts with (when Pi asks, and read-only internet) is kept per working folder, so a thread
+  in a worktree starts with Ask and read-only internet, not with what was chosen for the repository.
 - Go to definition works in the thread's working folder, not in its added folders.
 - "References" finds callers across the project when the project has a `tsconfig.json`. Without one the
   language server knows only the files it has been shown, and lists the callers in those.
@@ -330,8 +330,10 @@ The settings of a conversation are in a row under the message box:
 | Part | What it does |
 |---|---|
 | Folder chips | The folders Pi works in, always shown under the message box: a filled dot where Pi may change files, a half one where it may only read. Click them for the folders panel: make one read only, remove it, or turn on "Read anywhere". **+ folder** adds another. See [Projects and threads](#projects-and-threads) |
+| Mode chip (`ask`, `auto`, `approve all`) | When Pi asks before a command, in this thread. Click to change it. Amber when nothing waits for you. See [What the agent may do](#what-the-agent-may-do) |
+| `read-only internet` chip | A filled dot: commands run without your logins, so they can fetch but not publish. Click to switch it off or on for this thread. See [Read-only internet](#read-only-internet) |
 | `84% full` | Shown only once the model's context window is 80% full. Hover for the breakdown |
-| Model name | Click to choose another model, how much it thinks, and when Pi asks before it acts; also to see or remove the internet commands you said to always allow. The foot of the panel says how full the context is and the tokens used this session. See [What the agent may do](#what-the-agent-may-do) |
+| Model name | Click to choose another model and how much it thinks. The foot of the panel says how full the context is and the tokens used this session |
 
 A model or thinking level chosen here applies to the session. It does not change your Pi defaults.
 Sessions and the model cannot be changed while Pi is working. Sessions are stored where Pi keeps them.
@@ -343,7 +345,7 @@ Sessions and the model cannot be changed while Pi is working. Sessions are store
 | Enter, ⇧Enter | Send; new line. While Pi works, both queue the message |
 | ⌥Enter | New line, also while Pi works |
 | Esc | Stop the run |
-| ⌘↵, ⇧⌘↵, ⌘D | Answer a permission question: allow once, the lasting answer the question offers (for the session, or always in this project), deny |
+| ⌘↵, ⌘D | Answer a permission question: allow, deny |
 | ⌘N | New thread |
 | ⌘1 to ⌘9 | Open a thread in the sidebar, counted from the top |
 | ⌘B | Show and hide the context view |
@@ -442,8 +444,14 @@ to.** It carries your prompt, any images you attached, the conversation so far, 
 output the agent read on the way. Pi may also contact that provider to renew your sign-in. What the provider keeps is a matter between you
 and them; this app cannot see or change it.
 
-Commands you approve can use the network too (`npm install`, `curl`). You are shown each command before it runs.
-When Pi asks before internet commands only, commands you are not shown run with the internet switched off.
+Commands can use the network too (`npm install`, `curl`). In Ask you are shown each command before it runs; in
+Auto and Approve all you are not. With [read-only internet](#read-only-internet) on, a command runs without your
+logins, so it can fetch but cannot publish as you; it can still send what it can read to a server that asks for
+no login.
+
+In Auto, each command Pi wants to run is sent, with the last message you typed and the folder's path, to the
+**decision model** Pi can reach (see [When Pi asks](#when-pi-asks-ask-auto-approve-all)), through the provider
+you have a key for. Nothing is sent in Ask or Approve all.
 
 | Part of the app | What stops it reaching the network | How that is checked |
 |---|---|---|
@@ -493,20 +501,21 @@ file open at a time, and loads only the project that file belongs to.
 |---|---|
 | `read`, `ls`, `grep`, `find` | Run without asking, inside the project folder only |
 | `write`, `edit` | Run without asking, inside the project folder only. The card shows the change. A folder added as read only is refused |
-| `bash` | Asks first, showing the whole command. "Allow for the session" covers that exact command only |
+| `bash` | By the thread's mode: **Ask** shows you the whole command first, **Auto** asks a decision model first and you only when it is not sure, **Approve all** runs it. See [When Pi asks](#when-pi-asks-ask-auto-approve-all) |
 | `kb_search`, `kb_read` | Run without asking. They read text files of the knowledge base's projects and nothing else |
 | A file tool on a path outside the thread's folders | You are asked whether to add the folder it is in (its repository, else the deepest folder that exists). Never offered, and blocked without asking: your home folder or a folder holding it, places that hold keys and logins, Pi Desk's own settings, the knowledge base |
 | Anything else | Blocked. You are not asked |
 
-Session permissions live in the Pi process's memory: restarting the agent or the server clears them.
+A question has two answers, **Allow** (⌘↵) and **Deny** (⌘D), and the answer is for the call it shows. Nothing
+is remembered: there is no "for the session", no "always", and no list of allowed commands to look after.
 
 Pi Desk's own `git` calls (the file list, the branch, changed files) run with the repository's hooks,
 filters and helper programs switched off, and on a Mac inside a sandbox with no network and no writing, so a
 repository cannot make Pi Desk run a program by naming one in its configuration. A side effect: in a Git LFS
 repository a file whose time changed may be shown as changed when its content did not.
 
-A shell command cannot be confined to the project folder, which is why `bash` always shows you the command.
-Read it before allowing it.
+A shell command cannot be confined to the project folder, and nothing in Pi Desk reads a command to decide
+whether it is safe. In Ask you see each one: read it before allowing it.
 
 ### Read anywhere
 
@@ -532,46 +541,78 @@ What stays closed with it on:
   inside it instead. `ls` of it is allowed, since it shows names only.
 
 Limits: the list goes by names. A secret in a file called `notes.txt` is read like any other file. What Pi
-reads is sent to the model as part of the conversation. A shell command is not judged by this rule: when Pi asks before
-every command you see each one; when it asks before internet commands only, a command can read any file.
+reads is sent to the model as part of the conversation. A shell command is not judged by this rule: in Ask
+you see each one; with read-only internet on it cannot read the places in the first bullet above, and can read
+any other file.
 
 The reader opens the same files Pi may read, so a file Pi read elsewhere can be clicked and looked at.
 
-### Asking before internet commands only
+### When Pi asks: Ask, Auto, Approve all
 
-In that table Pi asks before **every command**, which is how every project starts. The model's panel under the message box ("Pi asks before") has a second choice,
-**internet commands only**, for when you only want to be asked about what leaves this Mac. Mac only.
+The chip beside the folders, under the message box. It is the thread's own: another thread of the same project
+keeps its own, and a change counts from Pi's next command, also in the middle of a run.
 
-| What Pi does | Rule with "internet commands only" |
+| Mode | What happens to a command |
 |---|---|
-| Reads, and file changes in the project and added folders | Run without asking |
-| A command that does not look like it needs the internet | Runs without asking, **with the internet switched off**. It can still reach `localhost` |
-| An internet command that can do its work on this Mac: `npx vitest` when `vitest` is installed in the project, `curl localhost:3000`, `npm ci --offline` | Runs without asking, with the internet switched off, like any local command |
-| A command that fetches (`npm install`, `git pull`, `curl <url>`) | Asks first. You can answer "always" for that program and subcommand, in this project or in all projects |
-| A command that can send things out (`git push`, `npm publish`, `ssh`, `curl -d`, most of `gh`) | Asks every time. Nothing can be saved for it |
-| A command Pi found it needs the internet for | Pi runs it again with `PI_DESK_INTERNET=1` in front, which asks you. "Always" covers that exact command |
+| **Ask** | Waits for your answer, every time. How every thread starts |
+| **Auto** | A decision model is asked one yes-or-no question: is this command an ordinary step of what you asked for? A sure yes runs it, and the card says "Auto allowed this". Anything else (a no, a doubt, an error, a slow answer) waits for you, and the question says Auto was not sure |
+| **Approve all** | Runs. Nothing waits for you, and the chip is amber |
 
-Which commands reach the internet is read from their names, and that reading can miss. What keeps a missed
-command in is macOS's sandbox: it runs with no route to the internet and fails. Pi is told why, and can ask.
+Reading and changing files in the thread's folders is never asked about, and a file tool never leaves them, in
+any mode.
 
-A saved "always" covers a command line only when every part of it is saved (`cd web && npm install` is covered
-by `npm install`; `npm install && node x.js` is not, because the second part would run with the internet too).
+**Start new threads of this project this way**, in the chip's panel, makes the thread's mode and its read-only
+internet what a new thread of the project starts with. Threads that already chose keep their choice.
 
-The mode is remembered per project. Saved answers and modes are in `permissions/permissions.json` in Pi Desk's
-settings folder (`~/Library/Application Support/Pi Desk`); no tool of Pi's may write to that `permissions` folder. The model's panel lists the
-saved answers and removes them, and can make the current mode the one new projects start in.
+**Auto needs a decision model.** Pi Desk has no model of its own: the question goes through Pi to a decision
+model (TypeSafe's Jev, Cloudflare's Clef, OpenAI's GPT-6 Luna through the Decisions API, a local one on
+llama.cpp, and others; Pi's documentation lists them under "decision models"). Pi must be able to reach one,
+which means a key or login for a provider that has one. With none, Auto cannot be chosen, and a thread that had
+it asks about every command. `PI_DESK_JUDGE_MODEL=provider/id` names the one to use; otherwise it is the first
+Pi can reach. The panel says which one is asked.
 
-**What this mode does not protect.** Read this before switching it on.
+What Auto judges against is the last message you typed, not the model's plan. What it is not: a wall. A
+decision model can be talked into a yes by text Pi read, like any model. It spares you questions; read-only
+internet is what keeps a command from acting as you.
 
-- **Your files.** A command you are not asked about can change or delete anything your account can, anywhere on
-  this Mac. Only a few places are closed to it: shell profiles, LaunchAgents, `~/.ssh`, git's global settings and
-  Pi Desk's settings.
+### Read-only internet
+
+The second chip. On (a filled dot) is how every thread starts. Mac only: elsewhere the chip is off and cannot be
+switched on, and commands run with your logins.
+
+The idea: almost every write on the internet needs a login (`git push`, `npm publish`, `gh`, a cloud CLI). So a
+command that cannot reach your logins can fetch, and cannot publish. Nothing reads the command or its traffic;
+macOS's sandbox keeps the logins out of reach.
+
+| With it on, a command | |
+|---|---|
+| Uses the internet | Yes: `npm install`, `git clone` of a public repository, `curl` |
+| Reads where keys and logins are kept (`~/.ssh`, the keychains, `~/.netrc`, `~/.npmrc`, the `gh` and cloud CLI settings, browser profiles; the list is in `src/pi-extension/secrets.ts`) | No |
+| Asks the keychain, or the SSH or GPG agent, for a login | No |
+| Finds API keys and tokens in its environment | No |
+| Opens another app, sends it an Apple event, or starts a background job | No |
+| Writes shell profiles, LaunchAgents, `~/.ssh`, git's global settings, Pi Desk's settings | No |
+
+A command that needs a login fails, as it would on a machine where you never signed in. Pi is told why, and may
+run it again with `PI_DESK_LOGINS=1` in front. That is a question for you in every mode, Approve all included:
+**Allow with my logins** runs that one command as you. The mode says when Pi asks about commands inside the
+boundary; it does not open the boundary.
+
+**What it does not protect.** Read this before relying on it.
+
+- **Sending things out.** A command can still upload a file to a server that asks for no login. Only your
+  logins are kept from it, not the internet.
+- **Your files.** A command you are not asked about (Auto, Approve all) can change or delete anything your
+  account can, anywhere on this Mac, except the few places in the table.
+- **Logins it does not know.** The list goes by places. A token in a project's own `.env`, or in a file
+  called `notes.txt`, is read like any other file. Private downloads (a private repository, a private
+  registry) need a login too, so they ask.
 - **Things that run later.** A file written now can be run afterwards by something outside the sandbox: a git
-  hook when you push, a package script when you allow `npm install`.
-- **Programs on this Mac that forward to the internet.** `localhost` stays reachable, so a local proxy, or a
-  server you run, is reachable too.
-- **A command written to get out.** The sandbox stops ordinary commands from reaching out unasked. It closes the
-  known side doors (opening a URL in another app, Apple events, background jobs), and there may be others.
+  hook when you push, a package script.
+- **A command written to get out.** The sandbox closes the known ways to a login. There may be others.
+
+The settings are in `permissions/permissions.json` in Pi Desk's settings folder
+(`~/Library/Application Support/Pi Desk`); no tool of Pi's may write to that `permissions` folder.
 
 ## Run
 
@@ -749,9 +790,9 @@ src/pi-extension/     code Pi loads into its own process
   policy.ts           what may run, what is refused, what must ask (pure)
   permission-gate.ts  applies the policy to every tool call and asks you
   folder-list.ts      the added folders, as the server writes them and the gate reads them
-  permission-settings.ts  the mode of each project and the saved "always allow" answers, on disk
-  internet.ts         which commands reach the internet, read from their names (pure)
-  sandbox.ts          the macOS sandbox profile that switches the internet off for a command
+  permission-settings.ts  each thread's mode and "read-only internet", and what a project's new threads start with, on disk
+  judge.ts            "auto" mode's question to a decision model, through Pi
+  sandbox.ts          the macOS sandbox profile that keeps your logins from a command
   bash-tool.ts        Pi's `bash`, run the way the gate decided: as usual, or inside the sandbox
   kb-tools.ts         `kb_search` and `kb_read`: looking things up in the knowledge base, read only
 src/demo/             a stand-in for Pi that replays a recording (`npm run demo`)

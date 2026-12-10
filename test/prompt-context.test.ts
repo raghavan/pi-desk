@@ -129,8 +129,10 @@ describe("credentials and commands nobody was asked about", () => {
     for (const name of ["ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "GITHUB_TOKEN", "NPM_TOKEN", "DB_PASSWORD", "GOOGLE_APPLICATION_CREDENTIALS", "HF_TOKEN"]) {
       expect(looksLikeSecret(name), name).toBe(true);
     }
+    // The way to an agent that signs for the user is a login too, whatever it is called.
+    for (const name of ["SSH_AUTH_SOCK", "GPG_AGENT_INFO"]) expect(looksLikeSecret(name), name).toBe(true);
     // PGPASSWORD is one word and kept: a database on localhost, which such a command may reach, can need it.
-    for (const name of ["PATH", "HOME", "SSH_AUTH_SOCK", "GPG_TTY", "TOKENIZERS_PARALLELISM", "KEYCHAIN_PATH", "PWD", "LANG", "PGPASSWORD"]) {
+    for (const name of ["PATH", "HOME", "GPG_TTY", "TOKENIZERS_PARALLELISM", "KEYCHAIN_PATH", "PWD", "LANG", "PGPASSWORD"]) {
       expect(looksLikeSecret(name), name).toBe(false);
     }
   });

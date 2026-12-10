@@ -71,7 +71,7 @@ export class FileService {
     if (checked.inside) return checked.path;
     if (this.inExtraRoot(raw)) return realpathSync(raw);
     if (outside.on) {
-      const verdict = evaluate("read", { path: raw }, { cwd: this.projectDir, folders: this.folders, sealed: outside.sealed, readAnywhere: true }, new Set());
+      const verdict = evaluate("read", { path: raw }, { cwd: this.projectDir, folders: this.folders, sealed: outside.sealed, readAnywhere: true });
       if (verdict.action === "allow" && verdict.path !== undefined) return verdict.path;
       throw new FileError(`${raw} is in a place that holds secrets, or is one of Pi Desk's own files, so the reader will not open it.`);
     }

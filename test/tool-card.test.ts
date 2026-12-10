@@ -163,13 +163,12 @@ describe("permission wording", () => {
     expect(toolPhase(run({ status: "running" }), "complete", true, false)).toBe("running");
   });
 
-  it("asks about a command with the whole command, and says exactly what each answer grants", () => {
+  it("asks about a command with the whole command, and offers yes or no", () => {
     const prompt = permissionPrompt({ requestId: "d1", toolCallId: "c1", toolName: "bash", kind: "command", command: "npm ci\nnpm test" });
     expect(prompt.question).toBe("Pi wants to run this command:");
     expect(prompt.subject).toBe("npm ci\nnpm test");
     expect(prompt.choices).toEqual([
-      { choice: "once", label: "Allow once" },
-      { choice: "session", label: "Allow this exact command for the session" },
+      { choice: "once", label: "Allow" },
       { choice: "deny", label: "Deny" },
     ]);
   });
@@ -177,13 +176,13 @@ describe("permission wording", () => {
   it("asks about a file change with the absolute path", () => {
     const edit = permissionPrompt({ requestId: "d1", toolCallId: "c1", toolName: "edit", kind: "change", path: "/p/src/a.ts" });
     expect(edit).toMatchObject({ question: "Pi wants to change this file:", subject: "/p/src/a.ts" });
-    expect(edit.choices[1]).toEqual({ choice: "session", label: "Allow all file changes in this project for the session" });
+    expect(edit.choices).toEqual([{ choice: "once", label: "Allow" }, { choice: "deny", label: "Deny" }]);
     expect(permissionPrompt({ requestId: "d1", toolCallId: "c1", toolName: "write", kind: "change", path: "/p/new.md" }).question).toBe("Pi wants to write this file:");
   });
 
   it("says afterwards on whose authority the call ran or was refused", () => {
-    expect(permissionRemark("once")).toBe("You allowed this once.");
-    expect(permissionRemark("standing")).toContain("without asking");
+    expect(permissionRemark("once")).toBe("You allowed this.");
+    expect(permissionRemark("approved")).toContain("without asking");
     expect(permissionRemark("blocked")).toContain("You were not asked");
     expect(permissionRemark(undefined)).toBe("");
     expect(statusText("error", run({ status: "error", permission: "denied" }), "shell")).toBe("denied");
@@ -192,17 +191,17 @@ describe("permission wording", () => {
   });
 
   describe("questionPlace", () => {
-    const done = (permission: "project" | "once" | "saved" | "local") => ({ permission, started: true });
+    const done = (permission: "logins" | "once" | "auto" | "approved") => ({ permission, started: true });
     const asking = { permission: undefined, started: false };
     const queued = { permission: undefined, started: false };
 
     it("says nothing about the only question", () => {
       expect(questionPlace([asking], 0)).toBe("");
-      expect(questionPlace([done("local"), done("saved"), asking], 2)).toBe(""); // nobody was asked about the others
+      expect(questionPlace([done("auto"), done("approved"), asking], 2)).toBe(""); // nobody was asked about the others
     });
 
     it("tells a new question from the one just answered, and counts the calls behind it", () => {
-      expect(questionPlace([done("project"), done("project"), asking, queued], 2)).toBe("A new question: you answered 2 others in this step, and this one is different. 1 more call waits behind it and may ask too.");
+      expect(questionPlace([done("logins"), done("once"), asking, queued], 2)).toBe("A new question: you answered 2 others in this step, and this one is different. 1 more call waits behind it and may ask too.");
       expect(questionPlace([done("once"), asking], 1)).toBe("A new question: you answered 1 other in this step, and this one is different.");
     });
 
@@ -217,16 +216,17 @@ describe("permission wording", () => {
 
   describe("a question about several commands", () => {
     it("names how many, lists them, and makes each answer say it is for all", () => {
-      const prompt = permissionPrompt({ requestId: "d1", toolCallId: "c1", toolName: "bash", kind: "internet", command: "X=1 a", also: ["X=1 b", "X=1 c"], publish: false, names: [], rules: ["=X=1 a", "=X=1 b", "=X=1 c"], choices: ["once", "project", "all", "each", "deny"] });
-      expect(prompt.question).toBe("Pi wants to run these 3 commands, which reach the internet:");
+      const prompt = permissionPrompt({ requestId: "d1", toolCallId: "c1", toolName: "bash", kind: "command", command: "X=1 a", also: ["X=1 b", "X=1 c"], choices: ["once", "each", "deny"] });
+      expect(prompt.question).toBe("Pi wants to run these 3 commands:");
+      expect(prompt.note).toBe("One answer for all of them. Each runs only as written here.");
       expect(prompt.subjects).toEqual(["X=1 a", "X=1 b", "X=1 c"]);
-      expect(prompt.choices.map((c) => c.label)).toEqual(["Allow all 3 once", "Always allow these 3 exact commands in this project", "Always, in all projects", "Decide one by one", "Deny all 3"]);
+      expect(prompt.choices.map((c) => c.label)).toEqual(["Allow all 3", "Decide one by one", "Deny all 3"]);
     });
 
     it("keeps a question about one command as it was", () => {
       const prompt = permissionPrompt({ requestId: "d1", toolCallId: "c1", toolName: "bash", kind: "command", command: "ls" });
       expect(prompt.subjects).toEqual(["ls"]);
-      expect(prompt.choices.map((c) => c.label)).toEqual(["Allow once", "Allow this exact command for the session", "Deny"]);
+      expect(prompt.choices.map((c) => c.label)).toEqual(["Allow", "Deny"]);
     });
   });
 });

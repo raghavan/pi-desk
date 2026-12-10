@@ -3,7 +3,6 @@
  * the components only arrange what these return. Java analogy: a presenter
  * (or a DTO mapper) between the domain model and the template.
  */
-import { describeRule } from "../../pi-extension/internet.ts";
 import { DEFAULT_CHOICES } from "../../shared/permission-wire.ts";
 import type { GateDecision, PermissionChoice } from "../../shared/permission-wire.ts";
 import type { AssistantStatus, PermissionRequest, ToolRun } from "../../shared/state/app-state.ts";
@@ -79,26 +78,13 @@ function promptFor(request: PermissionRequest): Omit<PermissionPrompt, "subjects
       const label = labels[choice];
       return label === undefined ? [] : [{ choice, label }];
     });
-  if (request.kind === "internet") {
-    const names = request.names ?? [];
-    const rules = request.rules ?? [];
-    // What "always" covers: the program and subcommand ("npm install …"), or this one command when that is all that can be said.
-    const exact = rules.some((rule) => rule.startsWith("="));
-    const covered = exact ? (n > 0 ? `these ${n} exact commands` : "this exact command") : listOf(rules.map(describeRule));
+  if (request.kind === "logins") {
     return {
       subjects,
-      question: n > 0 ? `Pi wants to run these ${n} commands, which reach the internet:` : request.publish ? "Pi wants to run this command, which can send things to the internet:" : "Pi wants to run this command, which reaches the internet:",
+      question: "Pi wants to run this command with your logins:",
       subject: request.command ?? "",
-      note:
-        (n > 0 ? "One answer for all of them. Each runs only as written here." : names.length > 0 ? `Reaches the internet: ${listOf(names)}.` : "Pi asked for the internet for this command.") +
-        (request.publish ? " A command that can send things out is asked about every time." : ""),
-      choices: choices({
-        once: n > 0 ? `Allow all ${n} once` : "Allow once",
-        project: `Always allow ${covered} in this project`,
-        all: "Always, in all projects",
-        each: "Decide one by one",
-        deny: n > 0 ? `Deny all ${n}` : "Deny",
-      }),
+      note: "Read-only internet is on, so commands run without your keys, tokens and keychain. With them, this one can act as you: push, publish, or reach a private place.",
+      choices: choices({ once: "Allow with my logins", deny: "Deny" }),
     };
   }
   if (request.kind === "folder") {
@@ -116,13 +102,8 @@ function promptFor(request: PermissionRequest): Omit<PermissionPrompt, "subjects
       subjects,
       question: n > 0 ? `Pi wants to run these ${n} commands:` : "Pi wants to run this command:",
       subject: request.command ?? "",
-      note: n > 0 ? "One answer for all of them. Each runs only as written here." : "",
-      choices: choices({
-        once: n > 0 ? `Allow all ${n} once` : "Allow once",
-        session: n > 0 ? `Allow these ${n} exact commands for the session` : "Allow this exact command for the session",
-        each: "Decide one by one",
-        deny: n > 0 ? `Deny all ${n}` : "Deny",
-      }),
+      note: n > 0 ? "One answer for all of them. Each runs only as written here." : request.unsure ? "Auto was not sure this fits what you asked for, so it is yours to decide." : "",
+      choices: choices({ once: n > 0 ? `Allow all ${n}` : "Allow", each: "Decide one by one", deny: n > 0 ? `Deny all ${n}` : "Deny" }),
     };
   }
   return {
@@ -130,12 +111,12 @@ function promptFor(request: PermissionRequest): Omit<PermissionPrompt, "subjects
     question: request.toolName === "write" ? "Pi wants to write this file:" : "Pi wants to change this file:",
     subject: request.path ?? "",
     note: "",
-    choices: choices({ once: "Allow once", session: "Allow all file changes in this project for the session", deny: "Deny" }),
+    choices: choices({ once: "Allow", deny: "Deny" }),
   };
 }
 
 /** Decisions that mean the user answered a question about the call. */
-const ANSWERED: readonly GateDecision[] = ["once", "session", "project", "all", "folder", "folder-read", "denied"];
+const ANSWERED: readonly GateDecision[] = ["once", "logins", "folder", "folder-read", "denied"];
 
 /**
  * Where a question stands among the calls of one step, so that a question which takes the place of the one
@@ -152,31 +133,17 @@ export function questionPlace(calls: ReadonlyArray<{ permission: GateDecision | 
   return behind;
 }
 
-/** "a", "a and b", "a, b and c". */
-function listOf(items: readonly string[]): string {
-  if (items.length <= 1) return items[0] ?? "";
-  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
-}
-
 /** A remark on a finished or refused call: on whose authority. Empty when nobody had to decide. */
 export function permissionRemark(decision: GateDecision | undefined): string {
   switch (decision) {
     case "once":
-      return "You allowed this once.";
-    case "session":
-      return "You allowed this for the session.";
-    case "standing":
-      return "Allowed without asking, under your earlier answer for this session.";
-    case "project":
-      return "You allowed this, and saved that for this project.";
-    case "all":
-      return "You allowed this, and saved that for all projects.";
+      return "You allowed this.";
+    case "logins":
+      return "You allowed this with your logins.";
     case "auto":
-      return "Changed without asking.";
-    case "local":
-      return "Ran without asking, with the internet off.";
-    case "saved":
-      return "Ran with the internet without asking, under an answer you saved.";
+      return "Auto allowed this: it fits what you asked for.";
+    case "approved":
+      return "Ran without asking: approve all is on.";
     case "outside":
       return "Outside this thread's folders. Read without asking: read anywhere is on.";
     case "folder":

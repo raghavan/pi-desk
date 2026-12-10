@@ -94,16 +94,12 @@ const NEEDS_PERMISSION: ReadonlySet<unknown> = new Set(["bash"]);
 
 /** The open question, if the replay is paused on one. */
 let asking: { id: string; answer: (value: string | undefined) => void } | null = null;
-/** "Allow for the session" answers given so far: "command:<text>". */
-const sessionGrants = new Set<string>();
 let dialogs = 0;
 
 function ask(start: Json): Promise<GateDecision> {
   const toolCallId = String(start["toolCallId"]);
   const toolName = String(start["toolName"]);
   const args = (start["args"] ?? {}) as { path?: string; command?: string };
-  const grant = `command:${args.command ?? ""}`;
-  if (sessionGrants.has(grant)) return Promise.resolve("standing");
   const question = encodeAsk({ toolCallId, toolName, kind: "command", command: args.command ?? "" });
   const id = `demo-dialog-${++dialogs}`;
   send({ type: "extension_ui_request", id, method: "select", title: question, options: [...DEFAULT_CHOICES] });
@@ -112,8 +108,7 @@ function ask(start: Json): Promise<GateDecision> {
       id,
       answer: (value) => {
         asking = null;
-        if (value === "session") sessionGrants.add(grant);
-        resolve(value === "once" || value === "session" ? value : "denied");
+        resolve(value === "once" ? value : "denied");
       },
     };
   });

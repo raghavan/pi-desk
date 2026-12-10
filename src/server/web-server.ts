@@ -497,13 +497,16 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
         else context.agent().removeFolder(msg.path);
         break;
       case "set_permission_mode":
-        context.agent().setPermissionMode(msg.mode, msg.asDefault === true);
+        context.agent().setPermissionMode(msg.mode);
+        break;
+      case "set_read_only_internet":
+        context.agent().setReadOnlyInternet(msg.on);
+        break;
+      case "set_permission_default":
+        context.agent().setPermissionDefault();
         break;
       case "set_read_anywhere":
         context.agent().setReadAnywhere(msg.on);
-        break;
-      case "remove_permission_rule":
-        context.agent().removePermissionRule(msg.scope, msg.rule);
         break;
 
       case "open_thread":

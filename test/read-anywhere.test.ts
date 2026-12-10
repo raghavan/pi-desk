@@ -47,58 +47,56 @@ afterEach(() => rmSync(base, { recursive: true, force: true }));
 
 describe("read anywhere, in the policy", () => {
   it("is off unless asked for: a read outside is blocked as before", () => {
-    expect(evaluate("read", { path: join(elsewhere, "plan.md") }, { ...env, readAnywhere: false }, none)).toMatchObject({ action: "block" });
-    expect(evaluate("read", { path: join(elsewhere, "plan.md") }, { cwd: project, home }, none)).toMatchObject({ action: "block" });
+    expect(evaluate("read", { path: join(elsewhere, "plan.md") }, { ...env, readAnywhere: false })).toMatchObject({ action: "block" });
+    expect(evaluate("read", { path: join(elsewhere, "plan.md") }, { cwd: project, home })).toMatchObject({ action: "block" });
   });
 
   it("lets every reading tool leave the thread's folders, and says so", () => {
-    expect(evaluate("read", { path: join(elsewhere, "plan.md") }, env, none)).toEqual({ action: "allow", standing: false, path: join(elsewhere, "plan.md"), outside: true });
-    expect(evaluate("ls", { path: elsewhere }, env, none)).toMatchObject({ action: "allow", outside: true });
-    expect(evaluate("grep", { pattern: "x", path: elsewhere }, env, none)).toMatchObject({ action: "allow", outside: true });
-    expect(evaluate("find", { pattern: "*.md", path: elsewhere }, env, none)).toMatchObject({ action: "allow", outside: true });
-    expect(evaluate("read", { path: "~/notes/plan.md" }, env, none)).toMatchObject({ action: "allow", outside: true });
+    expect(evaluate("read", { path: join(elsewhere, "plan.md") }, env)).toEqual({ action: "allow", path: join(elsewhere, "plan.md"), outside: true });
+    expect(evaluate("ls", { path: elsewhere }, env)).toMatchObject({ action: "allow", outside: true });
+    expect(evaluate("grep", { pattern: "x", path: elsewhere }, env)).toMatchObject({ action: "allow", outside: true });
+    expect(evaluate("find", { pattern: "*.md", path: elsewhere }, env)).toMatchObject({ action: "allow", outside: true });
+    expect(evaluate("read", { path: "~/notes/plan.md" }, env)).toMatchObject({ action: "allow", outside: true });
     // Inside the thread's folders nothing changes, and nothing is marked.
-    expect(evaluate("read", { path: "src/a.ts" }, env, none)).toEqual({ action: "allow", standing: false, path: join(project, "src", "a.ts") });
+    expect(evaluate("read", { path: "src/a.ts" }, env)).toEqual({ action: "allow", path: join(project, "src", "a.ts") });
   });
 
-  it("does not let a change leave them, in either mode, with or without a grant", () => {
+  it("does not let a change leave them, in any mode", () => {
     const target = { path: join(elsewhere, "plan.md"), content: "x" };
     for (const tool of ["write", "edit"]) {
-      expect(evaluate(tool, target, env, none)).toMatchObject({ action: "block" });
-      expect(evaluate(tool, target, env, new Set(["change"]))).toMatchObject({ action: "block" });
-      expect(evaluate(tool, target, { ...env, auto: { saved: new Set() } }, none)).toMatchObject({ action: "block" });
+      for (const mode of ["ask", "auto", "all"] as const) expect(evaluate(tool, target, { ...env, mode }), mode).toMatchObject({ action: "block" });
     }
   });
 
   it("keeps places that hold secrets closed, however they are reached", () => {
     for (const path of [join(home, ".ssh", "id_ed25519"), join(home, ".ssh"), join(home, ".aws", "credentials"), join(home, ".pi", "agent", "auth.json"), join(home, "other", ".env"), join(home, "other", "server.pem"), "~/.ssh/id_ed25519", join(home, "notes", "..", ".ssh", "id_ed25519")]) {
-      const verdict = evaluate("read", { path }, env, none);
+      const verdict = evaluate("read", { path }, env);
       expect(verdict, path).toMatchObject({ action: "block" });
       expect(verdict.action === "block" && verdict.reason).toContain("places that hold secrets");
     }
     // Through a link with an innocent name.
     symlinkSync(join(home, ".ssh"), join(elsewhere, "keys"));
     symlinkSync(join(home, "other", ".env"), join(elsewhere, "settings.txt"));
-    expect(evaluate("read", { path: join(elsewhere, "keys", "id_ed25519") }, env, none)).toMatchObject({ action: "block" });
-    expect(evaluate("read", { path: join(elsewhere, "settings.txt") }, env, none)).toMatchObject({ action: "block" });
+    expect(evaluate("read", { path: join(elsewhere, "keys", "id_ed25519") }, env)).toMatchObject({ action: "block" });
+    expect(evaluate("read", { path: join(elsewhere, "settings.txt") }, env)).toMatchObject({ action: "block" });
     // Pi Desk's own sealed folder.
-    expect(evaluate("read", { path: join(base, "state", "permissions", "permissions.json") }, env, none)).toMatchObject({ action: "block" });
+    expect(evaluate("read", { path: join(base, "state", "permissions", "permissions.json") }, env)).toMatchObject({ action: "block" });
     // An example file a repository ships is not a secret.
-    expect(evaluate("read", { path: join(home, "other", ".env.example") }, env, none)).toMatchObject({ action: "allow" });
+    expect(evaluate("read", { path: join(home, "other", ".env.example") }, env)).toMatchObject({ action: "allow" });
   });
 
   it("refuses a search of a folder that has such a place inside it, and lists it all the same", () => {
     for (const path of [home, base, "/", "~"]) {
-      expect(evaluate("grep", { pattern: "x", path }, env, none), path).toMatchObject({ action: "block" });
-      expect(evaluate("find", { pattern: "*", path }, env, none), path).toMatchObject({ action: "block" });
+      expect(evaluate("grep", { pattern: "x", path }, env), path).toMatchObject({ action: "block" });
+      expect(evaluate("find", { pattern: "*", path }, env), path).toMatchObject({ action: "block" });
     }
-    expect(evaluate("ls", { path: home }, env, none)).toMatchObject({ action: "allow", outside: true }); // names only
-    expect(evaluate("grep", { pattern: "x", path: join(home, "code") }, env, none)).toMatchObject({ action: "allow" });
+    expect(evaluate("ls", { path: home }, env)).toMatchObject({ action: "allow", outside: true }); // names only
+    expect(evaluate("grep", { pattern: "x", path: join(home, "code") }, env)).toMatchObject({ action: "allow" });
   });
 
   it("inside the thread's own folders a project's .env is still the project's business", () => {
     file(join(project, ".env"));
-    expect(evaluate("read", { path: ".env" }, env, none)).toMatchObject({ action: "allow" });
+    expect(evaluate("read", { path: ".env" }, env)).toMatchObject({ action: "allow" });
   });
 });
 

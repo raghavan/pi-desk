@@ -66,13 +66,12 @@ const PERMISSION_GATE = fileURLToPath(new URL("../pi-extension/permission-gate.t
  *     colour Pi's terminal, which Pi Desk does not use.
  *  4. The permission gate (passed explicitly, which `--no-extensions` still
  *     honours) checks every tool call before it runs: project folder only,
- *     and your permission before a file change or a command.
+ *     and, by the thread's mode, your permission before a command.
  *
  * What these are not: an operating-system boundary. Pi, the gate and the
  * reading tools run with your user's rights, and a command you allow runs as
- * you. Only a command run without asking ("auto-approve local") is put in
- * macOS's sandbox, and that only takes the internet and a few files away (see
- * `sandbox.ts`). Pi's own guidance is that real isolation comes from running
+ * you. With "read-only internet" on, a command is put in macOS's sandbox,
+ * and that only takes your logins and a few files away (see `sandbox.ts`). Pi's own guidance is that real isolation comes from running
  * Pi in a container, VM or separate account; this layering reduces what the
  * model is offered, it does not make hostile code safe to run.
  */

@@ -416,17 +416,15 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
         // base they are not on screen, and a key must not answer a question nobody can see.
         return;
       } else if (command && question && (event.key === "Enter" || event.key.toLowerCase() === "d")) {
-        // Answer the open permission question: ⌘↵ allow once, ⌘D deny, and ⇧⌘↵ the lasting answer
-        // the question offers (for the session, or always in this project). Where it offers none, ⇧⌘↵ does nothing.
+        // Answer the open permission question: ⌘↵ allows, ⌘D denies.
         // Not from a text field or the editor, where these keys are the field's own; the message box counts
         // only while it is empty (with a draft, ⌘↵ sends the draft and the question waits).
         if (!mayAnswerQuestion(facts)) return;
         event.preventDefault();
         const offered = question.choices ?? DEFAULT_CHOICES;
-        const lasting = offered.find((choice) => choice === "session" || choice === "project");
         // A folder question has no "once": ⌘↵ allows the folder.
         const allow = offered.includes("once") ? "once" : offered.includes("folder") ? "folder" : undefined;
-        const choice = event.key !== "Enter" ? "deny" : event.shiftKey ? lasting : allow;
+        const choice = event.key !== "Enter" ? "deny" : event.shiftKey ? undefined : allow;
         if (choice !== undefined) connection.answerPermission(question.requestId, choice);
       } else if (command && !event.shiftKey && event.key.toLowerCase() === "j" && chrome?.thread) {
         event.preventDefault();

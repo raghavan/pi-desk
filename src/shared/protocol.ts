@@ -14,7 +14,7 @@ import { MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, isKbProject, isKbTopic } from "./h
 import type { FolderAccess, HubState, MemoryChoice, NewThreadFolder } from "./hub.ts";
 import { MAX_IMAGES_PER_PROMPT, isBlobId } from "./images.ts";
 import { isPermissionChoice, isPermissionMode } from "./permission-wire.ts";
-import type { PermissionChoice, PermissionMode, RuleScope } from "./permission-wire.ts";
+import type { PermissionChoice, PermissionMode } from "./permission-wire.ts";
 import { parseOutcomeEdit } from "./outcomes.ts";
 import type { OutcomeEdit } from "./outcomes.ts";
 import { parseQuery } from "./queries.ts";
@@ -58,9 +58,11 @@ export type ClientMsg =
   /** The user's answer to an open question from the permission gate. */
   | { kind: "permission"; reqId: string; requestId: string; choice: PermissionChoice }
   /** Choose how this project asks: every time, or only for what reaches the internet. `asDefault` sets what new projects start with instead. */
-  | { kind: "set_permission_mode"; reqId: string; mode: PermissionMode; asDefault?: boolean }
-  /** Forget one saved "always allow". */
-  | { kind: "remove_permission_rule"; reqId: string; scope: RuleScope; rule: string }
+  | { kind: "set_permission_mode"; reqId: string; mode: PermissionMode }
+  /** "Read-only internet" for this thread: commands run without the user's logins. */
+  | { kind: "set_read_only_internet"; reqId: string; on: boolean }
+  /** Make this thread's mode and "read-only internet" what a new thread of the project starts with. */
+  | { kind: "set_permission_default"; reqId: string }
   /** May Pi's reading tools leave the thread's folders (never into places that hold secrets)? One switch for every thread. */
   | { kind: "set_read_anywhere"; reqId: string; on: boolean }
   | { kind: "new_session"; reqId: string }
@@ -279,15 +281,14 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     case "set_permission_mode": {
       const mode = value["mode"];
       if (!isPermissionMode(mode)) return null;
-      return value["asDefault"] === true ? { kind: "set_permission_mode", reqId, mode, asDefault: true } : { kind: "set_permission_mode", reqId, mode };
+      return { kind: "set_permission_mode", reqId, mode };
     }
+    case "set_read_only_internet":
+      return typeof value["on"] === "boolean" ? { kind: "set_read_only_internet", reqId, on: value["on"] } : null;
+    case "set_permission_default":
+      return { kind: "set_permission_default", reqId };
     case "set_read_anywhere":
       return typeof value["on"] === "boolean" ? { kind: "set_read_anywhere", reqId, on: value["on"] } : null;
-    case "remove_permission_rule": {
-      const scope = value["scope"];
-      const rule = shortString(value["rule"], 4000);
-      return (scope !== "project" && scope !== "all") || rule === null ? null : { kind: "remove_permission_rule", reqId, scope, rule };
-    }
     case "permission": {
       const requestId = value["requestId"];
       const choice = value["choice"];

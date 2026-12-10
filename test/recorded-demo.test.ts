@@ -112,20 +112,20 @@ describe("the recorded demo, through the real host and transport", () => {
     expect(runs[1]!.exitCode).toBeUndefined();
   });
 
-  it("'allow for the session' is asked once per command, then applies without asking", async () => {
+  it("an answer is for the call it was asked about: the same commands are asked about again", async () => {
     const h = startDemo("0");
-    const asked = answerWith(h, () => "session");
+    const asked = answerWith(h, () => "once");
     await h.start();
     await h.prompt("one");
     await until(() => finished(h, 5));
     // Two questions: one for each command. The edits and the write are not asked about.
     expect(asked.map((a) => a.toolName)).toEqual(["bash", "bash"]);
-    expect(toolRuns(h).map((t) => t.permission)).toEqual([undefined, "session", "session", undefined, undefined]);
+    expect(toolRuns(h).map((t) => t.permission)).toEqual([undefined, "once", "once", undefined, undefined]);
 
     await h.prompt("two");
     await until(() => finished(h, 10));
-    expect(asked).toHaveLength(2); // the same commands again: nothing new to ask
-    expect(toolRuns(h).slice(5).map((t) => t.permission)).toEqual([undefined, "standing", "standing", undefined, undefined]);
+    expect(asked).toHaveLength(4); // the same commands again, and each is asked about again
+    expect(toolRuns(h).slice(5).map((t) => t.permission)).toEqual([undefined, "once", "once", undefined, undefined]);
 
     const s = h.getState();
     expect(s.timeline.filter((it) => it.kind === "user").map((it) => it.text)).toEqual(["one", "two"]);

@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { MAX_PROMPT_CHARS, parseClientMsg, parseServerMsg } from "../src/shared/protocol.ts";
 
 describe("parseClientMsg", () => {
-  it("accepts a permission answer with one of the three choices", () => {
-    for (const choice of ["once", "session", "deny"]) {
+  it("accepts a permission answer with one of the choices", () => {
+    for (const choice of ["once", "deny", "each", "folder", "folder-read"]) {
       expect(parseClientMsg(JSON.stringify({ kind: "permission", reqId: "c1", requestId: "d1", choice }))).toEqual({ kind: "permission", reqId: "c1", requestId: "d1", choice });
     }
     // Extra fields cannot ride along to Pi.

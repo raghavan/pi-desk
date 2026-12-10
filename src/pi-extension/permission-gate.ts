@@ -21,7 +21,7 @@ import { dirname } from "node:path";
 import { THREAD_TOOLS_ENV } from "../shared/thread-tool-wire.ts";
 import { registerThreadTools } from "./thread-tools.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { DECISION_STATUS_KEY, DEFAULT_CHOICES, GATE_READY, GATE_STATUS_KEY, encodeAsk, encodeDecision } from "../shared/permission-wire.ts";
+import { DECISION_STATUS_KEY, DEFAULT_CHOICES, GATE_READY, GATE_STATUS_KEY, JUDGE_STATUS_KEY, encodeAsk, encodeDecision, encodeJudge } from "../shared/permission-wire.ts";
 import type { GateDecision, PermissionAsk, PermissionChoice } from "../shared/permission-wire.ts";
 import { registerBash } from "./bash-tool.ts";
 import type { BashPlan } from "./bash-tool.ts";
@@ -29,7 +29,9 @@ import { FOLDERS_FILE_ENV, readFolderList } from "./folder-list.ts";
 import { registerIntentTool } from "./intent-tool.ts";
 import { KB_ROOT_ENV, registerKbTools } from "./kb-tools.ts";
 import type { FolderList } from "./folder-list.ts";
-import { PERMISSIONS_FILE_ENV, readPermissionSettings } from "./permission-settings.ts";
+import { findJudge, fits, judgeName, lastRequest } from "./judge.ts";
+import type { JudgeInput, JudgeModel, JudgeRegistry } from "./judge.ts";
+import { PERMISSIONS_FILE_ENV, THREAD_ENV, readPermissionSettings } from "./permission-settings.ts";
 import type { PermissionSettings } from "./permission-settings.ts";
 import { evaluate } from "./policy.ts";
 import { registerPromptContext } from "./prompt-context.ts";
@@ -63,17 +65,23 @@ export interface GateContext {
     getSessionId(): string;
     /** The newest entry of the conversation. While a step's tools run, that is the assistant message that called them. Absent in tests. */
     getLeafEntry?(): unknown;
+    /** The entries of the conversation as it stands, oldest first: where what the user last typed is found. Absent in tests. */
+    getBranch?(): unknown[];
   };
+  /** Pi's models, for the decision model "auto" mode asks (`judge.ts`). Absent in tests. */
+  modelRegistry?: unknown;
 }
 
 /** What the gate needs from outside. Tests replace each; the defaults read what the server wrote. */
 export interface GateOptions {
   /** The folders the user added to this session; read afresh for every call, so a folder added mid-run counts at once. */
   foldersFor?: (sessionId: string) => FolderList;
-  /** The user's permission settings for the project in `cwd`, and where they are kept. Read afresh for every call too. */
+  /** The user's permission settings for this thread (the project is in `cwd`), and where they are kept. Read afresh for every call too. */
   settingsFor?: (cwd: string) => { settings: PermissionSettings; sealed: string[] };
-  /** Can a command be run with the internet off here? Without that, "auto-approve local" is not honoured. */
+  /** Can a command be run without the user's logins here? Without that, "read-only internet" is not honoured. */
   canSandbox?: boolean;
+  /** "Auto" mode's question: is a decision model sure the command fits what the user asked for? Default: asks one through Pi (`judge.ts`). */
+  judge?: (input: JudgeInput, ctx: GateContext) => Promise<boolean>;
   /** Can the server add a folder to the conversation? Only then is a path outside put to the user. Default: the server said where the list is. */
   canAddFolders?: boolean;
   /** Told how each `bash` call that may run is to be run. `bash` refuses a call this was not told about. */
@@ -94,11 +102,13 @@ const DENIED = "The user denied permission for this call. Do not retry it or try
 const folderDenied = (folder: string) =>
   `The user did not allow ${folder} in this conversation, so the call was not run. Do not try to reach it another way. Tell the user what you wanted to do there. If they then want to allow it, run the same call again: Pi Desk asks them again, with an "Allow folder" button.`;
 
+/** How long the choice of decision model is kept before Pi is asked again which it can reach. */
+const JUDGE_KEPT_MS = 60_000;
+
 /**
- * Build the handler. Standing grants live in this closure — in Pi's memory,
- * per session id — so they end when the Pi process ends and never touch disk.
- * What the user saved for good ("always allow") is in the settings file, which
- * the server writes; the gate only reads it.
+ * Build the handler. It keeps nothing about what the user allowed: every
+ * answer is for the call it was asked about. The thread's settings are in a
+ * file the server writes; the gate only reads it.
  */
 export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: GateContext) => Promise<GateResult> {
   const foldersFor = options.foldersFor ?? ((sessionId: string) => readFolderList(process.env[FOLDERS_FILE_ENV], sessionId));
@@ -106,11 +116,18 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
     options.settingsFor ??
     ((cwd: string) => {
       const file = process.env[PERMISSIONS_FILE_ENV];
-      return { settings: readPermissionSettings(file, cwd), sealed: file === undefined || file === "" ? [] : [dirname(file)] };
+      return { settings: readPermissionSettings(file, cwd, process.env[THREAD_ENV]), sealed: file === undefined || file === "" ? [] : [dirname(file)] };
+    });
+  let kept: { model: JudgeModel | null; at: number } | null = null;
+  const judge =
+    options.judge ??
+    (async (input: JudgeInput, ctx: GateContext) => {
+      const registry = ctx.modelRegistry as JudgeRegistry | undefined;
+      if (kept === null || Date.now() - kept.at > JUDGE_KEPT_MS) kept = { model: await findJudge(registry), at: Date.now() };
+      return fits(registry, kept.model, input, ctx.signal);
     });
   const canSandbox = options.canSandbox ?? sandboxAvailable();
   const canAddFolders = options.canAddFolders ?? Boolean(process.env[FOLDERS_FILE_ENV]);
-  const grantsBySession = new Map<string, Set<string>>();
   /**
    * Calls already answered as part of a question about several commands, by tool call id: the exact command the
    * user saw, and what they said. A call runs under it only if its command is still that command. Used once.
@@ -131,8 +148,6 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
     };
     try {
       const sessionId = ctx.sessionManager.getSessionId();
-      let grants = grantsBySession.get(sessionId);
-      if (!grants) grantsBySession.set(sessionId, (grants = new Set()));
 
       // A path outside is put to the user only where the answer can reach them and the server can add the folder.
       const offerFolders = canAddFolders && ctx.hasUI && forPiDesk;
@@ -141,43 +156,47 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
         const added = foldersFor(sessionId);
         const { settings, sealed: settingsSealed } = settingsFor(ctx.cwd);
         const sealed = [...added.sealed, ...settingsSealed];
-        const auto = settings.mode === "auto-local" && canSandbox ? { auto: { saved: new Set([...settings.projectRules, ...settings.globalRules]) } } : {};
-        const verdict = evaluate(toolName, input, { cwd: ctx.cwd, folders: added.folders, readOnly: added.readOnly ?? [], sealed, readAnywhere: settings.readAnywhere, offerFolders, ...auto }, grants);
+        // "Read-only internet" counts only where a command can be kept from the logins: otherwise it runs as it always did.
+        const withoutLogins = settings.readOnly && canSandbox;
+        const verdict = evaluate(toolName, input, { cwd: ctx.cwd, folders: added.folders, readOnly: added.readOnly ?? [], sealed, readAnywhere: settings.readAnywhere, offerFolders, mode: settings.mode, withoutLogins });
         // Run the tool on exactly the path that was checked (see `resolveInProject`).
         if (input === event.input && verdict.action === "allow" && verdict.path !== undefined && typeof event.input === "object" && event.input !== null) {
           (event.input as { path?: string }).path = verdict.path;
         }
         // Where the file tools may change things without asking: the sandbox needs it (see `SandboxOptions.writable`).
         const closed = new Set(added.readOnly ?? []);
-        return { verdict, sealed, writable: [ctx.cwd, ...added.folders.filter((folder) => !closed.has(folder))] };
+        return { verdict, sealed, withoutLogins, writable: [ctx.cwd, ...added.folders.filter((folder) => !closed.has(folder))] };
       };
-      const { verdict, sealed, writable } = decide();
+      const { verdict, sealed, withoutLogins, writable } = decide();
       if (verdict.action === "block") {
         report("blocked");
         return { block: true, reason: verdict.reason };
       }
-      /** Let the call run. A command is run with the internet off only when nobody was asked about it. */
-      const run = (decision: GateDecision | null, offline = false): GateResult => {
-        if (event.toolName === "bash") options.onBash?.(event.toolCallId, { profile: offline ? sandboxProfile({ sealed, writable, ...ownPlaces() }) : null });
+      /** Let the call run. With "read-only internet" on, a command runs without the user's logins unless they allowed it with them. */
+      const run = (decision: GateDecision | null, logins = false): GateResult => {
+        if (event.toolName === "bash") options.onBash?.(event.toolCallId, { profile: withoutLogins && !logins ? sandboxProfile({ sealed, writable, ...ownPlaces() }) : null });
         if (decision !== null) report(decision);
         return undefined;
       };
-      if (verdict.action === "allow") {
-        if (verdict.auto === "local") return run("local", true);
-        if (verdict.auto === "saved") return run("saved");
-        return run(verdict.standing ? "standing" : verdict.outside ? "outside" : null);
-      }
+      if (verdict.action === "allow") return run(verdict.approved ? "approved" : verdict.outside ? "outside" : null);
 
       // Answered already, in a question about several commands that listed this one. The policy was asked again
       // above, so a block still blocks and nothing here widens what may run; this only spares a second question.
       const earlier = answered.get(event.toolCallId);
       answered.delete(event.toolCallId);
-      if (earlier !== undefined && (verdict.kind === "command" || verdict.kind === "internet") && verdict.command === earlier.command) {
+      if (earlier !== undefined && verdict.kind === "command" && verdict.command === earlier.command) {
         if (earlier.decision === "denied") {
           report("denied");
           return { block: true, reason: DENIED };
         }
         return run(earlier.decision);
+      }
+
+      // "Auto": a decision model is asked first, about the command and what the user last typed. Only a sure yes
+      // runs the command; everything else is put to the user below, as in "ask" mode.
+      if (verdict.kind === "command" && verdict.judge && forPiDesk) {
+        const request = lastRequest(ctx.sessionManager.getBranch?.() ?? []);
+        if (await judge({ command: verdict.command, request, cwd: ctx.cwd }, ctx)) return run("auto");
       }
 
       if (!ctx.hasUI || !forPiDesk) {
@@ -187,32 +206,25 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
       const asking = { toolCallId: event.toolCallId, toolName: event.toolName };
       /**
        * The step's later commands that would get this same question: asked about together, so that a step with
-       * four commands is one question and not four that look alike. Only commands whose answer means the same
-       * thing: the same kind, and never one that can send things out, which is always asked about by itself.
+       * four commands is one question and not four that look alike. Not in "auto" mode, where each command is
+       * judged when its turn comes, and never a command that asks for the user's logins.
        */
-      const together: Array<{ toolCallId: string; command: string; rules: string[]; grant?: string }> = [];
-      if ((verdict.kind === "command" || (verdict.kind === "internet" && !verdict.publish && verdict.rules.length > 0)) && !alone.has(event.toolCallId)) {
+      const together: Array<{ toolCallId: string; command: string }> = [];
+      if (verdict.kind === "command" && !verdict.judge && !alone.has(event.toolCallId)) {
         for (const call of laterCalls(ctx.sessionManager.getLeafEntry?.(), event.toolCallId)) {
           if (together.length >= MAX_TOGETHER || call.name !== "bash" || answered.has(call.id)) continue;
           const other = decide("bash", call.input).verdict;
-          if (other.action !== "ask" || other.kind !== verdict.kind) continue;
-          if (other.kind === "internet" && (other.publish || other.rules.length === 0)) continue;
-          if (other.kind === "command") together.push({ toolCallId: call.id, command: other.command, rules: [], grant: other.grant });
-          else if (other.kind === "internet") together.push({ toolCallId: call.id, command: other.command, rules: other.rules });
+          if (other.action === "ask" && other.kind === "command" && !other.judge) together.push({ toolCallId: call.id, command: other.command });
         }
       }
-      const also = together.length === 0 ? {} : { also: together.map((call) => call.command) };
       let ask: PermissionAsk;
-      if (verdict.kind === "command") ask = { ...asking, kind: "command", command: verdict.command, ...also, ...(together.length === 0 ? {} : { choices: ["once", "session", "each", "deny"] as PermissionChoice[] }) };
-      else if (verdict.kind === "folder") {
+      if (verdict.kind === "command") {
+        ask = { ...asking, kind: "command", command: verdict.command, ...(verdict.judge ? { unsure: true } : {}), ...(together.length === 0 ? {} : { also: together.map((call) => call.command), choices: ["once", "each", "deny"] as PermissionChoice[] }) };
+      } else if (verdict.kind === "logins") {
+        ask = { ...asking, kind: "logins", command: verdict.command, choices: ["once", "deny"] };
+      } else {
         // A change cannot be allowed by adding the folder for reading only, so that answer is offered for reads alone.
         ask = { ...asking, kind: "folder", path: verdict.path, folder: verdict.folder, choices: verdict.write ? ["folder", "deny"] : ["folder", "folder-read", "deny"] };
-      } else {
-        // An answer can be saved only when there is something to save, and never for a command that sends things out.
-        const choices: PermissionChoice[] = verdict.publish || verdict.rules.length === 0 ? ["once", "deny"] : together.length > 0 ? ["once", "project", "all", "each", "deny"] : ["once", "project", "all", "deny"];
-        // What "always" saves is every listed command's own rule: the server saves `rules` before it passes the answer on.
-        const rules = [...new Set([...verdict.rules, ...together.flatMap((call) => call.rules)])];
-        ask = { ...asking, kind: "internet", command: verdict.command, publish: verdict.publish, names: verdict.names, rules, ...also, choices };
       }
       const choices = ask.choices ?? DEFAULT_CHOICES;
       const answer = await ctx.ui.select(encodeAsk(ask), [...choices], ctx.signal ? { signal: ctx.signal } : {});
@@ -229,26 +241,15 @@ export function createGate(options: GateOptions = {}): (event: GateEvent, ctx: G
         return await gate(event, ctx);
       }
       alone.delete(event.toolCallId);
-      if (offered === "once") {
+      if (offered === "once" && verdict.kind !== "folder") {
         forAll("once");
-        return run("once");
-      }
-      if (offered === "session" && "grant" in verdict) {
-        grants.add(verdict.grant);
-        for (const call of together) if (call.grant !== undefined) grants.add(call.grant);
-        forAll("session");
-        return run("session");
-      }
-      // Saved by the server before it passed the answer on; the next call reads it from the settings file.
-      if (offered === "project" || offered === "all") {
-        forAll(offered);
-        return run(offered);
+        return verdict.kind === "logins" ? run("logins", true) : run("once");
       }
       if ((offered === "folder" || offered === "folder-read") && verdict.kind === "folder") {
         // The server added the folder before it passed the answer on. Nothing is taken on trust: the call is
         // checked again against the list as it now is, and runs only if the policy now allows it outright.
         const again = decide().verdict;
-        if (again.action === "allow" && again.auto === undefined) return run(offered);
+        if (again.action === "allow" && !again.approved) return run(offered);
         report("blocked");
         return { block: true, reason: again.action === "block" ? again.reason : `The user allowed ${verdict.folder}, but Pi Desk could not add it to this conversation, so the call was not run. Tell the user; do not retry with another spelling of the path.` };
       }
@@ -301,7 +302,11 @@ export default function permissionGate(pi: ExtensionAPI): void {
   registerModelFallback(pi);
   // Proof of life for the app, sent only after the handler above is registered.
   // Only in RPC mode, where Pi Desk reads it; anywhere else it would be a stray line in a status bar.
-  pi.on("session_start", (_event, ctx) => {
-    if (ctx.mode === "rpc") ctx.ui.setStatus(GATE_STATUS_KEY, GATE_READY);
+  pi.on("session_start", async (_event, ctx) => {
+    if (ctx.mode !== "rpc") return;
+    ctx.ui.setStatus(GATE_STATUS_KEY, GATE_READY);
+    // Which decision model "auto" mode would ask, or that there is none: the app offers the mode only with one.
+    const model = await findJudge(ctx.modelRegistry as unknown as JudgeRegistry);
+    ctx.ui.setStatus(JUDGE_STATUS_KEY, encodeJudge(model === null ? null : judgeName(model)));
   });
 }

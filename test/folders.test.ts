@@ -126,41 +126,41 @@ describe("what the policy allows once a folder is added", () => {
   const none = new Set<string>();
 
   it("reads and changes files there without asking, exactly as in the project", () => {
-    expect(evaluate("read", { path: join(other, "lib.ts") }, env(), none)).toEqual({ action: "allow", standing: false, path: join(other, "lib.ts") });
-    expect(evaluate("grep", { pattern: "x", path: other }, env(), none)).toMatchObject({ action: "allow" });
-    expect(evaluate("edit", { path: join(other, "lib.ts"), edits: [] }, env(), none)).toEqual({ action: "allow", standing: false, path: join(other, "lib.ts") });
-    expect(evaluate("write", { path: join(other, "new.md"), content: "x" }, env(), none)).toMatchObject({ action: "allow" });
+    expect(evaluate("read", { path: join(other, "lib.ts") }, env())).toEqual({ action: "allow", path: join(other, "lib.ts") });
+    expect(evaluate("grep", { pattern: "x", path: other }, env())).toMatchObject({ action: "allow" });
+    expect(evaluate("edit", { path: join(other, "lib.ts"), edits: [] }, env())).toEqual({ action: "allow", path: join(other, "lib.ts") });
+    expect(evaluate("write", { path: join(other, "new.md"), content: "x" }, env())).toMatchObject({ action: "allow" });
   });
 
   it("still blocks everywhere else, and tells Pi the user can link a folder to the project", () => {
-    const blocked = evaluate("read", { path: join(home, ".ssh", "id") }, env(), none);
+    const blocked = evaluate("read", { path: join(home, ".ssh", "id") }, env());
     expect(blocked).toMatchObject({ action: "block" });
     const reason = (blocked as { reason: string }).reason;
     expect(reason).toContain(other);
     expect(reason).toContain("Link a folder…");
-    expect(evaluate("read", { path: join(other, "..", "..", ".ssh", "id") }, env(), none)).toMatchObject({ action: "block" });
+    expect(evaluate("read", { path: join(other, "..", "..", ".ssh", "id") }, env())).toMatchObject({ action: "block" });
   });
 
   it("blocks the same path when the folder is not added", () => {
-    expect(evaluate("read", { path: join(other, "lib.ts") }, { cwd: project, home }, none)).toMatchObject({ action: "block" });
+    expect(evaluate("read", { path: join(other, "lib.ts") }, { cwd: project, home })).toMatchObject({ action: "block" });
   });
 
   it("judges a link inside an added folder by where it leads", () => {
     symlinkSync(join(home, ".ssh"), join(other, "keys"));
-    expect(evaluate("read", { path: join(other, "keys", "id") }, env(), none)).toMatchObject({ action: "block" });
+    expect(evaluate("read", { path: join(other, "keys", "id") }, env())).toMatchObject({ action: "block" });
   });
 
   it("never lets a file tool touch the list itself, even when the folder holding it was added", () => {
     writeFolderList(listFile, "s1", [other]);
     const wide = { cwd: project, home, folders: [other, dirname(listFile)], sealed: [dirname(listFile)] };
-    expect(evaluate("read", { path: listFile }, wide, none)).toMatchObject({ action: "block" });
-    expect(evaluate("write", { path: listFile, content: "{}" }, wide, new Set(["change"]))).toMatchObject({ action: "block" });
-    expect(evaluate("write", { path: join(dirname(listFile), "folders.json.next"), content: "{}" }, wide, new Set(["change"]))).toMatchObject({ action: "block" });
+    expect(evaluate("read", { path: listFile }, wide)).toMatchObject({ action: "block" });
+    expect(evaluate("write", { path: listFile, content: "{}" }, wide)).toMatchObject({ action: "block" });
+    expect(evaluate("write", { path: join(dirname(listFile), "folders.json.next"), content: "{}" }, wide)).toMatchObject({ action: "block" });
   });
 
   it("keeps relative paths in the project folder", () => {
-    expect(evaluate("read", { path: "src/a.ts" }, env(), none)).toMatchObject({ action: "allow", path: join(project, "src", "a.ts") });
-    expect(evaluate("read", { path: "lib.ts" }, env(), none)).toMatchObject({ action: "allow", path: join(project, "lib.ts") });
+    expect(evaluate("read", { path: "src/a.ts" }, env())).toMatchObject({ action: "allow", path: join(project, "src", "a.ts") });
+    expect(evaluate("read", { path: "lib.ts" }, env())).toMatchObject({ action: "allow", path: join(project, "lib.ts") });
   });
 });
 

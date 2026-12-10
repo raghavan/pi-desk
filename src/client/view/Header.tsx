@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { describeRule } from "../../pi-extension/internet.ts";
 import { folderName, parsePromptNotes } from "../../shared/folders.ts";
 import type { HubState, ThreadInfo } from "../../shared/hub.ts";
-import type { PermissionMode, RuleScope } from "../../shared/permission-wire.ts";
+import type { PermissionMode } from "../../shared/permission-wire.ts";
 import type { PermissionSetup } from "../../shared/state/app-state.ts";
 import type { ModelsAnswer, SessionSummary } from "../../shared/queries.ts";
 import { parseViewing } from "../../shared/viewing.ts";
@@ -13,7 +12,7 @@ import { groupModels, relativeTime, sessionTitle, usageSummary } from "../view-m
 import { folderLabel, tildePath } from "../view-model/hub.ts";
 import { plural } from "../view-model/tool-card.ts";
 
-type Open = "project" | "model" | null;
+type Open = "project" | "mode" | "model" | null;
 
 /**
  * The folders of a conversation that is not in a hub: Pi's working folder,
@@ -305,8 +304,10 @@ const USAGE_SHOWN_FROM = 80;
  * project's name is a label for the folder Pi works in, and its panel says
  * only what Pi may read. A conversation with no working folder has nothing to
  * label, so its panel also lists the folders added to it and the way to add
- * one. The model's panel has the models, how much it thinks, and when Pi asks
- * before it acts. How full the context is shows only when it is nearly full.
+ * one. Beside the folders, two chips say when Pi asks before a command and
+ * whether commands run without your logins: always in sight, like where Pi
+ * may work. The model's panel has the models and how much it thinks. How
+ * full the context is shows only when it is nearly full.
  */
 export function ComposerSettings({ ui, connection, busy, chrome }: { ui: UiState; connection: Connection; busy: boolean; chrome?: HeaderChrome | undefined }) {
   const app = ui.app;
@@ -337,6 +338,7 @@ export function ComposerSettings({ ui, connection, busy, chrome }: { ui: UiState
           <AddFolder dialog={dialog} connection={connection} />
         </span>
       )}
+      <PermissionChips setup={app.permissionSetup} connection={connection} open={open === "mode"} onToggle={() => setOpen(open === "mode" ? null : "mode")} onClose={() => setOpen(null)} />
       <span className="spacer" />
       {usage.percent !== null && usage.percent >= USAGE_SHOWN_FROM && (
         <span className="usage usage-high" title={usage.detail}>
@@ -346,7 +348,7 @@ export function ComposerSettings({ ui, connection, busy, chrome }: { ui: UiState
       {model && (
         <Dropdown
           label={model.name}
-          title={`${model.provider}/${model.id} — choose the model, how much it thinks, and when Pi asks`}
+          title={`${model.provider}/${model.id} — choose the model and how much it thinks`}
           className="model"
           plain
           align="right"
@@ -356,7 +358,6 @@ export function ComposerSettings({ ui, connection, busy, chrome }: { ui: UiState
           onClose={() => setOpen(null)}
         >
           <ModelMenu connection={connection} busy={busy} thinkingLevel={thinking ?? "off"} onDone={() => setOpen(null)} />
-          <PermissionMenu setup={app.permissionSetup} connection={connection} />
           {usage.text !== "" && (
             <p className="panel-note panel-usage" title={usage.detail}>
               {usage.text}
@@ -508,70 +509,99 @@ function ModelMenu({ connection, busy, thinkingLevel, onDone }: { connection: Co
   );
 }
 
-const MODES: ReadonlyArray<{ mode: PermissionMode; name: string; what: string }> = [
-  { mode: "ask", name: "Every command", what: "Each command waits for your answer." },
-  {
-    mode: "auto-local",
-    name: "Internet commands only",
-    what: "Other commands run without asking, with the internet off.",
-  },
+const MODES: ReadonlyArray<{ mode: PermissionMode; chip: string; name: string; what: string }> = [
+  { mode: "ask", chip: "ask", name: "Ask", what: "Each command waits for your answer." },
+  { mode: "auto", chip: "auto", name: "Auto", what: "A command that fits what you asked for runs. The rest wait for you." },
+  { mode: "all", chip: "approve all", name: "Approve all", what: "No command waits for you." },
 ];
 
 /**
- * When Pi asks before it acts, and what was saved. Reading and changing files
- * in the thread's folders is never asked about, so the choice is about
- * commands. It can be changed while Pi is working: the gate reads it before
- * every tool call.
+ * When Pi asks before a command, and whether commands run without your
+ * logins: two chips beside the folders, for this thread. Reading and changing
+ * files in the thread's folders is never asked about, so both are about
+ * commands. They can be changed while Pi is working: the gate reads them
+ * before every tool call.
  */
-function PermissionMenu({ setup, connection }: { setup: PermissionSetup; connection: Connection }) {
-  const saved: Array<{ scope: RuleScope; rule: string }> = [
-    ...setup.projectRules.map((rule) => ({ scope: "project" as const, rule })),
-    ...setup.globalRules.map((rule) => ({ scope: "all" as const, rule })),
-  ];
+function PermissionChips({ setup, connection, open, onToggle, onClose }: { setup: PermissionSetup; connection: Connection; open: boolean; onToggle: () => void; onClose: () => void }) {
+  const current = MODES.find(({ mode }) => mode === setup.mode) ?? (MODES[0] as (typeof MODES)[number]);
+  const noJudge = setup.judge === undefined;
   return (
-    <div className="panel-section" role="group" aria-label="Pi asks before">
-      <p className="panel-heading">Pi asks before</p>
-      {MODES.map(({ mode, name, what }) => (
-        <button
-          key={mode}
-          type="button"
-          className={`panel-row panel-wrap${setup.mode === mode ? " current" : ""}`}
-          aria-pressed={setup.mode === mode}
-          disabled={setup.mode === mode || (mode === "auto-local" && !setup.autoAvailable)}
-          title={mode === "auto-local" && !setup.autoAvailable ? "This needs macOS's sandbox, which is not available here." : undefined}
-          onClick={() => connection.setPermissionMode(mode)}
-        >
-          <span className="panel-main">
-            {name}
-            {setup.mode === mode ? <span className="panel-sub"> · current</span> : null}
+    <span className="permission-chips">
+      <Dropdown
+        label=""
+        content={
+          <span className={`folder-chip mode-chip${setup.mode === "all" ? " mode-all" : ""}`}>
+            <span className="folder-chip-name">{current.chip}</span>
+            <span className="mode-caret" aria-hidden="true">
+              ▾
+            </span>
           </span>
-          <span className="panel-sub">{what}</span>
-        </button>
-      ))}
-      {setup.autoAvailable && setup.defaultMode !== setup.mode && (
-        <button type="button" className="panel-row panel-default" onClick={() => connection.setPermissionMode(setup.mode, true)}>
-          Start new projects this way too
-        </button>
-      )}
-      {saved.length > 0 && (
-        <>
-          <p className="panel-heading">Always allowed to use the internet</p>
-          <div className="panel-list">
-            {saved.map(({ scope, rule }) => (
-              <div key={`${scope}:${rule}`} className="rule-row">
-                <code className="rule-text" title={describeRule(rule)}>
-                  {describeRule(rule)}
-                </code>
-                <span className="panel-sub">{scope === "project" ? "this project" : "all projects"}</span>
-                <button type="button" className="folder-remove" aria-label={`Stop always allowing ${describeRule(rule)}`} title="Stop always allowing this" onClick={() => connection.removePermissionRule(scope, rule)}>
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-    </div>
+        }
+        title={`Pi asks before a command: ${current.name}. ${current.what} Click to change it for this thread.`}
+        className="mode"
+        plain
+        up
+        open={open}
+        onToggle={onToggle}
+        onClose={onClose}
+      >
+        <div className="panel-section" role="group" aria-label="Pi asks before a command">
+          <p className="panel-heading">Pi asks before a command</p>
+          {MODES.map(({ mode, name, what }) => {
+            const unavailable = mode === "auto" && noJudge;
+            return (
+              <button
+                key={mode}
+                type="button"
+                className={`panel-row panel-wrap${setup.mode === mode ? " current" : ""}`}
+                aria-pressed={setup.mode === mode}
+                disabled={setup.mode === mode || unavailable}
+                onClick={() => {
+                  connection.setPermissionMode(mode);
+                  onClose();
+                }}
+              >
+                <span className="panel-main">
+                  {name}
+                  {setup.mode === mode ? <span className="panel-sub"> · current</span> : null}
+                </span>
+                <span className="panel-sub">{unavailable ? "Needs a decision model, and Pi can reach none. See the README." : mode === "auto" && setup.judge !== undefined ? `${what} Asks ${setup.judge}.` : what}</span>
+              </button>
+            );
+          })}
+          {!setup.projectDefault && (
+            <button
+              type="button"
+              className="panel-row panel-default"
+              onClick={() => {
+                connection.setPermissionDefault();
+                onClose();
+              }}
+            >
+              Start new threads of this project this way
+            </button>
+          )}
+        </div>
+      </Dropdown>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={setup.readOnly}
+        className={`folder-chip mode-chip net-chip${setup.readOnly ? "" : " mode-off"}`}
+        disabled={!setup.readOnlyAvailable}
+        title={
+          !setup.readOnlyAvailable
+            ? "Read-only internet needs macOS's sandbox, which is not available here. Commands run with your logins."
+            : setup.readOnly
+              ? "On: commands run without your logins (keys, tokens, the keychain), so they can fetch but not publish. Click to switch it off for this thread."
+              : "Off: commands run with your logins. Click to switch it on for this thread."
+        }
+        onClick={() => connection.setReadOnlyInternet(!setup.readOnly)}
+      >
+        <span className={`folder-dot${setup.readOnly ? "" : " off"}`} aria-hidden="true" />
+        <span className="folder-chip-name">read-only internet</span>
+      </button>
+    </span>
   );
 }
 

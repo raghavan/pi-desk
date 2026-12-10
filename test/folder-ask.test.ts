@@ -53,34 +53,34 @@ describe("what the policy offers for a path outside", () => {
 
   it("offers the Git repository the path is in, for a change and for a read", () => {
     const file = join(repo, "src", "server", "web-server.ts");
-    expect(evaluate("edit", { path: file, edits: [] }, env(), none)).toEqual({ action: "ask", kind: "folder", path: file, folder: repo, write: true });
-    expect(evaluate("read", { path: file }, env(), none)).toEqual({ action: "ask", kind: "folder", path: file, folder: repo, write: false });
+    expect(evaluate("edit", { path: file, edits: [] }, env())).toEqual({ action: "ask", kind: "folder", path: file, folder: repo, write: true });
+    expect(evaluate("read", { path: file }, env())).toEqual({ action: "ask", kind: "folder", path: file, folder: repo, write: false });
     // A file that does not exist yet: the repository still holds it.
-    expect(evaluate("write", { path: join(repo, "src", "new", "x.ts"), content: "" }, env(), none)).toMatchObject({ action: "ask", folder: repo });
+    expect(evaluate("write", { path: join(repo, "src", "new", "x.ts"), content: "" }, env())).toMatchObject({ action: "ask", folder: repo });
   });
 
   it("offers the nearest folder when the path is in no repository", () => {
-    expect(evaluate("read", { path: join(plain, "todo.md") }, env(), none)).toMatchObject({ action: "ask", folder: plain });
-    expect(evaluate("ls", { path: plain }, env(), none)).toMatchObject({ action: "ask", folder: plain });
+    expect(evaluate("read", { path: join(plain, "todo.md") }, env())).toMatchObject({ action: "ask", folder: plain });
+    expect(evaluate("ls", { path: plain }, env())).toMatchObject({ action: "ask", folder: plain });
   });
 
   it("offers nothing, and refuses as before, where the folder could not be added or the place holds secrets", () => {
     for (const path of [join(home, "loose.txt"), join(home, ".ssh", "id"), listFile, "/"]) {
-      expect(evaluate("read", { path }, env(), none), path).toMatchObject({ action: "block" });
+      expect(evaluate("read", { path }, env()), path).toMatchObject({ action: "block" });
     }
   });
 
   it("refuses a search pattern that could leave, instead of asking about the folder first", () => {
-    expect(evaluate("grep", { pattern: "x", path: repo, glob: "../**" }, env(), none)).toMatchObject({ action: "block" });
+    expect(evaluate("grep", { pattern: "x", path: repo, glob: "../**" }, env())).toMatchObject({ action: "block" });
   });
 
   it("asks nothing when Pi Desk cannot ask: the refusal tells Pi the user can link a folder to the project", () => {
-    const verdict = evaluate("read", { path: join(plain, "todo.md") }, env({ offerFolders: false }), none);
+    const verdict = evaluate("read", { path: join(plain, "todo.md") }, env({ offerFolders: false }));
     expect(verdict).toMatchObject({ action: "block", reason: expect.stringContaining("Link a folder…") });
   });
 
   it("still refuses a change in a folder added for reading only, without asking", () => {
-    expect(evaluate("edit", { path: join(plain, "todo.md"), edits: [] }, env({ folders: [plain], readOnly: [plain] }), none)).toMatchObject({ action: "block" });
+    expect(evaluate("edit", { path: join(plain, "todo.md"), edits: [] }, env({ folders: [plain], readOnly: [plain] }))).toMatchObject({ action: "block" });
   });
 });
 

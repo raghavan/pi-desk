@@ -107,7 +107,7 @@ if (single) {
     folderDialog: hasParent(),
     foldersFile: join(foldersDir, "folders.json"),
     onFolders: (folders) => only.setFolders(folders),
-    // The permission mode and the saved "always allow" answers. The recording has no gate to read them.
+    // The permission settings. The recording has no gate to read them.
     ...(values.demo ? {} : { permissionsFile }),
     launch: (resumeSessionFile) =>
       values.demo ? buildDemoLaunch() : buildPiLaunch({ ephemeral: values.ephemeral, continueLast: !values.new, ...modelOption(), ...(resumeSessionFile !== undefined ? { resumeSessionFile } : {}) }),
@@ -116,6 +116,8 @@ if (single) {
   const makeHost = (spec: HostSpec): AgentHost =>
     new AgentHost({
       projectDir: spec.projectDir,
+      // The mode and "read-only internet" are the thread's own.
+      threadKey: spec.threadId,
       threadTool: spec.threadTool,
       blobs,
       noFolder: spec.noFolder,

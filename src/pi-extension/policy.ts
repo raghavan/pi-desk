@@ -1,7 +1,7 @@
 /**
  * The permission policy: given a tool call, decide whether it runs, is
  * refused, or needs the user's answer. No Pi types, no UI — a function from
- * (tool, arguments, project folder, standing grants) to a verdict, so the
+ * (tool, arguments, the thread's folders and settings) to a verdict, so the
  * whole policy can be tested without Pi or a model.
  *
  * The rules
@@ -20,32 +20,29 @@
  *      places that hold secrets (`secrets.ts`) and Pi Desk's own sealed
  *      folders. The folders of the thread stay what they were for everything
  *      else: where Pi works, and the only places it may change.
- *  4. Running a command (`bash`) needs the user's permission, unless a
- *     standing grant from this session covers it.
+ *  4. Running a command (`bash`) is decided by the thread's mode (`env.mode`):
+ *     "ask" puts every command to the user; "auto" does too, but tells the
+ *     gate to ask a decision model first (`judge.ts`), and only what that
+ *     does not vouch for reaches the user; "all" runs every command.
+ *  5. With "read-only internet" on (`env.withoutLogins`), a command runs without
+ *     the user's logins (`sandbox.ts`). One that asks for them (the marker in
+ *     front of it) is put to the user in every mode, "all" included: the
+ *     mode says when Pi asks about commands inside that boundary, not who
+ *     may cross it.
  *
  * What rule 2 cannot do: confine `bash`. A shell command can name any file in
- * ways no parser of ours would catch, so `bash` is never auto-approved by
- * shape — the user sees the whole command and answers.
- *
- * "Ask before the internet only" mode (`env.auto`) replaces rule 4 with a
- * different line: what stays on this Mac runs without asking, what reaches the
- * internet is asked about.
- *  4b. A command that does not look like it needs the internet runs without
- *      asking, with the internet switched off (`sandbox.ts`). The sandbox, not
- *      the reading of the command, is what keeps it local. So does an internet
- *      command that can do its work here: `npx` of a program installed in the
- *      project, `curl localhost`, anything told `--offline`.
- *  4c. A command that does look like it needs the internet (`internet.ts`), or
- *      that asks for it, is put to the user, unless an answer they saved
- *      covers it. It then runs as it would have before, with the internet.
+ * ways no parser of ours would catch, so nothing here reads a command to
+ * decide whether it is safe. The only thing read from its text is the marker
+ * of rule 5, which the model writes to ask for more, never for less.
  */
 import { accessSync, existsSync, lstatSync, statSync, realpathSync as realpathAsWritten } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyCommand, coveredBySaved } from "./internet.ts";
 import { checkFolder } from "./folder-list.ts";
+import { asksForLogins } from "./sandbox.ts";
 import { containsSecrets, secretReason } from "./secrets.ts";
+import type { PermissionMode } from "../shared/permission-wire.ts";
 import { THREAD_TOOLS } from "../shared/thread-tool-wire.ts";
 import { isRecord } from "../shared/is-record.ts";
 
@@ -93,29 +90,20 @@ export const KB_TOOLS: readonly string[] = ["kb_search", "kb_read"];
  */
 export const DESK_TOOLS: readonly string[] = ["set_intent"];
 
-/** A standing permission for the rest of the session. */
-export type Grant =
-  /** One exact shell command, character for character. */
-  `command:${string}`;
-
 export type Verdict =
   | {
       action: "allow";
       /** The checked absolute path; the tool must be run on exactly this. */
       path?: string;
-      /** True when a standing grant, not the nature of the call, is why it may run. */
-      standing: boolean;
       /** A read outside the thread's folders, allowed because "read anywhere" is on. */
       outside?: true;
-      /**
-       * Set in "ask before the internet only" mode, where the mode is why the call may run:
-       * `local` a command to run with the internet off, `saved` an internet command the user said to always allow.
-       */
-      auto?: "local" | "saved";
+      /** A command that runs because the mode is "all". */
+      approved?: true;
     }
-  | { action: "ask"; kind: "command"; grant: Grant; command: string }
-  /** `publish`, `names`, `rules`: see `Reach` in `internet.ts`. No answer to this becomes a session grant. */
-  | { action: "ask"; kind: "internet"; command: string; publish: boolean; names: string[]; rules: string[] }
+  /** `judge`: the mode is "auto", so a decision model is asked before the user is. */
+  | { action: "ask"; kind: "command"; command: string; judge: boolean }
+  /** The command asked for the user's logins while "read-only internet" is on. Asked in every mode. */
+  | { action: "ask"; kind: "logins"; command: string }
   /** `path` (where it really is) is outside the conversation's folders; `folder` is the folder to offer, which holds it. `write`: the call changes a file. */
   | { action: "ask"; kind: "folder"; path: string; folder: string; write: boolean }
   | { action: "block"; reason: string };
@@ -133,15 +121,17 @@ export interface PolicyEnv {
   sealed?: readonly string[];
   /** "Read anywhere" is on: the reading tools may leave the thread's folders, except for places that hold secrets. */
   readAnywhere?: boolean;
-  /** Present when "ask before the internet only" is on. `saved`: the internet commands the user said to always allow. */
-  auto?: { saved: ReadonlySet<string> };
+  /** When Pi asks before a command. Absent: "ask". */
+  mode?: PermissionMode;
+  /** "Read-only internet" is on, and can be honoured here: commands run without the user's logins. */
+  withoutLogins?: boolean;
   /** The user can be asked to add a folder (see rule 2). Without it a path outside is refused without asking. */
   offerFolders?: boolean;
 }
 
-export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grants: ReadonlySet<string>): Verdict {
+export function evaluate(toolName: string, input: unknown, env: PolicyEnv): Verdict {
   // Thread tools use the owning host's bounded RPC bridge; start_thread asks once in execute().
-  if (KB_TOOLS.includes(toolName) || DESK_TOOLS.includes(toolName) || (THREAD_TOOLS as readonly string[]).includes(toolName)) return { action: "allow", standing: false };
+  if (KB_TOOLS.includes(toolName) || DESK_TOOLS.includes(toolName) || (THREAD_TOOLS as readonly string[]).includes(toolName)) return { action: "allow" };
   const rule = Object.hasOwn(TOOL_RULES, toolName) ? TOOL_RULES[toolName] : undefined;
   if (!rule) return block(`The "${toolName}" tool is not enabled. Tools that may run: ${ALLOWED_TOOLS.join(", ")}.`);
   const args = isRecord(input) ? input : {};
@@ -190,37 +180,22 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv, grant
 
   switch (rule.class) {
     case "read":
-      return { action: "allow", standing: false, ...(path === undefined ? {} : { path }), ...(outside ? { outside: true as const } : {}) };
+      return { action: "allow", ...(path === undefined ? {} : { path }), ...(outside ? { outside: true as const } : {}) };
     case "change": {
       if (path === undefined) return block(`The "${toolName}" tool needs a path.`);
       const closed = readOnlyRoot(path, env);
       if (closed !== null) {
         return block(`"${path}" is in ${closed}, which the user added to this conversation for reading only. The user was not asked; do not retry with another spelling of the path, and do not make the change with a shell command instead. If the work needs a change there, tell the user: they can allow changes to that folder in Pi Desk.`);
       }
-      return { action: "allow", standing: false, path };
+      return { action: "allow", path };
     }
     case "command": {
       const command = args["command"];
       if (typeof command !== "string" || command.trim() === "") return block("The command is empty.");
-      if (env.auto) {
-        const reach = classifyCommand(command, { hasBin: (name) => hasLocalBin(name, env.cwd) });
-        if (!reach.internet) return { action: "allow", standing: false, auto: "local" };
-        if (coveredBySaved(command, env.auto.saved)) return { action: "allow", standing: false, auto: "saved" };
-        return { action: "ask", kind: "internet", command, publish: reach.publish, names: reach.names, rules: reach.rules };
-      }
-      const grant: Grant = `command:${command}`;
-      return grants.has(grant) ? { action: "allow", standing: true } : { action: "ask", kind: "command", grant, command };
+      if (env.withoutLogins && asksForLogins(command)) return { action: "ask", kind: "logins", command };
+      if (env.mode === "all") return { action: "allow", approved: true };
+      return { action: "ask", kind: "command", command, judge: env.mode === "auto" };
     }
-  }
-}
-
-/** Is `name` a program installed in the project: in `node_modules/.bin` of the working folder or of a folder above it? */
-function hasLocalBin(name: string, cwd: string): boolean {
-  for (let dir = cwd; ; ) {
-    if (existsSync(join(dir, "node_modules", ".bin", name))) return true;
-    const parent = dirname(dir);
-    if (parent === dir) return false;
-    dir = parent;
   }
 }
 

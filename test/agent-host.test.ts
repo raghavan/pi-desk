@@ -385,9 +385,9 @@ describe("AgentHost", () => {
       await host.start();
       children[0]!.emitRecord(ask("d1", bashAsk));
       await until(() => host.getState().permissions.length === 1);
-      host.answerPermission("d1", "session");
+      host.answerPermission("d1", "once");
       await until(() => responses(children[0]!).length === 1);
-      expect(responses(children[0]!)).toEqual([{ type: "extension_ui_response", id: "d1", value: "session" }]);
+      expect(responses(children[0]!)).toEqual([{ type: "extension_ui_response", id: "d1", value: "once" }]);
       expect(host.getState().permissions).toEqual([]);
     });
 
@@ -454,12 +454,12 @@ describe("AgentHost", () => {
         id: "s1",
         method: "setStatus",
         statusKey: "pi-desk/decision",
-        statusText: 'pi-desk/decision/1 {"toolCallId":"c1","decision":"standing"}',
+        statusText: 'pi-desk/decision/1 {"toolCallId":"c1","decision":"auto"}',
       });
       children[0]!.emitRecord({ type: "extension_ui_request", id: "s2", method: "setStatus", statusKey: "pi-desk/decision", statusText: "garbage" });
       children[0]!.emitRecord({ type: "extension_ui_request", id: "s3", method: "setStatus", statusKey: "other", statusText: "x" });
       await until(() => host.getState().tools["c1"]?.permission !== undefined);
-      expect(host.getState().tools["c1"]).toMatchObject({ status: "running", permission: "standing" });
+      expect(host.getState().tools["c1"]).toMatchObject({ status: "running", permission: "auto" });
     });
   });
 });

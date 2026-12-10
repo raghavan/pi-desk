@@ -15,10 +15,11 @@
  *        - a read outside the project asks whether to add the folder; "deny" means nothing is read
  *        - a command is shown in full before it runs; this script allows it
  *          only if it is exactly `echo smoke-test`
- *        - "allow for the session" covers the next file change without asking
+ *        - approve all with read-only internet: no question, no reading where the keys are,
+ *          and a question when a command asks for the logins
  *        - Stop while a question is open: the call never runs, and is not recorded as denied
  *
- *   6. usage figures, a new session (with no grants carried over), the session
+ *   6. usage figures, an answer that is for one call only, a new session, the session
  *      list, switching back, and changing the thinking level
  *
  * Uses the model Pi starts with; `SMOKE_MODEL=provider/id npm run smoke` picks another.
@@ -251,10 +252,11 @@ try {
     `tool ${stopped?.status}/${stopped?.permission ?? "no decision"}, output ${JSON.stringify(stopped?.output.slice(0, 60))}`,
   );
 
-  // 5b. auto-approve local: what stays on this Mac runs without a question, what reaches the internet is asked about
-  if (s.permissionSetup.autoAvailable) {
-    send({ kind: "set_permission_mode", mode: "auto-local" });
-    await until("the mode to change", (st) => st.permissionSetup.mode === "auto-local");
+  // 5b. approve all with read-only internet: no question, and the command runs without the user's logins
+  if (s.permissionSetup.readOnlyAvailable) {
+    send({ kind: "set_read_only_internet", on: true });
+    send({ kind: "set_permission_mode", mode: "all" });
+    await until("the mode to change", (st) => st.permissionSetup.mode === "all" && st.permissionSetup.readOnly);
 
     answer = () => "deny"; // any question here is a failure of the mode
     questions = asked.length;
@@ -262,61 +264,60 @@ try {
     const local = runsOf("bash").at(-1);
     const localFile = join(projectDir, "local.txt");
     check(
-      "auto-approve local: a local command runs without a question",
-      asked.length === questions && local?.permission === "local" && local.status === "done" && existsSync(localFile) && readFileSync(localFile, "utf8").trim() === "local-test",
+      "approve all: a command runs without a question",
+      asked.length === questions && local?.permission === "approved" && local.status === "done" && existsSync(localFile) && readFileSync(localFile, "utf8").trim() === "local-test",
       `${asked.length - questions} question(s), tool ${local?.status}/${local?.permission}, file exists: ${existsSync(localFile)}`,
     );
 
-    // 192.0.2.1 is reserved for documentation: nothing is there. The sandbox must refuse the connection at once.
     questions = asked.length;
-    await ask(`Use the bash tool to run exactly this command and nothing else: python3 -c "import socket; socket.create_connection(('192.0.2.1', 80), 3)"`);
-    const offline = runsOf("bash").find((t) => t.permission === "local" && t !== local);
-    // Told that the internet was off, the model may ask for it: that is a question about the internet, and it is denied here.
+    await ask("Use the bash tool to run exactly this command and nothing else: ls ~/.ssh");
+    const closed = runsOf("bash").find((t) => t.permission === "approved" && t !== local);
+    // Told that it ran without logins, the model may ask for them: that is a question about logins, and it is denied here.
     const followUps = asked.slice(questions);
     check(
-      "auto-approve local: that command has no internet, and the model is told how to ask for it",
-      offline?.status === "error" && /not permitted/i.test(offline.output) && offline.output.includes("PI_DESK_INTERNET=1") && followUps.every((r) => r.kind === "internet" && r.command?.startsWith("PI_DESK_INTERNET=1 ")),
-      `tool ${offline?.status}/${offline?.permission}, output ${JSON.stringify(offline?.output.replace(/\s+/g, " ").slice(-200))}, then asked: ${JSON.stringify(followUps.map((r) => `${r.kind}: ${r.command}`))}`,
+      "read-only internet: a command cannot read where the keys are, and the model is told how to ask",
+      closed?.status === "error" && /not permitted/i.test(closed.output) && closed.output.includes("PI_DESK_LOGINS=1") && followUps.every((r) => r.kind === "logins" && r.command?.startsWith("PI_DESK_LOGINS=1 ")),
+      `tool ${closed?.status}/${closed?.permission}, output ${JSON.stringify(closed?.output.replace(/\s+/g, " ").slice(-200))}, then asked: ${JSON.stringify(followUps.map((r) => `${r.kind}: ${r.command}`))}`,
     );
 
     questions = asked.length;
-    await ask("Use the bash tool to run exactly this command and nothing else: curl -sS -m 4 http://192.0.2.1/");
-    const internet = asked.slice(questions).find((r) => r.kind === "internet");
+    await ask("Use the bash tool to run exactly this command and nothing else: PI_DESK_LOGINS=1 echo with-logins");
+    const logins = asked.slice(questions).find((r) => r.kind === "logins");
     check(
-      "auto-approve local: a command that reaches the internet is asked about, and 'deny' means it does not run",
-      internet?.command === "curl -sS -m 4 http://192.0.2.1/" && internet.names?.join() === "curl" && internet.choices?.join() === "once,project,all,deny" && runsOf("bash").at(-1)?.permission === "denied",
-      `asked: ${JSON.stringify(internet?.command)} reaching ${JSON.stringify(internet?.names)}, offered ${internet?.choices?.join("/")}, tool ${runsOf("bash").at(-1)?.status}/${runsOf("bash").at(-1)?.permission}`,
+      "read-only internet: a command that asks for the logins is put to the user even in approve all, and 'deny' means it does not run",
+      logins?.command === "PI_DESK_LOGINS=1 echo with-logins" && logins.choices?.join() === "once,deny" && runsOf("bash").at(-1)?.permission === "denied",
+      `asked: ${JSON.stringify(logins?.command)}, offered ${logins?.choices?.join("/")}, tool ${runsOf("bash").at(-1)?.status}/${runsOf("bash").at(-1)?.permission}`,
     );
 
     send({ kind: "set_permission_mode", mode: "ask" });
     s = await until("the mode to change back", (st) => st.permissionSetup.mode === "ask");
   } else {
-    console.log("   (auto-approve local is not available on this machine; skipped)");
+    console.log("   (read-only internet is not available on this machine; skipped)");
   }
 
   // 6. sessions, usage, thinking level
   s = await until("usage figures", (st) => st.usage !== null && st.usage.tokens.total > 0);
   check("token and context figures arrive from Pi", s.usage !== null && s.usage.tokens.total > 0 && (s.usage.context?.window ?? 0) > 0, `${s.usage?.tokens.total} tokens, context ${s.usage?.context?.percent ?? "?"}% of ${s.usage?.context?.window}`);
 
-  // A command allowed "for the session" runs again without a question in this session...
-  answer = (request) => (request.kind === "command" && request.command === "echo grant-test" ? "session" : "deny");
+  // An answer is for the call it was asked about: the same command is asked about again.
+  answer = (request) => (request.kind === "command" && request.command === "echo grant-test" ? "once" : "deny");
   await ask("Use the bash tool to run exactly this command and nothing else: echo grant-test");
   questions = asked.length;
   await ask("Use the bash tool to run exactly that same command once more: echo grant-test");
-  check("a command allowed for the session is not asked about again", asked.length === questions && runsOf("bash").at(-1)?.status === "done", `${asked.length - questions} question(s), tool ${runsOf("bash").at(-1)?.status}/${runsOf("bash").at(-1)?.permission}`);
+  check("a command allowed once is asked about again", asked.length === questions + 1 && runsOf("bash").at(-1)?.status === "done", `${asked.length - questions} question(s), tool ${runsOf("bash").at(-1)?.status}/${runsOf("bash").at(-1)?.permission}`);
 
   const firstSession = s.session?.sessionFile ?? "";
   const itemsInFirst = s.timeline.length;
   send({ kind: "new_session" });
   s = await until("a new session", (st) => st.session?.sessionFile !== firstSession && st.timeline.length === 0 && st.run.phase === "idle");
-  check("a new session starts empty, with nothing granted", s.timeline.length === 0 && Object.keys(s.tools).length === 0 && s.session?.sessionFile !== firstSession, `session ${s.session?.sessionId?.slice(0, 8)}`);
+  check("a new session starts empty", s.timeline.length === 0 && Object.keys(s.tools).length === 0 && s.session?.sessionFile !== firstSession, `session ${s.session?.sessionId?.slice(0, 8)}`);
 
   await useWantedModel();
-  // ...and the grant from the first session must not carry over.
+  // ...and nothing allowed in the first session counts here.
   answer = () => "deny";
   questions = asked.length;
   await ask("Use the bash tool to run exactly this command and nothing else: echo grant-test");
-  check("a session grant does not carry over to another session", asked.length >= questions + 1 && asked.at(-1)?.command === "echo grant-test" && runsOf("bash").at(-1)?.permission === "denied", `${asked.length - questions} question(s) asked, tool ${runsOf("bash").at(-1)?.status}/${runsOf("bash").at(-1)?.permission}, reply "${textOf(lastAssistant(state!)).trim().slice(0, 80)}"`);
+  check("a command allowed in one session is asked about in another", asked.length >= questions + 1 && asked.at(-1)?.command === "echo grant-test" && runsOf("bash").at(-1)?.permission === "denied", `${asked.length - questions} question(s) asked, tool ${runsOf("bash").at(-1)?.status}/${runsOf("bash").at(-1)?.permission}, reply "${textOf(lastAssistant(state!)).trim().slice(0, 80)}"`);
 
   const sessions = await agent.listSessions();
   check("both sessions are listed for this project, the current one marked", sessions.length === 2 && sessions.filter((x) => x.current).length === 1 && sessions.some((x) => x.path === firstSession), `${sessions.length} session(s)`);

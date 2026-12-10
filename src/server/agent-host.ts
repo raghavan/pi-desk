@@ -17,14 +17,14 @@ import { INTENT_STATUS_KEY, decodeIntentCall } from "../shared/intent.ts";
 import type { IntentCall } from "../shared/intent.ts";
 import { decodeThreadToolRequest } from "../shared/thread-tool-wire.ts";
 import type { ThreadToolRequest } from "../shared/thread-tool-wire.ts";
-import { DECISION_STATUS_KEY, DEFAULT_CHOICES, GATE_READY, GATE_STATUS_KEY, decodeAsk, decodeDecision } from "../shared/permission-wire.ts";
-import type { PermissionChoice, PermissionMode, RuleScope } from "../shared/permission-wire.ts";
+import { DECISION_STATUS_KEY, DEFAULT_CHOICES, GATE_READY, GATE_STATUS_KEY, JUDGE_STATUS_KEY, decodeAsk, decodeDecision, decodeJudge } from "../shared/permission-wire.ts";
+import type { PermissionChoice, PermissionMode } from "../shared/permission-wire.ts";
 import type { PiRecord, RpcExtensionUIRequest, RpcSessionState } from "../shared/pi-records.ts";
 import { PROTOCOL_VERSION } from "../shared/protocol.ts";
 import type { ServerMsg } from "../shared/protocol.ts";
 import { appReducer } from "../shared/state/app-reducer.ts";
 import { FOLDERS_FILE_ENV, MAX_FOLDERS, checkFolder, writeFolderList } from "../pi-extension/folder-list.ts";
-import { PERMISSIONS_FILE_ENV, changePermissionSettings, readPermissionSettings } from "../pi-extension/permission-settings.ts";
+import { PERMISSIONS_FILE_ENV, THREAD_ENV, changePermissionSettings, readPermissionSettings } from "../pi-extension/permission-settings.ts";
 import type { PermissionSettings, SettingsChange } from "../pi-extension/permission-settings.ts";
 import { sandboxAvailable } from "../pi-extension/sandbox.ts";
 import { formatFolderNote, formatMemoryNote, parsePromptNotes } from "../shared/folders.ts";
@@ -86,12 +86,13 @@ export interface AgentHostOptions {
    */
   memory?: () => MemoryPaths;
   /**
-   * Where the permission mode and the saved "always allow" answers are kept
-   * (see `permission-settings.ts`). The gate reads the same file. Without it
-   * every change and command is asked about, as if the mode were "ask".
+   * Where the permission settings are kept (see `permission-settings.ts`). The gate reads the same file.
+   * Without it every command is asked about, as if the mode were "ask".
    */
   permissionsFile?: string;
-  /** Can commands be run with the internet off on this machine? Default: whether macOS's sandbox is there. */
+  /** The thread this host serves: its mode and "read-only internet" are its own. Absent: the project's settings are used. */
+  threadKey?: string;
+  /** Can commands be run without the user's logins on this machine? Default: whether macOS's sandbox is there. */
   canSandbox?: boolean;
   /** What Pi is told about the thread's intent, asked before each prompt (`formatIntentNote`). Default: nothing. */
   intentNote?: () => string;
@@ -131,6 +132,8 @@ export class AgentHost {
   private generation = 0;
   /** Has the current process's permission gate announced itself? */
   private gateSeen = false;
+  /** The decision model the gate said "auto" mode would ask, as "provider/id". Null: none, or Pi has not said yet. */
+  private judge: string | null = null;
   private gateWaiters: Array<() => void> = [];
   /** The list of folders as Pi was last told it (JSON), "" if never. */
   private foldersTold = "";
@@ -154,7 +157,7 @@ export class AgentHost {
       ...(options.noFolder ? { noFolder: true } : {}),
       ...(options.folderDialog ? { folderDialog: true } : {}),
     });
-    this.state = { ...this.state, permissionSetup: this.permissionSetup(readPermissionSettings(options.permissionsFile, options.projectDir)) };
+    this.state = { ...this.state, permissionSetup: this.permissionSetup(readPermissionSettings(options.permissionsFile, options.projectDir, options.threadKey)) };
   }
 
   // ---- subscriptions ------------------------------------------------------
@@ -208,8 +211,9 @@ export class AgentHost {
         env: {
           ...launch.env,
           ...(this.options.foldersFile !== undefined ? { [FOLDERS_FILE_ENV]: this.options.foldersFile } : {}),
-          // ... and the permission mode and saved answers from this one.
+          // ... and the thread's permission settings from this one.
           ...(this.options.permissionsFile !== undefined ? { [PERMISSIONS_FILE_ENV]: this.options.permissionsFile } : {}),
+          ...(this.options.threadKey !== undefined ? { [THREAD_ENV]: this.options.threadKey } : {}),
         },
         cwd: this.options.projectDir,
         ...(this.options.spawn ? { spawn: this.options.spawn } : {}),
@@ -227,6 +231,7 @@ export class AgentHost {
     );
     this.pi = pi;
     this.gateSeen = false;
+    this.judge = null;
     pi.start();
 
     try {
@@ -518,10 +523,6 @@ export class AgentHost {
     const open = this.state.permissions.find((request) => request.requestId === requestId);
     if (!open) throw new HostError("That question is no longer open.");
     if (!(open.choices ?? DEFAULT_CHOICES).includes(choice)) throw new HostError("That is not one of the answers to this question.");
-    if (choice === "project" || choice === "all") {
-      // Saved before the gate hears the answer, so the gate's next reading of the file already has it.
-      this.changePermissions({ type: "add_rules", scope: choice, rules: open.rules ?? [] });
-    }
     if ((choice === "folder" || choice === "folder-read") && open.kind === "folder" && open.folder !== undefined) {
       // Added before the gate hears the answer: the gate checks the call again against the list it then reads.
       // If the folder cannot be added, the gate still gets the answer, finds the path outside, and refuses the call.
@@ -542,17 +543,27 @@ export class AgentHost {
     this.dispatch({ type: "notice", level, text });
   }
 
-  // ---- permission mode and saved answers --------------------------------------
+  // ---- when Pi asks, and whether commands run with the user's logins ------------
 
   /**
-   * Choose how this project asks. Allowed at any time, also while Pi is
-   * working: the gate reads the settings before every tool call. With
-   * `asDefault` it sets what a project starts with when nothing was chosen for
-   * it, and leaves this project as it is.
+   * Choose when Pi asks before a command, in this thread. Allowed at any
+   * time, also while Pi is working: the gate reads the settings before every
+   * tool call, so the choice counts from Pi's next command.
    */
-  setPermissionMode(mode: PermissionMode, asDefault = false): void {
-    if (mode === "auto-local" && !this.canSandbox()) throw new HostError("Auto-approve local needs macOS's sandbox, which is not available here.");
-    this.changePermissions(asDefault ? { type: "default_mode", mode } : { type: "mode", mode });
+  setPermissionMode(mode: PermissionMode): void {
+    if (mode === "auto" && this.judge === null) throw new HostError("Auto needs a decision model to ask, and Pi can reach none. Add a key for one (see the README), then restart the agent.");
+    this.changePermissions({ type: "mode", mode });
+  }
+
+  /** "Read-only internet" for this thread: commands run without the user's logins. Counts from Pi's next command. */
+  setReadOnlyInternet(on: boolean): void {
+    if (on && !this.canSandbox()) throw new HostError("Read-only internet needs macOS's sandbox, which is not available here.");
+    this.changePermissions({ type: "read_only", on });
+  }
+
+  /** Make this thread's mode and "read-only internet" what a new thread of the project starts with. */
+  setPermissionDefault(): void {
+    this.changePermissions({ type: "project_default" });
   }
 
   /**
@@ -563,15 +574,10 @@ export class AgentHost {
     this.changePermissions({ type: "read_anywhere", on });
   }
 
-  /** The settings may have been changed from another thread (they are shared): show them as they are now. */
+  /** The settings may have changed without this host's doing ("read anywhere" in another thread, the gate naming its decision model): show them as they are now. */
   refreshPermissions(): void {
-    const setup = this.permissionSetup(readPermissionSettings(this.options.permissionsFile, this.options.projectDir));
+    const setup = this.permissionSetup(readPermissionSettings(this.options.permissionsFile, this.options.projectDir, this.options.threadKey));
     if (JSON.stringify(setup) !== JSON.stringify(this.state.permissionSetup)) this.dispatch({ type: "permission_setup", setup });
-  }
-
-  /** Forget one saved "always allow". */
-  removePermissionRule(scope: RuleScope, rule: string): void {
-    this.changePermissions({ type: "remove_rule", scope, rule });
   }
 
   private canSandbox(): boolean {
@@ -581,15 +587,23 @@ export class AgentHost {
   /** The one place the settings change: the file first, so the state never claims what the gate would not honour. */
   private changePermissions(change: SettingsChange): void {
     if (this.options.permissionsFile === undefined) throw new HostError("This server was started without a place to keep permission settings.");
-    const settings = changePermissionSettings(this.options.permissionsFile, this.options.projectDir, change);
+    const settings = changePermissionSettings(this.options.permissionsFile, this.options.projectDir, change, this.options.threadKey);
     this.dispatch({ type: "permission_setup", setup: this.permissionSetup(settings) });
   }
 
+  /** The settings as the gate will honour them here: what cannot be honoured is shown as what happens instead. */
   private permissionSetup(settings: PermissionSettings): AppState["permissionSetup"] {
-    const autoAvailable = this.options.permissionsFile !== undefined && this.canSandbox();
-    // A mode that cannot be honoured here is shown as what the gate will actually do.
-    const honoured = (mode: PermissionMode): PermissionMode => (autoAvailable ? mode : "ask");
-    return { autoAvailable, mode: honoured(settings.mode), defaultMode: honoured(settings.defaultMode), projectRules: settings.projectRules, globalRules: settings.globalRules, ...(settings.readAnywhere ? { readAnywhere: true } : {}) };
+    const readOnlyAvailable = this.options.permissionsFile !== undefined && this.canSandbox();
+    const judge = this.judge;
+    const honoured = (mode: PermissionMode): PermissionMode => (mode === "auto" && judge === null ? "ask" : mode);
+    return {
+      mode: honoured(settings.mode),
+      readOnly: readOnlyAvailable && settings.readOnly,
+      readOnlyAvailable,
+      ...(judge === null ? {} : { judge }),
+      projectDefault: settings.mode === settings.projectMode && settings.readOnly === settings.projectReadOnly,
+      ...(settings.readAnywhere ? { readAnywhere: true } : {}),
+    };
   }
 
   // ---- folders added to the conversation -------------------------------------
@@ -800,6 +814,12 @@ export class AgentHost {
         } else if (request.statusKey === INTENT_STATUS_KEY) {
           const call = decodeIntentCall(request.statusText);
           if (call) this.options.onIntent?.(call);
+        } else if (request.statusKey === JUDGE_STATUS_KEY) {
+          const judge = decodeJudge(request.statusText);
+          if (judge !== undefined) {
+            this.judge = judge;
+            this.refreshPermissions();
+          }
         } else if (request.statusKey === DECISION_STATUS_KEY) {
           const report = decodeDecision(request.statusText);
           if (report) this.dispatch({ type: "tool_permission", toolCallId: report.toolCallId, decision: report.decision });

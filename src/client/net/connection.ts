@@ -3,7 +3,7 @@
  * Everything it learns goes into the store as an action; it renders nothing.
  */
 import { parseServerMsg } from "../../shared/protocol.ts";
-import type { PermissionChoice, PermissionMode, RuleScope } from "../../shared/permission-wire.ts";
+import type { PermissionChoice, PermissionMode } from "../../shared/permission-wire.ts";
 import type { ClientMsg } from "../../shared/protocol.ts";
 import type { AnswerFor, Query } from "../../shared/queries.ts";
 import type { Store } from "../state/store.ts";
@@ -37,10 +37,12 @@ export interface Connection {
   /** Add a folder by path (the browser form, which has no folder dialog). */
   addFolder(path: string): void;
   removeFolder(path: string): void;
-  /** Choose how this project asks; with `asDefault`, what new projects start with. */
-  setPermissionMode(mode: PermissionMode, asDefault?: boolean): void;
-  /** Forget one saved "always allow". */
-  removePermissionRule(scope: RuleScope, rule: string): void;
+  /** Choose when Pi asks before a command, in this thread. */
+  setPermissionMode(mode: PermissionMode): void;
+  /** "Read-only internet" for this thread: commands run without your logins. */
+  setReadOnlyInternet(on: boolean): void;
+  /** Make this thread's mode and "read-only internet" what new threads of the project start with. */
+  setPermissionDefault(): void;
   /**
    * Send any request (workspaces, threads, the knowledge base: see `protocol.ts`)
    * and learn how it went. Resolves on success; rejects with the server's
@@ -147,8 +149,9 @@ export function connect(store: Store<UiState, UiAction>, url = defaultUrl()): Co
     chooseFolder: () => void send({ kind: "choose_folder" }),
     addFolder: (path) => void send({ kind: "add_folder", path }),
     removeFolder: (path) => void send({ kind: "remove_folder", path }),
-    setPermissionMode: (mode, asDefault) => void send(asDefault ? { kind: "set_permission_mode", mode, asDefault: true } : { kind: "set_permission_mode", mode }),
-    removePermissionRule: (scope, rule) => void send({ kind: "remove_permission_rule", scope, rule }),
+    setPermissionMode: (mode) => void send({ kind: "set_permission_mode", mode }),
+    setReadOnlyInternet: (on) => void send({ kind: "set_read_only_internet", on }),
+    setPermissionDefault: () => void send({ kind: "set_permission_default" }),
     call: (body) =>
       new Promise<void>((resolve, reject) => {
         const reqId = send(body);

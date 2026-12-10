@@ -4413,3 +4413,70 @@ button.intent-chip:focus-visible {
   align-items: baseline;
   font-size: 12.5px;
 }
+
+/* When Pi asks before a command, and "read-only internet": two chips beside the folders, in the same dress. */
+.permission-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: none;
+  padding-left: 0.6rem;
+  border-left: 1px solid var(--border);
+}
+
+.composer-settings .mode {
+  display: inline-flex;
+  max-width: none;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+
+.mode-chip {
+  gap: 0.35rem;
+  padding: 0.05rem 0.5rem;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mode-caret {
+  color: var(--muted);
+}
+
+.composer-settings .mode:hover .mode-chip,
+.composer-settings .mode[aria-expanded="true"] .mode-chip,
+.net-chip:hover:not(:disabled) {
+  border-color: var(--faint);
+}
+
+.net-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.net-chip:disabled {
+  cursor: default;
+}
+
+/* Approve all: nothing waits for you, so the chip says it in the warning colour. */
+.mode-all {
+  border-color: var(--warn);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.mode-all .mode-caret {
+  color: var(--warn);
+}
+
+/* Read-only internet off: commands run with your logins. */
+.folder-dot.off {
+  border: 1px solid var(--muted);
+  background: none;
+}
+
+.mode-off .folder-chip-name {
+  color: var(--muted);
+}

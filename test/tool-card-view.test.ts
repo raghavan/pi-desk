@@ -140,10 +140,11 @@ describe("ToolCard", () => {
     expect(html).toContain('class="tool tool-asking"');
     expect(text(html)).toContain("needs your permission");
     expect(html).toContain(`<pre class="ask-subject">${command}</pre>`); // both lines, although the header shows one
-    expect(html).toContain('<button type="button" class="ask-button ask-once">Allow once<kbd class="ask-key">⌘↵</kbd></button>');
+    expect(html).toContain('<button type="button" class="ask-button ask-once">Allow<kbd class="ask-key">⌘↵</kbd></button>');
     expect(text(html)).toContain("Deny ⌘D");
-    expect(text(html)).toContain("Allow this exact command for the session");
-    expect(text(html)).toContain("Deny");
+    // Two answers, and neither lasts.
+    expect(html.match(/class="ask-button /g)).toHaveLength(2);
+    expect(text(html)).not.toContain("session");
   });
 
   it("says where a question stands among the step's calls", () => {
@@ -156,8 +157,8 @@ describe("ToolCard", () => {
 
   it("marks a question that follows an answered one in the same step", () => {
     const calls = ["a", "b", "c"].map((id) => call("bash", { command: `curl https://example.com/${id}` }, { toolCallId: id }));
-    const tools = { a: ran("bash", { toolCallId: "a", status: "running", permission: "project" }) };
-    const ask: PermissionRequest = { requestId: "d2", toolCallId: "b", toolName: "bash", kind: "internet", command: "curl https://example.com/b", rules: ["curl"], choices: ["once", "project", "all", "deny"] };
+    const tools = { a: ran("bash", { toolCallId: "a", status: "running", permission: "once" }) };
+    const ask: PermissionRequest = { requestId: "d2", toolCallId: "b", toolName: "bash", kind: "command", command: "curl https://example.com/b", unsure: true };
     const html = renderToStaticMarkup(
       createElement(Timeline, {
         items: [{ kind: "assistant", id: "m1", blocks: calls, status: "complete" }],
@@ -182,7 +183,7 @@ describe("ToolCard", () => {
     expect(html).toContain(`<pre class="ask-subject">${CWD}/a.js</pre>`);
     expect(text(html)).toContain("Proposed change (not applied yet):");
     expect(html).toContain('class="diff-row del"');
-    expect(text(html)).toContain("Allow all file changes in this project for the session");
+    expect(html.match(/class="ask-button /g)).toHaveLength(2);
   });
 
   it("has no buttons once the question is closed, and says who decided", () => {
@@ -191,8 +192,8 @@ describe("ToolCard", () => {
     expect(text(denied)).toContain("denied");
     expect(text(denied)).toContain("You denied this.");
 
-    const standing = render(call("write", { path: "a.md", content: "x\n" }), ran("write", { output: "Successfully wrote", permission: "standing" }));
-    expect(text(standing)).toContain("Allowed without asking, under your earlier answer for this session.");
+    const auto = render(call("bash", { command: "npm test" }), ran("bash", { output: "30 passed", permission: "auto" }));
+    expect(text(auto)).toContain("Auto allowed this: it fits what you asked for.");
 
     const blocked = render(call("read", { path: "/etc/hosts" }), ran("read", { status: "error", output: "outside the project", permission: "blocked" }));
     expect(text(blocked)).toContain("Blocked by Pi Desk's rules. You were not asked.");

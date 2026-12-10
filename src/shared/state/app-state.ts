@@ -132,31 +132,31 @@ export interface PermissionRequest {
   command?: string;
   /** The commands of the step's other calls that this one question also covers (see `PermissionAsk.also`). */
   also?: string[];
-  /** The answers offered. Absent: allow once, allow for the session, deny. */
+  /** The answers offered. Absent: allow, deny. */
   choices?: PermissionChoice[];
-  /** For a command that reaches the internet: can it send things out, what in it reaches out, and what "always allow" would save. */
-  publish?: boolean;
-  names?: string[];
-  rules?: string[];
+  /** In "auto" mode: the decision model was asked and did not say the command fits what the user asked for. */
+  unsure?: boolean;
   /** For a path outside the conversation's folders: the folder that allowing adds. `path` is then where Pi asked to go. */
   folder?: string;
 }
 
-/** How permissions are set up for this project: the mode, and the internet commands the user said to always allow. */
+/** How permissions are set up for this thread: when Pi asks before a command, and whether commands run without the user's logins. */
 export interface PermissionSetup {
-  /** Can "auto-approve local" be chosen here? It needs macOS's sandbox and a place to keep the choice. */
-  autoAvailable: boolean;
+  /** When Pi asks before a command, as the gate will honour it: "auto" without a decision model is shown as "ask". */
   mode: PermissionMode;
-  /** The mode a project starts in when none was chosen for it. */
-  defaultMode: PermissionMode;
-  /** Saved for this project, and for every project. See `internet.ts` for what a rule is. */
-  projectRules: string[];
-  globalRules: string[];
+  /** "Read-only internet": commands run without the user's logins. False where that cannot be honoured. */
+  readOnly: boolean;
+  /** Can "read-only internet" be switched on here? It needs macOS's sandbox and a place to keep the choice. */
+  readOnlyAvailable: boolean;
+  /** The decision model "auto" asks, as "provider/id". Absent: Pi can reach none, and "auto" cannot be chosen. */
+  judge?: string;
+  /** Is what this thread has also what a new thread of the project starts with? */
+  projectDefault: boolean;
   /** May Pi's reading tools leave the thread's folders? Absent: no. */
   readAnywhere?: boolean;
 }
 
-export const NO_PERMISSION_SETUP: PermissionSetup = { autoAvailable: false, mode: "ask", defaultMode: "ask", projectRules: [], globalRules: [] };
+export const NO_PERMISSION_SETUP: PermissionSetup = { mode: "ask", readOnly: false, readOnlyAvailable: false, projectDefault: true };
 
 // ---- timeline -------------------------------------------------------------
 
@@ -268,7 +268,7 @@ export type AppAction =
   | { type: "notice"; level: NoticeItem["level"]; text: string }
   /** The whole list of added folders, after one was added or removed, or another session was opened. */
   | { type: "folders_changed"; folders: string[] }
-  /** The mode or the saved answers changed. */
+  /** The thread's mode or "read-only internet" changed, or what can be offered did. */
   | { type: "permission_setup"; setup: PermissionSetup }
   /** The whole queue, after a message joined or left it, or it stopped or went on. */
   | { type: "queue_changed"; queue: QueuedMessage[]; paused: boolean };

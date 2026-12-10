@@ -130,9 +130,9 @@ describe("the two tools in Pi", () => {
 
   it("run without a question, whatever the mode, and no other new tool does", () => {
     const env = { cwd: "/tmp/project" };
-    expect(evaluate("kb_search", { query: "x" }, env, new Set())).toEqual({ action: "allow", standing: false });
-    expect(evaluate("kb_read", { file: "/etc/passwd" }, env, new Set())).toEqual({ action: "allow", standing: false }); // the tool refuses it itself
-    expect(evaluate("kb_write", {}, env, new Set()).action).toBe("block");
+    expect(evaluate("kb_search", { query: "x" }, env)).toEqual({ action: "allow" });
+    expect(evaluate("kb_read", { file: "/etc/passwd" }, env)).toEqual({ action: "allow" }); // the tool refuses it itself
+    expect(evaluate("kb_write", {}, env).action).toBe("block");
   });
 
   it("are offered to Pi only when the server has a knowledge base, which it is then told the place of", () => {
