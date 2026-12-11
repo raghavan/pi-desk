@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ArtifactInfo, ExplainerAnswer, ThreadInfo } from "../../shared/hub.ts";
 import type { Connection } from "../net/connection.ts";
-import { getPref, setPref } from "../net/prefs.ts";
 import { relativeTime } from "../view-model/header.ts";
 import { freshArtifacts, leadVideo } from "../view-model/hub.ts";
 import { ArtifactBody, ArtifactsByContent, kbUrl } from "./Artifacts.tsx";
@@ -9,13 +8,9 @@ import { Explainer } from "./Explainer.tsx";
 import { IntentHeader } from "./IntentHeader.tsx";
 import { needsYou } from "../../shared/intent.ts";
 
-const PANEL_KEY = "pi-desk.artifact-panel";
 /** The narrowest it is dragged to, and about what the stylesheet gives it (30rem) until it is dragged. */
 const MIN_WIDTH = 280;
 const DEFAULT_WIDTH = 480;
-
-/** Closed last time? Then it starts closed. Otherwise it is there whenever the thread has something to show. */
-const rememberedClosed = (): boolean => getPref(PANEL_KEY) === "closed";
 
 export interface ArtifactDockProps {
   thread: ThreadInfo;
@@ -26,7 +21,8 @@ export interface ArtifactDockProps {
   toggleSignal: number;
   /** Your messages in the thread so far (the intent's rules count in them). */
   turn: number;
-  onStatus: (status: { open: boolean; count: number; fresh: number }) => void;
+  /** `asks`: the intent asks for you, which the header marks since the panel does not open for it. */
+  onStatus: (status: { open: boolean; count: number; fresh: number; asks: boolean }) => void;
 }
 
 /**
@@ -39,15 +35,12 @@ export interface ArtifactDockProps {
  * A card opens its artifact in the panel, with a way back to the list.
  *
  * It is a column beside the conversation, and its left edge can be dragged.
- * Close it (× or ⌘J) and reopen it from the header's artifacts icon;
- * it stays closed, in this and later sessions, until you
- * open it again or Pi saves an artifact, which brings it back. A new artifact is
- * marked as new in the list and does not replace what is open, so a video that is
- * playing keeps playing; a new video, explainer or not, shows in its place at the top of the list. A thread that has saved nothing
- * and has no intent yet has no panel unless you ask for it.
+ * It starts closed and never opens by itself: open it from the header's artifacts icon or ⌘J,
+ * close it with × or ⌘J. A new artifact, or an intent that asks for you, puts a dot on that icon instead.
+ * A new artifact is marked as new in the list and does not replace what is open, so a video that is
+ * playing keeps playing; a new video, explainer or not, shows in its place at the top of the list.
  *
- * At the top is the thread's intent (`IntentHeader`). When the intent asks for you (Pi changed it, suggests a
- * change to yours, or has a question) the panel opens to show it, as it does for a new artifact.
+ * At the top is the thread's intent (`IntentHeader`).
  */
 export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, onStatus }: ArtifactDockProps) {
   const [artifacts, setArtifacts] = useState<ArtifactInfo[] | null>(null);
@@ -55,13 +48,9 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
   /** The artifact opened in the panel, by its `rel`; null is the list. */
   const [opened, setOpened] = useState<string | null>(null);
   const [explainer, setExplainer] = useState<ExplainerAnswer | null>(null);
-  const [shown, setShownState] = useState<"hidden" | "open">(() => (rememberedClosed() ? "hidden" : "open"));
+  const [shown, setShown] = useState<"hidden" | "open">("hidden");
   /** Asked for with ⌘J: then it shows even with nothing saved, to say so. */
   const [wanted, setWanted] = useState(false);
-  const setShown = useCallback((next: "hidden" | "open") => {
-    setShownState(next);
-    setPref(PANEL_KEY, next === "hidden" ? "closed" : "open");
-  }, []);
   const [narrating, setNarrating] = useState(false);
   const known = useRef<ArtifactInfo[] | null>(null);
   const panel = useRef<HTMLElement>(null);
@@ -95,7 +84,6 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
           const cards = news.filter((rel) => list.find((artifact) => artifact.rel === rel)?.content !== "video");
           setFresh((had) => new Set([...had, ...cards]));
           if (cards.length < news.length) setOpened(null);
-          setShown("open");
         },
         () => undefined, // no list, no panel: the conversation is unaffected
       );
@@ -116,7 +104,7 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
     const visible = shown === "open" && ((artifacts?.length ?? 0) > 0 || wanted || needsYou(thread.intent) !== null || (thread.intent?.text ?? "") !== "");
     setWanted(!visible);
     setShown(visible ? "hidden" : "open");
-  }, [toggleSignal, shown, setShown, artifacts, wanted, thread.intent]);
+  }, [toggleSignal, shown, artifacts, wanted, thread.intent]);
 
   const pick = (rel: string) => {
     setOpened(rel);
@@ -148,23 +136,15 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
   const current = opened === null ? undefined : list.find((artifact) => artifact.rel === opened);
   const now = Date.now();
 
-  // The intent asks for you (Pi changed it, suggests a change, or has a question): the panel opens to show it,
-  // once for each thing asked, as it does for a new artifact.
+  // The intent asks for you (Pi changed it, suggests a change, or has a question): the header's icon says so.
   const asks = needsYou(thread.intent);
-  const askKey = asks === null ? null : `${thread.id}:${asks}:${thread.intent?.question?.turn ?? thread.intent?.changed?.turn ?? thread.intent?.suggestion?.turn ?? 0}`;
-  const shownFor = useRef<string | null>(null);
-  useEffect(() => {
-    if (askKey === null || shownFor.current === askKey) return;
-    shownFor.current = askKey;
-    setShown("open");
-  }, [askKey, setShown]);
 
   // An intent is something to show too, so a thread that has one has the panel unless you closed it.
   const hasIntent = thread.intent !== undefined && thread.intent.text !== "";
   const visible = shown === "open" && (list.length > 0 || wanted || asks !== null || hasIntent);
   useEffect(() => {
-    onStatus({ open: visible, count: list.length, fresh: fresh.size });
-  }, [onStatus, visible, list.length, fresh.size]);
+    onStatus({ open: visible, count: list.length, fresh: fresh.size, asks: asks !== null });
+  }, [onStatus, visible, list.length, fresh.size, asks]);
 
   if (!visible) return null;
 

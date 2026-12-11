@@ -218,7 +218,7 @@ export interface HeaderChrome {
  * is not simply ready. The settings of a conversation are under the message
  * box: see ComposerSettings.
  */
-export function Header({ ui, connection, busy, chrome, artifacts }: { ui: UiState; connection: Connection; busy: boolean; chrome?: HeaderChrome | undefined; artifacts?: { open: boolean; count: number; fresh: number; onToggle: () => void } | undefined }) {
+export function Header({ ui, connection, busy, chrome, artifacts }: { ui: UiState; connection: Connection; busy: boolean; chrome?: HeaderChrome | undefined; artifacts?: { open: boolean; count: number; fresh: number; asks: boolean; onToggle: () => void } | undefined }) {
   const app = ui.app;
   const status = statusOf(ui);
   const [open, setOpen] = useState(false);
@@ -261,12 +261,13 @@ export function Header({ ui, connection, busy, chrome, artifacts }: { ui: UiStat
           className="header-button devtools-toggle"
           aria-pressed={artifacts.open}
           aria-label={artifacts.open ? "Hide artifacts" : "Show artifacts"}
-          title={`${artifacts.open ? "Hide" : "Show"} artifacts (⌘J) · ${artifacts.count} saved${artifacts.fresh > 0 ? ` · ${artifacts.fresh} new` : ""}`}
+          title={`${artifacts.open ? "Hide" : "Show"} artifacts (⌘J) · ${artifacts.count} saved${artifacts.fresh > 0 ? ` · ${artifacts.fresh} new` : ""}${artifacts.asks ? " · the intent asks for you" : ""}`}
           onClick={artifacts.onToggle}
         >
           <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden="true">
             <path d="m8 1.5 6 3.25v6.5L8 14.5l-6-3.25v-6.5Z M2 4.75 8 8l6-3.25 M8 8v6.5" />
           </svg>
+          {!artifacts.open && (artifacts.fresh > 0 || artifacts.asks) && <span className="header-dot" aria-hidden="true" />}
         </button>
       )}
       {/* The conversation is the thread's view; Dev Tools (its context, memory

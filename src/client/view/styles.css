@@ -2431,6 +2431,15 @@ button.icon:focus-visible,
   fill: currentColor;
 }
 
+/* Something new behind a closed panel: a new artifact, or an intent that asks for you. */
+.header-dot {
+  width: 6px;
+  height: 6px;
+  margin-left: -0.15rem;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
 .devtools-toggle[aria-pressed="true"] {
   border-color: var(--accent);
   background: var(--add-bg);

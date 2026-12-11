@@ -334,7 +334,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
     if (putAway(".dock-docked")) setDockAsked((n) => n + 1);
     else setDockToggle((n) => n + 1);
   }, []);
-  const [dockStatus, setDockStatus] = useState({ open: false, count: 0, fresh: 0 });
+  const [dockStatus, setDockStatus] = useState({ open: false, count: 0, fresh: 0, asks: false });
   const [attached, setAttached] = useState(true);
   const viewing = reader.visible && reader.current !== null && reader.current.proposal === undefined ? reader.viewing : null;
   // While Pi works, what you send waits in the conversation's queue instead.
