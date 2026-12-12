@@ -37,6 +37,7 @@ import type { PermissionSettings } from "./permission-settings.ts";
 import { evaluate } from "./policy.ts";
 import { registerPromptContext } from "./prompt-context.ts";
 import { registerModelFallback } from "./model-fallback.ts";
+import { registerVerifyGate } from "./verify-gate.ts";
 import { SERVER_PORT_ENV, sandboxAvailable, sandboxProfile } from "./sandbox.ts";
 
 /** The parts of Pi's event and context this gate uses. Tests pass plain objects of this shape. */
@@ -306,6 +307,8 @@ export default function permissionGate(pi: ExtensionAPI): void {
   // The note the server left for the next prompt (added folders, the thread's memory), as a context message.
   registerPromptContext(pi);
   registerModelFallback(pi);
+  // A prompt that changed code is sent back once to run the project's check before it answers.
+  registerVerifyGate(pi);
   // Proof of life for the app, sent only after the handler above is registered.
   // Only in RPC mode, where Pi Desk reads it; anywhere else it would be a stray line in a status bar.
   pi.on("session_start", async (_event, ctx) => {

@@ -16,6 +16,15 @@ If an idea fails any of these, recommend the plain behaviour instead, or nothing
 Example: rejected remembering the artifacts panel's open state per thread (it fails 1, 3 and 4).
 The panel starts closed and opens when asked.
 
+## Checks
+
+After any code change, run `npm run typecheck && npm test` and fix what fails before
+saying you are done. While iterating, `npx vitest run test/<file>.test.ts` runs one file;
+the full run is still the last step. A behaviour change or a bug fix also needs a test
+that would have failed before it. In the final answer, say what you ran and its result.
+The verify gate (`src/pi-extension/verify-gate.ts`) sends a prompt back if code changed
+and no check ran after.
+
 ## Pushing main
 
 Commit and merge to local `main` freely, but do not push `main` to `origin`.
