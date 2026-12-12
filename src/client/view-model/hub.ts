@@ -75,17 +75,13 @@ function asTree(threads: readonly ThreadInfo[]): Pick<SidebarGroup, "threads" | 
   return { threads: ordered, depth };
 }
 
-/** Workspaces in the order their threads were last active; a workspace with no thread yet comes last. */
+/**
+ * Workspaces in the order they were added, which activity never changes: starting or
+ * using a thread must not move the projects under the pointer. Threads inside one are most recent first.
+ */
 export function sidebarGroups(hub: HubState): SidebarGroup[] {
-  const groups = new Map<string, SidebarGroup>();
-  for (const thread of hub.threads) {
-    const workspace = hub.workspaces.find((w) => w.id === thread.workspaceId);
-    if (!workspace) continue;
-    const group = groups.get(workspace.id);
-    if (group) group.threads.push(thread);
-    else groups.set(workspace.id, { workspace, threads: [thread], depth: new Map() });
-  }
-  for (const workspace of hub.workspaces) if (!groups.has(workspace.id)) groups.set(workspace.id, { workspace, threads: [], depth: new Map() });
+  const groups = new Map<string, SidebarGroup>(hub.workspaces.map((workspace) => [workspace.id, { workspace, threads: [], depth: new Map() }]));
+  for (const thread of hub.threads) groups.get(thread.workspaceId)?.threads.push(thread);
   return [...groups.values()].map((group) => ({ ...group, ...asTree(group.threads) }));
 }
 

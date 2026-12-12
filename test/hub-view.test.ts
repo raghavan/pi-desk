@@ -65,9 +65,13 @@ describe("the sidebar", () => {
     expect(nextSidebarThread(hub([thread("only", "a")]), new Set(), "only")).toBeUndefined();
   });
 
-  it("draws every project, one with no thread yet included (last), so its + can start the first thread", () => {
+  it("draws every project, one with no thread yet included, so its + can start the first thread", () => {
     expect(sidebarGroups(hub([])).map((g) => [g.workspace.id, g.threads.length])).toEqual([["a", 0], ["b", 0]]);
-    expect(sidebarGroups(hub([thread("1", "b")])).map((g) => [g.workspace.id, g.threads.length])).toEqual([["b", 1], ["a", 0]]);
+  });
+
+  it("keeps projects where they are when a thread in a lower one starts or becomes active", () => {
+    expect(sidebarGroups(hub([thread("1", "b")])).map((g) => [g.workspace.id, g.threads.length])).toEqual([["a", 0], ["b", 1]]);
+    expect(sidebarGroups(hub([thread("new", "b"), thread("old", "a")])).map((g) => g.workspace.id)).toEqual(["a", "b"]);
   });
 
   it("numbers the threads the way the sidebar draws them", () => {
