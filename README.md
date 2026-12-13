@@ -685,6 +685,8 @@ The window is a browser that shows our own local server and nothing else. It has
 cannot open other windows or leave our server, is refused every device permission, and the browser side of the
 app cannot look up any host name. `npm run app:check` starts the app hidden and tries each of these.
 
+A web link (`http` or `https`) you click in a reply opens in your own browser, not in the window.
+
 The commands below are for working on Pi Desk itself and must be run from this folder.
 
 | Command | What it does |

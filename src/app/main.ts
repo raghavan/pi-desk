@@ -19,7 +19,7 @@ import { BrowserWindow, Menu, app, dialog, screen, session, shell } from "electr
 import type { MenuItemConstructorOptions, OpenDialogOptions, Session } from "electron";
 import { resolvePiCli } from "../server/pi-launch.ts";
 import { projectFolderProblem } from "../server/startup.ts";
-import { CHROMIUM_SWITCHES, WEB_PREFERENCES, helperBinary, mayNavigate, mayRequest, parseAppArgs } from "./guards.ts";
+import { CHROMIUM_SWITCHES, WEB_PREFERENCES, helperBinary, mayNavigate, mayOpenInBrowser, mayRequest, parseAppArgs } from "./guards.ts";
 import { imageDialogOptions, installImagePicker } from "./image-picker.ts";
 import { loadAppState, saveAppState, usablePlace } from "./app-state.ts";
 import type { AppState } from "./app-state.ts";
@@ -68,7 +68,12 @@ const logFile = () => join(app.getPath("logs"), "server.log");
 // ---- lock-down, applied to every page the app ever creates --------------------
 
 app.on("web-contents-created", (_event, contents) => {
-  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // No page gets a second window. A web link clicked in our own window opens in the user's browser instead.
+  // (Served artifacts sit in a frame that cannot open windows.)
+  contents.setWindowOpenHandler(({ url }) => {
+    if (!checking && win !== null && contents === win.webContents && mayOpenInBrowser(url)) void shell.openExternal(url).catch(() => undefined);
+    return { action: "deny" };
+  });
   contents.on("will-navigate", (details) => {
     if (!mayNavigate(details.url, origin)) details.preventDefault();
   });

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { CHROMIUM_SWITCHES, WEB_PREFERENCES, helperBinary, isOurServer, mayNavigate, mayRequest, parseAppArgs } from "../src/app/guards.ts";
+import { CHROMIUM_SWITCHES, WEB_PREFERENCES, helperBinary, isOurServer, mayNavigate, mayOpenInBrowser, mayRequest, parseAppArgs } from "../src/app/guards.ts";
 import { MAX_RECENTS, addRecent, loadRecents, saveRecents } from "../src/app/recents.ts";
 import { ServerStartError, startServer } from "../src/app/server-process.ts";
 import type { RunningServer } from "../src/app/server-process.ts";
@@ -36,6 +36,11 @@ describe("window lock-down rules", () => {
       expect(mayNavigate(url, ORIGIN), url).toBe(false);
       expect(mayRequest(url, ORIGIN), url).toBe(false);
     }
+  });
+
+  it("hands only ordinary web links to the user's browser", () => {
+    for (const url of ["https://developer.mozilla.org/en-US/", "http://127.0.0.1:3000/"]) expect(mayOpenInBrowser(url), url).toBe(true);
+    for (const url of ["file:///etc/passwd", "javascript:alert(1)", "mailto:a@b.c", "data:text/html,hi", "https://", "not a url", ""]) expect(mayOpenInBrowser(url), url).toBe(false);
   });
 
   it("allows nothing to be navigated to before a server exists", () => {

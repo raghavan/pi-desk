@@ -39,6 +39,7 @@ describe("the app's own code and the network", () => {
     }
     // Adding a file here is a decision to let the app talk to something. Say why, in the comment.
     expect([...used.keys()].sort()).toEqual([
+      "src/app/main.ts", // a web link the user clicked in a reply, handed to their own browser
       "src/app/self-check.ts", // tries to reach other addresses and must fail; reaches our own server
       "src/client/net/connection.ts", // one WebSocket, to the server the page came from
       "src/client/net/prefs.ts", // the view settings, read from and saved to the server the page came from (a path, never an address)

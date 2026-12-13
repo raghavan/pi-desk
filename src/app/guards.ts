@@ -26,6 +26,16 @@ export function mayNavigate(url: string, origin: string | null): boolean {
   return origin !== null && isOurServer(url, origin);
 }
 
+/** May a link the user clicked be handed to their own browser? Ordinary web addresses only: never `file:`, `javascript:` and the like. */
+export function mayOpenInBrowser(url: string): boolean {
+  try {
+    const target = new URL(url);
+    return (target.protocol === "http:" || target.protocol === "https:") && target.hostname !== "";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * May the page make this request at all? Our server, plus the browser's own
  * in-memory schemes: `data:` and `blob:` hold content the page already has,
