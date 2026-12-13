@@ -195,6 +195,19 @@ export function leadVideo(artifacts: readonly ArtifactInfo[]): ArtifactInfo | un
   return lead;
 }
 
+/**
+ * The artifact each thread has open in the panel, by its `rel`: the window's memory only, gone when it closes.
+ * The panel is drawn anew for each thread, so this is what brings you back to what you were reading there.
+ */
+export type OpenedArtifacts = Map<string, string>;
+
+/** Remember (or with null, forget) the artifact open in one thread; the other threads keep theirs. */
+export function rememberOpened(opened: OpenedArtifacts | undefined, threadId: string, rel: string | null): void {
+  if (opened === undefined) return;
+  if (rel === null) opened.delete(threadId);
+  else opened.set(threadId, rel);
+}
+
 /** What changed between two listings: artifacts that are new, or were written again. */
 export function freshArtifacts(before: readonly ArtifactInfo[] | null, now: readonly ArtifactInfo[]): string[] {
   if (before === null) return []; // the first look at a thread: what is there was there before

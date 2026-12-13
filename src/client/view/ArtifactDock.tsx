@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { ArtifactInfo, ExplainerAnswer, ThreadInfo } from "../../shared/hub.ts";
 import type { Connection } from "../net/connection.ts";
 import { relativeTime } from "../view-model/header.ts";
-import { freshArtifacts, leadVideo } from "../view-model/hub.ts";
+import { freshArtifacts, leadVideo, rememberOpened } from "../view-model/hub.ts";
+import type { OpenedArtifacts } from "../view-model/hub.ts";
 import { ArtifactBody, ArtifactsByContent, kbUrl } from "./Artifacts.tsx";
 import { Explainer } from "./Explainer.tsx";
 import { IntentHeader } from "./IntentHeader.tsx";
@@ -27,6 +28,8 @@ export interface ArtifactDockProps {
   startOpen?: boolean;
   /** You opened or closed the panel (⌘J, the header's icon, ×). */
   onOpenChange?: (open: boolean) => void;
+  /** The artifact each thread had open, kept by the window: come back to a thread and what you were reading is open again. */
+  openedByThread?: OpenedArtifacts;
 }
 
 /**
@@ -43,14 +46,22 @@ export interface ArtifactDockProps {
  * close it with × or ⌘J. Open, it stays open when you change threads, until you close it. A new artifact, or an intent that asks for you, puts a dot on that icon instead.
  * A new artifact is marked as new in the list and does not replace what is open, so a video that is
  * playing keeps playing; a new video, explainer or not, shows in its place at the top of the list.
+ * What you open stays open in its thread: go to another thread and back, and it is open again (until the app quits).
  *
  * At the top is the thread's intent (`IntentHeader`).
  */
-export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, onStatus, startOpen = false, onOpenChange }: ArtifactDockProps) {
+export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, onStatus, startOpen = false, onOpenChange, openedByThread }: ArtifactDockProps) {
   const [artifacts, setArtifacts] = useState<ArtifactInfo[] | null>(null);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   /** The artifact opened in the panel, by its `rel`; null is the list. */
-  const [opened, setOpened] = useState<string | null>(null);
+  const [opened, setOpenedHere] = useState<string | null>(() => openedByThread?.get(thread.id) ?? null);
+  const threadId = thread.id;
+  const setOpened = (rel: string | null) => {
+    setOpenedHere(rel);
+    rememberOpened(openedByThread, threadId, rel);
+  };
+  const setOpenedRef = useRef(setOpened);
+  setOpenedRef.current = setOpened;
   const [explainer, setExplainer] = useState<ExplainerAnswer | null>(null);
   const [shown, setShown] = useState<"hidden" | "open">(startOpen ? "open" : "hidden");
   /** Asked for with ⌘J: then it shows even with nothing saved, to say so. */
@@ -87,7 +98,7 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
           // you are watching keeps playing; a new video brings the list back, with that video on top.
           const cards = news.filter((rel) => list.find((artifact) => artifact.rel === rel)?.content !== "video");
           setFresh((had) => new Set([...had, ...cards]));
-          if (cards.length < news.length) setOpened(null);
+          if (cards.length < news.length) setOpenedRef.current(null);
         },
         () => undefined, // no list, no panel: the conversation is unaffected
       );

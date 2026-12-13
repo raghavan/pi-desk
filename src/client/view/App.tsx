@@ -14,6 +14,7 @@ import { mayAnswerQuestion, mayArchive, mayStopRun } from "../view-model/keys.ts
 import type { KeyFacts, KeyPlace } from "../view-model/keys.ts";
 import { buildFileIndex } from "../view-model/linkify.ts";
 import { nextSidebarThread, numberedThreads } from "../view-model/hub.ts";
+import type { OpenedArtifacts } from "../view-model/hub.ts";
 import { parseOpenHash } from "../view-model/links.ts";
 import { frontPanel, panelOrder } from "../view-model/panels.ts";
 import type { SidePanel } from "../view-model/panels.ts";
@@ -88,6 +89,8 @@ interface Chrome {
   /** You left the artifacts panel open: it stays open in the next thread until you close it. */
   dockOpen: boolean;
   onDockOpen: (open: boolean) => void;
+  /** The artifact each thread has open in the panel, for as long as the window is open. */
+  dockOpened: OpenedArtifacts;
   sidebarShown: boolean;
   onToggleSidebar: () => void;
   onOpenArtifact: (artifact: ArtifactInfo) => void;
@@ -128,6 +131,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [artifact, setArtifact] = useState<ArtifactInfo | null>(null);
   const archiving = useRef(false);
+  const dockOpened = useRef<OpenedArtifacts>(new Map());
 
   const thread = hub.threads.find((t) => t.id === current) ?? null;
   const openThread = useCallback(
@@ -221,6 +225,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     contextAsked,
     dockOpen,
     onDockOpen: setDockOpen,
+    dockOpened: dockOpened.current,
     sidebarShown,
     onToggleSidebar: toggleSidebar,
     onOpenArtifact: setArtifact,
@@ -502,7 +507,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
           <Composer canSend={canPrompt(ui)} canQueue={canQueue(ui)} queue={app?.queue ?? NO_QUEUE} queuePaused={app?.queuePaused ?? false} onUnqueue={connection.unqueuePrompt} onResumeQueue={connection.resumeQueue} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} settings={<ComposerSettings ui={ui} connection={connection} busy={busy} chrome={chrome} />} />
         </div>
         {readerShown && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} cwd={cwd} changeSignal={fileChanges} />}
-        {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} turn={app.timeline.filter((item) => item.kind === "user").length} onStatus={setDockStatus} startOpen={chrome.dockOpen} onOpenChange={chrome.onDockOpen} />}
+        {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} turn={app.timeline.filter((item) => item.kind === "user").length} onStatus={setDockStatus} startOpen={chrome.dockOpen} onOpenChange={chrome.onDockOpen} openedByThread={chrome.dockOpened} />}
         {contextShown && chrome?.thread && app !== null && <ContextDock key={chrome.thread.id} hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} onClose={chrome.onToggleContext} />}
       </div>
       {quickOpen && <QuickOpen files={files} onPick={(path) => openFile({ path })} onClose={() => setQuickOpen(false)} />}

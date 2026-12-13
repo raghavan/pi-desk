@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Connection } from "../src/client/net/connection.ts";
 import { ArtifactDock } from "../src/client/view/ArtifactDock.tsx";
-import { freshArtifacts, leadVideo, libraryCounts, libraryGroups, nextSidebarThread, numberedThreads, sidebarGroups, threadWhere, visibleThreads } from "../src/client/view-model/hub.ts";
+import { freshArtifacts, leadVideo, rememberOpened, libraryCounts, libraryGroups, nextSidebarThread, numberedThreads, sidebarGroups, threadWhere, visibleThreads } from "../src/client/view-model/hub.ts";
 import { artifactContentOf, artifactsByContent } from "../src/shared/hub.ts";
 import type { ArtifactInfo, HubState, ThreadInfo } from "../src/shared/hub.ts";
 
@@ -105,6 +105,22 @@ describe("the sidebar", () => {
     expect(threadWhere(thread("1", "a", { folders: [{ path: "/lib", role: "extra", access: "write" }] }))).toBe("1 added folder");
   });
 
+});
+
+describe("the artifacts panel: what each thread has open", () => {
+  it("keeps each thread's open artifact when you open one in another thread", () => {
+    const opened = new Map<string, string>();
+    rememberOpened(opened, "t1", "notes-sync.html");
+    rememberOpened(opened, "t2", "flow.svg");
+    expect(opened.get("t1")).toBe("notes-sync.html");
+    expect(opened.get("t2")).toBe("flow.svg");
+  });
+
+  it("forgets it only in the thread where you went back to the list", () => {
+    const opened = new Map([["t1", "a.md"], ["t2", "b.md"]]);
+    rememberOpened(opened, "t2", null);
+    expect([...opened]).toEqual([["t1", "a.md"]]);
+  });
 });
 
 describe("the artifacts panel: open across threads", () => {
