@@ -23,6 +23,10 @@ export interface ArtifactDockProps {
   turn: number;
   /** `asks`: the intent asks for you, which the header marks since the panel does not open for it. */
   onStatus: (status: { open: boolean; count: number; fresh: number; asks: boolean }) => void;
+  /** Whether you left the panel open: the window's choice, so another thread opens with the panel as you left it. */
+  startOpen?: boolean;
+  /** You opened or closed the panel (⌘J, the header's icon, ×). */
+  onOpenChange?: (open: boolean) => void;
 }
 
 /**
@@ -36,21 +40,21 @@ export interface ArtifactDockProps {
  *
  * It is a column beside the conversation, and its left edge can be dragged.
  * It starts closed and never opens by itself: open it from the header's artifacts icon or ⌘J,
- * close it with × or ⌘J. A new artifact, or an intent that asks for you, puts a dot on that icon instead.
+ * close it with × or ⌘J. Open, it stays open when you change threads, until you close it. A new artifact, or an intent that asks for you, puts a dot on that icon instead.
  * A new artifact is marked as new in the list and does not replace what is open, so a video that is
  * playing keeps playing; a new video, explainer or not, shows in its place at the top of the list.
  *
  * At the top is the thread's intent (`IntentHeader`).
  */
-export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, onStatus }: ArtifactDockProps) {
+export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, onStatus, startOpen = false, onOpenChange }: ArtifactDockProps) {
   const [artifacts, setArtifacts] = useState<ArtifactInfo[] | null>(null);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   /** The artifact opened in the panel, by its `rel`; null is the list. */
   const [opened, setOpened] = useState<string | null>(null);
   const [explainer, setExplainer] = useState<ExplainerAnswer | null>(null);
-  const [shown, setShown] = useState<"hidden" | "open">("hidden");
+  const [shown, setShown] = useState<"hidden" | "open">(startOpen ? "open" : "hidden");
   /** Asked for with ⌘J: then it shows even with nothing saved, to say so. */
-  const [wanted, setWanted] = useState(false);
+  const [wanted, setWanted] = useState(startOpen);
   const [narrating, setNarrating] = useState(false);
   const known = useRef<ArtifactInfo[] | null>(null);
   const panel = useRef<HTMLElement>(null);
@@ -104,7 +108,8 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
     const visible = shown === "open" && ((artifacts?.length ?? 0) > 0 || wanted || needsYou(thread.intent) !== null || (thread.intent?.text ?? "") !== "");
     setWanted(!visible);
     setShown(visible ? "hidden" : "open");
-  }, [toggleSignal, shown, artifacts, wanted, thread.intent]);
+    onOpenChange?.(!visible);
+  }, [toggleSignal, shown, artifacts, wanted, thread.intent, onOpenChange]);
 
   const pick = (rel: string) => {
     setOpened(rel);
@@ -192,7 +197,7 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
           <h2>Artifacts</h2>
         </div>
         <span className="spacer" />
-        <button type="button" className="dock-button" onClick={() => setShown("hidden")} aria-label="Hide the artifacts panel" title="Hide (⌘J)">
+        <button type="button" className="dock-button" onClick={() => { setShown("hidden"); onOpenChange?.(false); }} aria-label="Hide the artifacts panel" title="Hide (⌘J)">
           ×
         </button>
       </div>

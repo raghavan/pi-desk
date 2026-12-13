@@ -261,8 +261,8 @@ it, taken a third of the way in; an explainer's card shows a frame of its finish
 picture when there is no video yet.
 
 **The artifacts panel** (⌘J) is a column beside the conversation; drag its left edge to resize it. Close it
-with × or ⌘J and a small tab with the count stays on the window's edge. It stays closed until you open it again
-or Pi saves an artifact, which brings it back showing that artifact. An explainer's
+with × or ⌘J and a small tab with the count stays on the window's edge. Open or closed, it stays that way when
+you change threads, until you open or close it again; a new artifact puts a dot on its icon. An explainer's
 own pictures, spoken lines and finished video belong to the explainer and are not listed apart from it. The folder is
 `PI_DESK_KB_DIR` if set, else `~/llm-knowledge` if it exists, else `knowledge` in Pi Desk's settings folder.
 It is an ordinary folder on this Mac; Pi Desk sends none of it anywhere. `traces/` folders and hidden files are

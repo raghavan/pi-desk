@@ -1,4 +1,8 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { Connection } from "../src/client/net/connection.ts";
+import { ArtifactDock } from "../src/client/view/ArtifactDock.tsx";
 import { freshArtifacts, leadVideo, libraryCounts, libraryGroups, nextSidebarThread, numberedThreads, sidebarGroups, threadWhere, visibleThreads } from "../src/client/view-model/hub.ts";
 import { artifactContentOf, artifactsByContent } from "../src/shared/hub.ts";
 import type { ArtifactInfo, HubState, ThreadInfo } from "../src/shared/hub.ts";
@@ -101,4 +105,21 @@ describe("the sidebar", () => {
     expect(threadWhere(thread("1", "a", { folders: [{ path: "/lib", role: "extra", access: "write" }] }))).toBe("1 added folder");
   });
 
+});
+
+describe("the artifacts panel: open across threads", () => {
+  // Each thread gets a new panel (the conversation's window is keyed by thread). Left open, it must open open.
+  const render = (startOpen: boolean | undefined) =>
+    renderToStaticMarkup(
+      createElement(ArtifactDock, { thread: thread("t2", "a"), connection: {} as Connection, signal: "", toggleSignal: 0, turn: 0, onStatus: () => undefined, ...(startOpen === undefined ? {} : { startOpen }) }),
+    );
+
+  it("opens a thread with the panel open when you left it open, even with nothing saved yet", () => {
+    expect(render(true)).toContain('aria-label="Artifacts of this thread"');
+  });
+
+  it("starts closed otherwise", () => {
+    expect(render(false)).toBe("");
+    expect(render(undefined)).toBe("");
+  });
 });

@@ -85,6 +85,9 @@ interface Chrome {
   onToggleContext: () => void;
   /** Changes when Dev Tools was asked for while open but put away behind another panel: it comes forward. */
   contextAsked: number;
+  /** You left the artifacts panel open: it stays open in the next thread until you close it. */
+  dockOpen: boolean;
+  onDockOpen: (open: boolean) => void;
   sidebarShown: boolean;
   onToggleSidebar: () => void;
   onOpenArtifact: (artifact: ArtifactInfo) => void;
@@ -114,6 +117,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     if (putAway(".context-dock")) setContextAsked((n) => n + 1);
     else setContextShown((shown) => !shown);
   }, []);
+  const [dockOpen, setDockOpen] = useState(false);
   const [sidebarShown, setSidebarShown] = useState(() => window.innerWidth >= 900);
   // Hidden, the sidebar is shown over the conversation while the pointer is at the left edge or on it.
   const [peek, setPeek] = useState(false);
@@ -215,6 +219,8 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     contextShown,
     onToggleContext: toggleContext,
     contextAsked,
+    dockOpen,
+    onDockOpen: setDockOpen,
     sidebarShown,
     onToggleSidebar: toggleSidebar,
     onOpenArtifact: setArtifact,
@@ -496,7 +502,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
           <Composer canSend={canPrompt(ui)} canQueue={canQueue(ui)} queue={app?.queue ?? NO_QUEUE} queuePaused={app?.queuePaused ?? false} onUnqueue={connection.unqueuePrompt} onResumeQueue={connection.resumeQueue} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} settings={<ComposerSettings ui={ui} connection={connection} busy={busy} chrome={chrome} />} />
         </div>
         {readerShown && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} cwd={cwd} changeSignal={fileChanges} />}
-        {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} turn={app.timeline.filter((item) => item.kind === "user").length} onStatus={setDockStatus} />}
+        {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} turn={app.timeline.filter((item) => item.kind === "user").length} onStatus={setDockStatus} startOpen={chrome.dockOpen} onOpenChange={chrome.onDockOpen} />}
         {contextShown && chrome?.thread && app !== null && <ContextDock key={chrome.thread.id} hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} onClose={chrome.onToggleContext} />}
       </div>
       {quickOpen && <QuickOpen files={files} onPick={(path) => openFile({ path })} onClose={() => setQuickOpen(false)} />}
