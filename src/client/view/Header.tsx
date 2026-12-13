@@ -570,18 +570,6 @@ function PermissionChips({ setup, connection, open, onToggle, onClose }: { setup
               </button>
             );
           })}
-          {!setup.projectDefault && (
-            <button
-              type="button"
-              className="panel-row panel-default"
-              onClick={() => {
-                connection.setPermissionDefault();
-                onClose();
-              }}
-            >
-              Start new threads of this project this way
-            </button>
-          )}
         </div>
       </Dropdown>
       <button

@@ -502,9 +502,6 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
       case "set_read_only_internet":
         context.agent().setReadOnlyInternet(msg.on);
         break;
-      case "set_permission_default":
-        context.agent().setPermissionDefault();
-        break;
       case "set_read_anywhere":
         context.agent().setReadAnywhere(msg.on);
         break;

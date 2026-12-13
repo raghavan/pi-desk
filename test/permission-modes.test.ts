@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { permissionPrompt, permissionRemark } from "../src/client/view-model/tool-card.ts";
 import { registerBash } from "../src/pi-extension/bash-tool.ts";
@@ -489,7 +489,7 @@ describe("permission settings file", () => {
     expect(readPermissionSettings(undefined, project, "t1")).toEqual(NO_SETTINGS);
     expect(readPermissionSettings(join(base, "nope.json"), project, "t1")).toEqual(NO_SETTINGS);
     const bad = join(base, "bad.json");
-    for (const text of ["{", "[]", "null", '{"projects":[],"threads":"*"}', JSON.stringify({ threads: { t1: { mode: "auto-local", readOnly: "no" } }, projects: { [project]: { mode: "yolo" } } })]) {
+    for (const text of ["{", "[]", "null", '{"projects":[],"threads":"*"}', JSON.stringify({ threads: { t1: { mode: "auto-local", readOnly: "no" } }, projects: { [project]: { mode: "yolo" } } }), JSON.stringify({ every: { mode: "yolo", readOnly: "yes" } }), JSON.stringify({ every: "all" })]) {
       writeFileSync(bad, text);
       expect(readPermissionSettings(bad, project, "t1"), text).toEqual(NO_SETTINGS);
     }
@@ -505,17 +505,34 @@ describe("permission settings file", () => {
     expect(readPermissionSettings(file(), project)).toEqual(NO_SETTINGS);
   });
 
-  it("a new thread starts with what the project was told to start with; a thread that chose keeps its choice", () => {
-    changePermissionSettings(file(), project, { type: "mode", mode: "all" }, "t4");
-    expect(changePermissionSettings(file(), project, { type: "project_default" }, "t4")).toMatchObject({ mode: "all", projectMode: "all", projectReadOnly: true });
-    expect(readPermissionSettings(file(), project, "brand-new")).toMatchObject({ mode: "all", readOnly: true });
-    expect(readPermissionSettings(file(), project, "t1").mode).toBe("auto");
-    // Another project has its own.
+  it("defaults written by hand: a thread's own choice, then its project's, then every project's, then ask", () => {
+    const hand = join(state, "by-hand", "permissions.json");
     const other = join(base, "other");
     mkdirSync(other, { recursive: true });
-    expect(readPermissionSettings(file(), other, "elsewhere")).toEqual(NO_SETTINGS);
+    mkdirSync(dirname(hand), { recursive: true });
+    writeFileSync(hand, JSON.stringify({ version: 2, every: { mode: "all", readOnly: true }, projects: { [realpathSync(other)]: { mode: "ask" } }, threads: { mine: { mode: "auto" } } }));
+    // A project nobody named, even one added later, starts with every project's.
+    expect(readPermissionSettings(hand, join(base, "added-tomorrow"), "brand-new")).toEqual({ mode: "all", readOnly: true, readAnywhere: false });
+    expect(readPermissionSettings(hand, project, "brand-new")).toMatchObject({ mode: "all", readOnly: true });
+    // A project's own beats it, for what the project names; the rest still comes from every project's.
+    expect(readPermissionSettings(hand, other, "brand-new")).toMatchObject({ mode: "ask", readOnly: true });
+    // A thread's own choice beats both.
+    expect(readPermissionSettings(hand, other, "mine").mode).toBe("auto");
+  });
+
+  it("a change from the chips keeps what the user wrote by hand", () => {
+    const hand = join(state, "kept", "permissions.json");
+    mkdirSync(dirname(hand), { recursive: true });
+    writeFileSync(hand, JSON.stringify({ every: { mode: "all", readOnly: false }, projects: { [realpathSync(project)]: { readOnly: true } } }));
+    changePermissionSettings(hand, project, { type: "mode", mode: "ask" }, "t1");
+    const stored = JSON.parse(readFileSync(hand, "utf8")) as Record<string, unknown>;
+    expect(stored["every"]).toEqual({ mode: "all", readOnly: false });
+    expect(stored["projects"]).toEqual({ [realpathSync(project)]: { readOnly: true } });
+    expect(readPermissionSettings(hand, project, "t1")).toMatchObject({ mode: "ask", readOnly: true });
+    expect(readPermissionSettings(hand, project, "t2")).toMatchObject({ mode: "all", readOnly: true });
     // Without a thread (a server with one conversation), the project's own settings are what changes.
-    expect(changePermissionSettings(file(), other, { type: "read_only", on: false })).toMatchObject({ readOnly: false, projectReadOnly: false });
+    expect(changePermissionSettings(hand, project, { type: "read_only", on: false })).toMatchObject({ readOnly: false });
+    expect(readPermissionSettings(hand, project, "t2")).toMatchObject({ mode: "all", readOnly: false });
   });
 
   it("read anywhere stays one switch for every thread", () => {
@@ -576,7 +593,7 @@ describe("agent host: the thread's mode and read-only internet", () => {
 
   it("starts in 'ask' without the logins, and tells Pi where the settings are and which thread it serves", async () => {
     const { host, file, envs } = await startHost({ threadKey: "t1" });
-    expect(host.getState().permissionSetup).toEqual({ mode: "ask", readOnly: true, readOnlyAvailable: true, projectDefault: true });
+    expect(host.getState().permissionSetup).toEqual({ mode: "ask", readOnly: true, readOnlyAvailable: true });
     expect(envs[0]?.["PI_DESK_PERMISSIONS_FILE"]).toBe(file);
     expect(envs[0]?.["PI_DESK_THREAD"]).toBe("t1");
   });
@@ -586,15 +603,17 @@ describe("agent host: the thread's mode and read-only internet", () => {
     const two = await startHost({ threadKey: "t2", file: one.file });
     one.host.setPermissionMode("all");
     one.host.setReadOnlyInternet(false);
-    expect(one.host.getState().permissionSetup).toMatchObject({ mode: "all", readOnly: false, projectDefault: false });
+    expect(one.host.getState().permissionSetup).toMatchObject({ mode: "all", readOnly: false });
     expect(readPermissionSettings(one.file, project, "t1")).toMatchObject({ mode: "all", readOnly: false });
     two.host.refreshPermissions();
     expect(two.host.getState().permissionSetup).toMatchObject({ mode: "ask", readOnly: true });
-    // "Start new threads this way" is the project's, and a thread that chose nothing follows it.
-    one.host.setPermissionDefault();
-    expect(one.host.getState().permissionSetup.projectDefault).toBe(true);
+    // A default for every project, written by hand: a thread that chose nothing follows it, one that chose keeps its choice.
+    const stored = JSON.parse(readFileSync(one.file, "utf8")) as Record<string, unknown>;
+    writeFileSync(one.file, JSON.stringify({ ...stored, every: { mode: "all", readOnly: true } }));
     two.host.refreshPermissions();
-    expect(two.host.getState().permissionSetup).toMatchObject({ mode: "all", readOnly: false });
+    expect(two.host.getState().permissionSetup).toMatchObject({ mode: "all", readOnly: true });
+    one.host.refreshPermissions();
+    expect(one.host.getState().permissionSetup).toMatchObject({ mode: "all", readOnly: false });
   });
 
   it("offers auto only with a decision model, and shows a chosen auto as 'ask' while there is none", async () => {
@@ -676,7 +695,8 @@ describe("the modes on the wire and on the card", () => {
     expect(parseClientMsg('{"kind":"set_permission_mode","reqId":"r","mode":"auto-local"}')).toBeNull();
     expect(parseClientMsg('{"kind":"set_read_only_internet","reqId":"r","on":false}')).toEqual({ kind: "set_read_only_internet", reqId: "r", on: false });
     expect(parseClientMsg('{"kind":"set_read_only_internet","reqId":"r","on":"no"}')).toBeNull();
-    expect(parseClientMsg('{"kind":"set_permission_default","reqId":"r"}')).toEqual({ kind: "set_permission_default", reqId: "r" });
+    // Defaults are written in the file by hand: the page cannot set them.
+    expect(parseClientMsg('{"kind":"set_permission_default","reqId":"r"}')).toBeNull();
     // The saved lists are gone, and so are the answers that filled them.
     expect(parseClientMsg('{"kind":"remove_permission_rule","reqId":"r","scope":"all","rule":"npm install"}')).toBeNull();
     for (const choice of ["session", "project", "all"]) expect(parseClientMsg(`{"kind":"permission","reqId":"r","requestId":"d1","choice":"${choice}"}`), choice).toBeNull();

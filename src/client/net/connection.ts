@@ -41,8 +41,6 @@ export interface Connection {
   setPermissionMode(mode: PermissionMode): void;
   /** "Read-only internet" for this thread: commands run without your logins. */
   setReadOnlyInternet(on: boolean): void;
-  /** Make this thread's mode and "read-only internet" what new threads of the project start with. */
-  setPermissionDefault(): void;
   /**
    * Send any request (workspaces, threads, the knowledge base: see `protocol.ts`)
    * and learn how it went. Resolves on success; rejects with the server's
@@ -151,7 +149,6 @@ export function connect(store: Store<UiState, UiAction>, url = defaultUrl()): Co
     removeFolder: (path) => void send({ kind: "remove_folder", path }),
     setPermissionMode: (mode) => void send({ kind: "set_permission_mode", mode }),
     setReadOnlyInternet: (on) => void send({ kind: "set_read_only_internet", on }),
-    setPermissionDefault: () => void send({ kind: "set_permission_default" }),
     call: (body) =>
       new Promise<void>((resolve, reject) => {
         const reqId = send(body);

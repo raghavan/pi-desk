@@ -57,8 +57,6 @@ export type ClientMsg =
   | { kind: "set_permission_mode"; reqId: string; mode: PermissionMode }
   /** "Read-only internet" for this thread: commands run without the user's logins. */
   | { kind: "set_read_only_internet"; reqId: string; on: boolean }
-  /** Make this thread's mode and "read-only internet" what a new thread of the project starts with. */
-  | { kind: "set_permission_default"; reqId: string }
   /** May Pi's reading tools leave the thread's folders (never into places that hold secrets)? One switch for every thread. */
   | { kind: "set_read_anywhere"; reqId: string; on: boolean }
   | { kind: "new_session"; reqId: string }
@@ -259,8 +257,6 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     }
     case "set_read_only_internet":
       return typeof value["on"] === "boolean" ? { kind: "set_read_only_internet", reqId, on: value["on"] } : null;
-    case "set_permission_default":
-      return { kind: "set_permission_default", reqId };
     case "set_read_anywhere":
       return typeof value["on"] === "boolean" ? { kind: "set_read_anywhere", reqId, on: value["on"] } : null;
     case "permission": {

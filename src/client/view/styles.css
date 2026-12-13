@@ -1875,11 +1875,6 @@ button.icon:focus-visible,
   white-space: normal;
 }
 
-.panel-default {
-  color: var(--accent);
-  font-size: 12px;
-}
-
 .rule-row {
   display: flex;
   align-items: center;

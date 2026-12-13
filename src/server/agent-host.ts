@@ -561,11 +561,6 @@ export class AgentHost {
     this.changePermissions({ type: "read_only", on });
   }
 
-  /** Make this thread's mode and "read-only internet" what a new thread of the project starts with. */
-  setPermissionDefault(): void {
-    this.changePermissions({ type: "project_default" });
-  }
-
   /**
    * May Pi's reading tools leave the conversation's folders? One switch for
    * every project and thread. Like the mode, it counts from Pi's next step.
@@ -601,7 +596,6 @@ export class AgentHost {
       readOnly: readOnlyAvailable && settings.readOnly,
       readOnlyAvailable,
       ...(judge === null ? {} : { judge }),
-      projectDefault: settings.mode === settings.projectMode && settings.readOnly === settings.projectReadOnly,
       ...(settings.readAnywhere ? { readAnywhere: true } : {}),
     };
   }

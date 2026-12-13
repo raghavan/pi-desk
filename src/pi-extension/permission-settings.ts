@@ -1,11 +1,18 @@
 /**
  * What the user has settled about permissions, kept between runs: for each
  * thread, when Pi asks before a command (the mode) and whether commands run
- * without the user's logins ("read-only internet"); and what a new thread of
- * each project starts with.
+ * without the user's logins ("read-only internet"); and what a thread that
+ * chose nothing starts with, for one project or for every project.
  *
  * One JSON file in Pi Desk's own settings folder, outside every project. The
- * server is the only writer (the chips under the message box). The permission
+ * server writes the threads' choices (the chips under the message box). The
+ * defaults are written by hand, by the user:
+ *
+ *   "every":    { "mode": "all", "readOnly": true }               every project
+ *   "projects": { "/real/path/of/project": { "mode": "ask" } }    one project
+ *
+ * A thread's own choice beats its project's, which beats "every", which beats
+ * `NO_SETTINGS`. The permission
  * gate, inside Pi, reads it before every tool call, which is how a change
  * takes effect in the middle of a run. This is the same arrangement as the
  * list of added folders (`folder-list.ts`), and for the same reason: Pi gives
@@ -49,14 +56,11 @@ export interface PermissionSettings {
   mode: PermissionMode;
   /** "Read-only internet": commands run without the user's logins. */
   readOnly: boolean;
-  /** What a new thread of this project starts with. */
-  projectMode: PermissionMode;
-  projectReadOnly: boolean;
   /** May the reading tools leave the thread's folders (see `policy.ts`, rule 3a)? One switch for every project. Off unless chosen. */
   readAnywhere: boolean;
 }
 
-export const NO_SETTINGS: PermissionSettings = { mode: "ask", readOnly: true, projectMode: "ask", projectReadOnly: true, readAnywhere: false };
+export const NO_SETTINGS: PermissionSettings = { mode: "ask", readOnly: true, readAnywhere: false };
 
 interface Choice {
   mode?: PermissionMode;
@@ -64,6 +68,8 @@ interface Choice {
 }
 interface Stored {
   readAnywhere: boolean;
+  /** What a thread starts with when neither it nor its project chose. Written by hand. */
+  every: Choice;
   projects: Record<string, Choice>;
   threads: Record<string, Choice>;
 }
@@ -83,9 +89,11 @@ function settingsOf(stored: Stored, projectDir: string, thread: string | undefin
   const key = projectKey(projectDir);
   const project: Choice = Object.hasOwn(stored.projects, key) ? (stored.projects[key] as Choice) : {};
   const own: Choice = isThread(thread) && Object.hasOwn(stored.threads, thread) ? (stored.threads[thread] as Choice) : {};
-  const projectMode = project.mode ?? NO_SETTINGS.mode;
-  const projectReadOnly = project.readOnly ?? NO_SETTINGS.readOnly;
-  return { mode: own.mode ?? projectMode, readOnly: own.readOnly ?? projectReadOnly, projectMode, projectReadOnly, readAnywhere: stored.readAnywhere };
+  return {
+    mode: own.mode ?? project.mode ?? stored.every.mode ?? NO_SETTINGS.mode,
+    readOnly: own.readOnly ?? project.readOnly ?? stored.every.readOnly ?? NO_SETTINGS.readOnly,
+    readAnywhere: stored.readAnywhere,
+  };
 }
 
 /** Read the settings for `thread` of the project in `projectDir` (no thread: the project's own). Never throws. */
@@ -97,8 +105,6 @@ export function readPermissionSettings(file: string | undefined, projectDir: str
 export type SettingsChange =
   | { type: "mode"; mode: PermissionMode }
   | { type: "read_only"; on: boolean }
-  /** Make what this thread has now what a new thread of the project starts with. */
-  | { type: "project_default" }
   | { type: "read_anywhere"; on: boolean };
 
 /** Apply one change for `thread` (no thread: for the project) and return the settings as they now are. */
@@ -106,7 +112,6 @@ export function changePermissionSettings(file: string, projectDir: string, chang
   const stored = load(file);
   const key = projectKey(projectDir);
   const project: Choice = Object.hasOwn(stored.projects, key) ? (stored.projects[key] as Choice) : {};
-  const now = settingsOf(stored, projectDir, thread);
   /** The thread's own choice, moved to the end so that it is the last to be forgotten. */
   const mine = (): Choice => {
     if (!isThread(thread)) return project;
@@ -122,15 +127,12 @@ export function changePermissionSettings(file: string, projectDir: string, chang
     case "read_only":
       mine().readOnly = change.on;
       break;
-    case "project_default":
-      project.mode = now.mode;
-      project.readOnly = now.readOnly;
-      break;
     case "read_anywhere":
       stored.readAnywhere = change.on;
       break;
   }
-  stored.projects[key] = project;
+  // Only a change without a thread is the project's own; otherwise the projects stay as the user wrote them.
+  if (!isThread(thread)) stored.projects[key] = project;
   const threads = Object.keys(stored.threads);
   for (const old of threads.slice(0, Math.max(0, threads.length - MAX_THREADS))) delete stored.threads[old];
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -153,13 +155,19 @@ function choices(raw: unknown): Record<string, Choice> {
 }
 
 function load(file: string): Stored {
-  const empty: Stored = { readAnywhere: false, projects: {}, threads: {} };
+  const empty: Stored = { readAnywhere: false, every: {}, projects: {}, threads: {} };
   try {
     const data: unknown = JSON.parse(readFileSync(file, "utf8"));
     if (typeof data !== "object" || data === null || Array.isArray(data)) return empty;
     const record = data as Record<string, unknown>;
     // Only an explicit `true` opens reading up: a damaged file must not.
-    return { readAnywhere: record["readAnywhere"] === true, projects: choices(record["projects"]), threads: choices(record["threads"]) };
+    return {
+      readAnywhere: record["readAnywhere"] === true,
+      // Checked like a project's entry: a mode this version does not know, or a readOnly that is not true or false, is no choice.
+      every: choices({ every: record["every"] })["every"] ?? {},
+      projects: choices(record["projects"]),
+      threads: choices(record["threads"]),
+    };
   } catch {
     return empty;
   }

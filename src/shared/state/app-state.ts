@@ -158,13 +158,11 @@ export interface PermissionSetup {
   readOnlyAvailable: boolean;
   /** The decision model "auto" asks, as "provider/id". Absent: Pi can reach none, and "auto" cannot be chosen. */
   judge?: string;
-  /** Is what this thread has also what a new thread of the project starts with? */
-  projectDefault: boolean;
   /** May Pi's reading tools leave the thread's folders? Absent: no. */
   readAnywhere?: boolean;
 }
 
-export const NO_PERMISSION_SETUP: PermissionSetup = { mode: "ask", readOnly: false, readOnlyAvailable: false, projectDefault: true };
+export const NO_PERMISSION_SETUP: PermissionSetup = { mode: "ask", readOnly: false, readOnlyAvailable: false };
 
 // ---- timeline -------------------------------------------------------------
 

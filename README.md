@@ -550,15 +550,29 @@ keeps its own, and a change counts from Pi's next command, also in the middle of
 
 | Mode | What happens to a command |
 |---|---|
-| **Ask** | Waits for your answer, every time. How every thread starts |
+| **Ask** | Waits for your answer, every time. How a thread starts, unless the defaults below say otherwise |
 | **Auto** | A decision model is asked one yes-or-no question: is this command an ordinary step of what you asked for? A sure yes runs it, and the card says "Auto allowed this". Anything else (a no, a doubt, an error, a slow answer) waits for you, and the question says Auto was not sure |
 | **Approve all** | Runs. Nothing waits for you, and the chip is amber |
 
 Reading and changing files in the thread's folders is never asked about, and a file tool never leaves them, in
 any mode.
 
-**Start new threads of this project this way**, in the chip's panel, makes the thread's mode and its read-only
-internet what a new thread of the project starts with. Threads that already chose keep their choice.
+**Defaults, for every project or for one.** What a thread starts with is set by hand, in
+`~/Library/Application Support/Pi Desk/permissions/permissions.json` (Pi cannot write there):
+
+```json
+{
+ "every":    { "mode": "all", "readOnly": true },
+ "projects": { "/Users/you/projects/site": { "mode": "ask" } }
+}
+```
+
+`mode` is `"ask"`, `"auto"` or `"all"`; `readOnly` is ghost mode. A thread takes the first that says something:
+its own choice (the chips), its project's entry (keyed by the folder's real path), `every`, then Ask with ghost
+mode on. So `every` covers projects added later too. Leave the file's other fields as they are; the chips keep
+what you wrote. A thread that chose with the chips keeps its choice: delete its entry under `threads` to make it
+follow the defaults. The gate reads the file before every command, so a change counts from Pi's next command.
+A mistake in the file (a mode it does not know, broken JSON) is no choice: Ask, with ghost mode on.
 
 **Auto needs a decision model.** Pi Desk has no model of its own: the question goes through Pi to a decision
 model (TypeSafe's Jev, Cloudflare's Clef, OpenAI's GPT-6 Luna through the Decisions API, a local one on
