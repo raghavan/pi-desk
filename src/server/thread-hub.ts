@@ -697,13 +697,6 @@ export class ThreadHub {
     });
   }
 
-  /** A thread waiting for review goes to the back of the queue. */
-  reviewLater(id: string): void {
-    const thread = this.thread(id);
-    if (!waitsForReview(thread)) throw new HostError("That thread is not waiting for review.");
-    this.update(id, (t) => void (t.queuedAt = this.now().toISOString()));
-  }
-
   /**
    * Stop Pi for threads nobody is looking at and that are doing nothing, oldest first, until few enough are running.
    * "Doing nothing" is asked of the host too (`isBusy`): a prompt Pi has not acknowledged yet does not show in the

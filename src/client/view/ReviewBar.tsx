@@ -1,56 +1,35 @@
-import { useState } from "react";
-import { reviewQueue } from "../../shared/hub.ts";
-import type { HubState, ThreadInfo } from "../../shared/hub.ts";
+import { useEffect, useState } from "react";
+import type { ThreadInfo } from "../../shared/hub.ts";
 import type { Connection } from "../net/connection.ts";
-
-/** "9:12 AM" today, "Dec 4, 9:12 AM" on another day. */
-export function finishedLabel(iso: string, now: Date = new Date()): string {
-  const when = new Date(iso);
-  if (Number.isNaN(when.getTime())) return "";
-  const time = when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  return when.toDateString() === now.toDateString() ? time : `${when.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time}`;
-}
+import { relativeTime } from "../view-model/header.ts";
 
 /**
- * Above a thread that waits for review: its place in the queue, and the two
- * ways out of it. "Reviewed, next" takes it out and opens the next one;
- * "Later" sends it to the back of the queue.
+ * On top of the message box of a thread that waits for review: when Pi finished, and "Reviewed", which takes the
+ * thread out of the queue and nothing more. You stay on the thread; the review chip in the sidebar opens the next one.
  */
-export function ReviewBar({ hub, thread, connection, onOpenThread }: { hub: HubState; thread: ThreadInfo; connection: Connection; onOpenThread: (threadId: string) => void }) {
+export function ReviewBar({ thread, connection }: { thread: ThreadInfo; connection: Connection }) {
   const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  // "12 min ago" has to keep counting while the thread is open.
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(tick);
+  }, []);
   const review = thread.review;
   if (!review) return null;
-  const queue = reviewQueue(hub.threads);
-  const place = queue.findIndex((t) => t.id === thread.id) + 1;
-  const next = queue.find((t) => t.id !== thread.id);
-  const act = (kind: "mark_reviewed" | "review_later") => {
+  const reviewed = () => {
     setBusy(true);
     void connection
-      .call({ kind, threadId: thread.id })
-      .then(() => {
-        if (next) onOpenThread(next.id);
-      })
+      .call({ kind: "mark_reviewed", threadId: thread.id })
       .catch((err: unknown) => window.alert(err instanceof Error ? err.message : String(err)))
       .finally(() => setBusy(false));
   };
   return (
     <div className="review-bar" role="region" aria-label="Review">
-      <span>
-        <strong>
-          Review {place} of {queue.length}
-        </strong>{" "}
-        · Pi finished at {finishedLabel(review.finishedAt)}
-      </span>
-      <span className="review-bar-actions">
-        {queue.length > 1 && (
-          <button type="button" className="btn btn-quiet" disabled={busy} title="Send it to the back of the queue" onClick={() => act("review_later")}>
-            Later
-          </button>
-        )}
-        <button type="button" className="btn btn-send" disabled={busy} title={next ? `Then open "${next.title}"` : "That was the last one"} onClick={() => act("mark_reviewed")}>
-          {next ? "Reviewed, next" : "Reviewed"}
-        </button>
-      </span>
+      <span title={new Date(review.finishedAt).toLocaleString()}>Completed {relativeTime(review.finishedAt, now)}</span>
+      <button type="button" className="btn btn-send btn-review" disabled={busy} title="Take it out of the review queue" onClick={reviewed}>
+        Reviewed
+      </button>
     </div>
   );
 }

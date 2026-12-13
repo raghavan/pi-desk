@@ -87,8 +87,6 @@ export type ClientMsg =
   | { kind: "intent_action"; reqId: string; threadId: string; intent: IntentAction }
   /** Take a thread out of the review queue: you have seen what Pi did. */
   | { kind: "mark_reviewed"; reqId: string; threadId: string }
-  /** Send a thread waiting for review to the back of the queue. */
-  | { kind: "review_later"; reqId: string; threadId: string }
   /** May Pi change files in an added folder of the thread shown, or only read them? */
   | { kind: "set_folder_access"; reqId: string; path: string; access: FolderAccess }
   /** `folder` only in the browser form; in the app a workspace is made from the folder dialog (`choose_workspace_folder` without an id). */
@@ -181,8 +179,7 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     case "open_thread":
     case "archive_thread":
     case "branch_thread":
-    case "mark_reviewed":
-    case "review_later": {
+    case "mark_reviewed": {
       const threadId = idString(value["threadId"]);
       return threadId === null ? null : { kind: value["kind"], reqId, threadId };
     }

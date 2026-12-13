@@ -794,13 +794,10 @@ describe("the hub: the review queue", () => {
     const waiting = r.hub.state().threads.find((t) => t.id === second)!;
     expect(waiting.review?.finishedAt).toBe(waiting.review?.queuedAt);
 
-    await pause();
-    r.hub.reviewLater(second);
-    expect(queue()).toEqual([first, second]);
-    r.hub.markReviewed(first);
     r.hub.markReviewed(second);
+    expect(queue()).toEqual([first]);
+    r.hub.markReviewed(first);
     expect(queue()).toEqual([]);
-    expect(() => r.hub.reviewLater(second)).toThrow(/not waiting/);
     // Kept across restarts: the store has the times.
     expect(r.store.read().threads.find((t) => t.id === second)?.reviewedAt).toBeDefined();
     await r.hub.stop();

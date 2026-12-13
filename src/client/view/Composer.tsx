@@ -32,11 +32,13 @@ interface ComposerProps {
   imageInput?: boolean | undefined;
   /** The conversation's settings (folders, permissions, model), shown under the box. */
   settings?: ReactNode;
+  /** The review bar of a thread waiting for review, attached to the top of the box. */
+  review?: ReactNode;
 }
 
 const carriesFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes("Files") ?? false;
 
-export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onResumeQueue, busy, stopping, onSend, onStop, viewing, attached, onToggleAttached, imageInput, settings }: ComposerProps) {
+export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onResumeQueue, busy, stopping, onSend, onStop, viewing, attached, onToggleAttached, imageInput, settings, review }: ComposerProps) {
   const [text, setText] = useState("");
   const [attachments, dispatch] = useReducer(attachReducer, noAttachments);
   const [dropping, setDropping] = useState(false);
@@ -209,7 +211,8 @@ export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onR
             The current model is not listed as taking images. Choose another from the model menu under the message box.
           </p>
         )}
-        <div className="box">
+        {review}
+        <div className={review ? "box under-review" : "box"}>
           <span className="gutter" aria-hidden="true">
             &gt;
           </span>

@@ -545,9 +545,6 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
       case "mark_reviewed":
         needHub().markReviewed(msg.threadId);
         break;
-      case "review_later":
-        needHub().reviewLater(msg.threadId);
-        break;
       case "set_folder_access":
         needHub().setFolderAccess(hubAndThread(context).threadId, msg.path, msg.access);
         break;

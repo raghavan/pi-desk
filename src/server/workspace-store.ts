@@ -73,7 +73,7 @@ export interface StoredThread {
   parentId?: string;
   /** When Pi last finished a turn in it. */
   turnEndedAt?: string;
-  /** Its place in the review queue: when it last joined the queue (a finished turn, or "Later"). */
+  /** Its place in the review queue: when it last joined the queue. Older stores may have it later than `turnEndedAt`, from the "Later" button that is gone. */
   queuedAt?: string;
   /** When you last saw or reviewed it. It waits for review while `queuedAt` is later than this. */
   reviewedAt?: string;

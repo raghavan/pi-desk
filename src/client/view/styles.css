@@ -4018,21 +4018,28 @@ button.icon:focus-visible,
   line-height: 1;
 }
 
+/* A tab on top of the message box (ReviewBar.tsx): the box below it loses its top corners. */
 .review-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: 0.5rem 1.25rem;
-  border-bottom: 1px solid var(--border);
+  padding: 0.35rem 0.6rem 0.35rem 0.9rem;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
   background: var(--add-bg);
   color: var(--add);
   font-size: 12.5px;
 }
 
-.review-bar-actions {
-  display: flex;
-  gap: 0.5rem;
+.review-bar .btn-review {
+  padding: 0.2rem 0.7rem;
+  font-size: 12px;
+}
+
+.box.under-review {
+  border-radius: 0 0 8px 8px;
 }
 
 /* ---- The thread's intent, at the top of the artifacts panel (IntentHeader.tsx) ---- */

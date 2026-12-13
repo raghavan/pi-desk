@@ -82,7 +82,7 @@ export interface ThreadInfo {
 export interface ThreadReview {
   /** When Pi finished the turn. */
   finishedAt: string;
-  /** Its place in the queue: the oldest goes first. Later than `finishedAt` after "Later". */
+  /** Its place in the queue: the oldest goes first. */
   queuedAt: string;
 }
 
