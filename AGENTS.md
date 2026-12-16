@@ -25,7 +25,13 @@ that would have failed before it. In the final answer, say what you ran and its 
 The verify gate (`src/pi-extension/verify-gate.ts`) sends a prompt back if code changed
 and no check ran after.
 
-## Pushing main
+## Branches and shipping
 
-Commit and merge to local `main` freely, but do not push `main` to `origin`.
-The owner pushes it. Push only when the user asks, and ask them how.
+- `dev` is the private integration branch. It never leaves this Mac.
+- A thread that changes code works in its own worktree on `thread/<name>`, started from `dev`
+  (a fork keeps its parent's worktree). Merge it into `dev` only after the checks pass and
+  the owner approves.
+- Never commit to `main` and never push `dev`, `thread/*` or `main`. The public `main` gets only
+  the one snapshot commit per ship made by `npm run ship` (`scripts/ship.ts`), which a scheduled
+  job on the owner's Mac runs.
+  The git hooks enforce this (`scripts/git-guard.ts`).

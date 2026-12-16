@@ -1,0 +1,21 @@
+#!/bin/sh
+# Runs on every change to a ref, whatever git command makes it: commit, merge,
+# reset, branch -f, update-ref, cherry-pick, rebase. Local main may move only
+# when `npm run ship` moves it (scripts/ship.ts sets PI_DESK_SHIP=1), so no
+# agent can put work on main and skip dev. See scripts/git-guard.ts for the
+# rest of the guard.
+#
+# Plain sh, not Node: git runs this for every ref it changes, fetches included.
+
+[ "$1" = "prepared" ] || exit 0
+[ "${PI_DESK_SHIP:-}" = "1" ] && exit 0
+
+status=0
+while read -r old new ref; do
+  # old = new: git rewrites the ref without moving it (reset --hard, checking out main).
+  if [ "$ref" = "refs/heads/main" ] && [ "$old" != "$new" ]; then
+    echo "git-guard: main moves only with npm run ship. Work on dev or a thread/<name> branch instead (git switch dev)." >&2
+    status=1
+  fi
+done
+exit $status

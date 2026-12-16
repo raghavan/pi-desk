@@ -15,6 +15,7 @@ import type { KeyFacts, KeyPlace } from "../view-model/keys.ts";
 import { buildFileIndex } from "../view-model/linkify.ts";
 import { nextSidebarThread, numberedThreads } from "../view-model/hub.ts";
 import type { OpenedArtifacts } from "../view-model/hub.ts";
+import type { ReadingPlace, ReadingPlaces } from "../view-model/reading-place.ts";
 import { parseOpenHash } from "../view-model/links.ts";
 import { frontPanel, panelOrder } from "../view-model/panels.ts";
 import type { SidePanel } from "../view-model/panels.ts";
@@ -91,6 +92,8 @@ interface Chrome {
   onDockOpen: (open: boolean) => void;
   /** The artifact each thread has open in the panel, for as long as the window is open. */
   dockOpened: OpenedArtifacts;
+  /** Where you were reading in each thread's conversation, for as long as the window is open. */
+  readingPlaces: ReadingPlaces;
   sidebarShown: boolean;
   onToggleSidebar: () => void;
   onOpenArtifact: (artifact: ArtifactInfo) => void;
@@ -132,6 +135,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
   const [artifact, setArtifact] = useState<ArtifactInfo | null>(null);
   const archiving = useRef(false);
   const dockOpened = useRef<OpenedArtifacts>(new Map());
+  const readingPlaces = useRef<ReadingPlaces>(new Map());
 
   const thread = hub.threads.find((t) => t.id === current) ?? null;
   const openThread = useCallback(
@@ -226,6 +230,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     dockOpen,
     onDockOpen: setDockOpen,
     dockOpened: dockOpened.current,
+    readingPlaces: readingPlaces.current,
     sidebarShown,
     onToggleSidebar: toggleSidebar,
     onOpenArtifact: setArtifact,
@@ -389,6 +394,16 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
 
   const tools = app?.tools ?? NO_TOOLS;
 
+  // This Workbench is drawn anew for each thread (keyed by it), so the thread it shows does not change under it.
+  const readingThread = chrome?.thread?.id;
+  const readingPlaces = chrome?.readingPlaces;
+  const onReadingPlace = useCallback(
+    (place: ReadingPlace) => {
+      if (readingThread !== undefined) readingPlaces?.set(readingThread, place);
+    },
+    [readingThread, readingPlaces],
+  );
+
   // A place in the code can be named in the page address (`#open=src/a.ts:12`).
   // It is consumed once and removed, so a reload does not reopen it.
   useEffect(() => {
@@ -480,7 +495,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
     <div className={chrome ? "main" : "app"}>
       <Header ui={ui} connection={connection} busy={busy} chrome={chrome} artifacts={chrome?.thread && app !== null && view === "conversation" ? { ...dockStatus, onToggle: toggleDock } : undefined} />
       <Banners ui={ui} onRestart={connection.restartAgent} onDismissError={() => store.dispatch({ type: "dismiss_error" })} />
-      {chrome && view === "everything" && <Library hub={chrome.hub} connection={connection} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} onOpenThread={chrome.onOpenThread} />}
+      {chrome && view === "everything" && <Library hub={chrome.hub} connection={connection} refreshKey={refreshKey} onOpenThread={chrome.onOpenThread} />}
       {chrome && chrome.thread === null && view === "conversation" && (
         <div className="no-thread">
           <p>No thread is open.</p>
@@ -502,6 +517,8 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
             cwd={cwd}
             run={app?.run ?? null}
             loaded={app !== null}
+            place={readingThread ? chrome?.readingPlaces.get(readingThread) : undefined}
+            onPlace={onReadingPlace}
           />
           <Composer canSend={canPrompt(ui)} canQueue={canQueue(ui)} queue={app?.queue ?? NO_QUEUE} queuePaused={app?.queuePaused ?? false} onUnqueue={connection.unqueuePrompt} onResumeQueue={connection.resumeQueue} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} settings={<ComposerSettings ui={ui} connection={connection} busy={busy} chrome={chrome} />} review={chrome?.thread?.review ? <ReviewBar key={chrome.thread.id} thread={chrome.thread} connection={connection} /> : undefined} />
         </div>

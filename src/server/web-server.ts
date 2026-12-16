@@ -388,6 +388,14 @@ async function answerQuery(reqId: string, query: Query, context: ClientContext):
         if (!options.hub) throw new Error(NO_HUB);
         data = options.hub.memoryPlaces();
         break;
+      case "archived_threads":
+        if (!options.hub) throw new Error(NO_HUB);
+        data = options.hub.archivedThreads(query.text);
+        break;
+      case "archived_conversation":
+        if (!options.hub) throw new Error(NO_HUB);
+        data = options.hub.archivedConversation(query.threadId);
+        break;
       case "memory_file": {
         const { hub, threadId } = hubAndThread(context);
         data = hub.memoryText(threadId, query.path);
@@ -531,6 +539,9 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
         }
         break;
       }
+      case "restore_thread":
+        needHub().restoreThread(msg.threadId);
+        break;
       case "branch_thread":
         context.show(await needHub().branchThread(msg.threadId));
         break;

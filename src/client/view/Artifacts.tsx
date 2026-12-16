@@ -8,6 +8,7 @@ import { FileLink, LinkedText } from "./FileLink.tsx";
 import { Explainer } from "./Explainer.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { CopyButton } from "./CopyButton.tsx";
+import { PlacedVideo } from "./PlacedVideo.tsx";
 
 /** The address of a knowledge base file, for an `<img>` or the explainer's sound. */
 export const kbUrl = (rel: string): string => `/kb/${rel.split("/").map(encodeURIComponent).join("/")}`;
@@ -17,14 +18,14 @@ const CONTENT_GLYPH: Record<ArtifactContent, string> = { video: "▶", audio: "�
 /** The sign an artifact is listed with: what it holds, except that a snapshot and a list of problems keep their own. */
 export const glyphOf = (artifact: ArtifactInfo): string => (artifact.kind === "problems" ? "☑" : artifact.kind === "snapshot" ? "◷" : CONTENT_GLYPH[artifact.content]);
 /** One word for what it is: its kind, or for a plain file that is no document, the kind of file ("mp4", "py"). */
-const oneWord = (artifact: ArtifactInfo): string => (artifact.kind === "note" && artifact.content !== "document" ? (/\.([a-z0-9]+)$/i.exec(artifact.rel)?.[1]?.toLowerCase() ?? KIND_ONE.note) : KIND_ONE[artifact.kind]);
+export const oneWord = (artifact: ArtifactInfo): string => (artifact.kind === "note" && artifact.content !== "document" ? (/\.([a-z0-9]+)$/i.exec(artifact.rel)?.[1]?.toLowerCase() ?? KIND_ONE.note) : KIND_ONE[artifact.kind]);
 
 /**
  * One frame of a video, as its thumbnail: the frame a third of the way in,
  * which is past an opening title or a black first frame and still early
  * enough to be what the video is about. Only that frame is fetched.
  */
-function VideoFrame({ src }: { src: string }) {
+export function VideoFrame({ src }: { src: string }) {
   return (
     <video
       className="artifact-frame"
@@ -129,8 +130,7 @@ export function ArtifactBody({ artifact, connection, onNarrate, narrating }: { a
         </div>
       )}
       {view === "image" && <img className="artifact-image" src={`${kbUrl(rel)}?v=${encodeURIComponent(modified)}`} alt={artifact.title} />}
-      {/* biome-ignore lint/a11y/useMediaCaption: the file is the user's own; its captions, if any, are in it */}
-      {view === "video" && <video className="explainer-video" src={`${kbUrl(rel)}?v=${encodeURIComponent(modified)}`} controls preload="metadata" />}
+      {view === "video" && <PlacedVideo className="explainer-video" src={`${kbUrl(rel)}?v=${encodeURIComponent(modified)}`} />}
       {/* biome-ignore lint/a11y/useMediaCaption: the file is the user's own sound; there is no text of it to show */}
       {view === "audio" && <audio className="artifact-audio" src={`${kbUrl(rel)}?v=${encodeURIComponent(modified)}`} controls preload="metadata" />}
       {view === "markdown" && text !== null && <Markdown text={text} />}

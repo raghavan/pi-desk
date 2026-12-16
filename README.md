@@ -146,11 +146,11 @@ linked folders, files Pi has read, and context window usage. Pi reports the tota
 Pi Desk estimates the breakdown by category. A saved project note can be available
 for later retrieval without taking up space in every prompt.
 
-**How it works, in four minutes.** A narrated walk through the parts: what Pi does and what Pi Desk does, the
-four processes, the life of a prompt, the state, the permission gate, the code reader, and what happens when Pi
-stops. It has captions, so it can be watched with the sound off.
+**Pi, Pi Desk and flow, in three minutes.** A narrated walk through one prompt: Pi's loop and its four tools,
+how Pi Desk drives Pi over JSON lines, the permission gate (allow, ask or block), the three modes, ghost mode's
+sandbox, and why only a command that needs your logins stops you. Then the queue, threads side by side, and the reader.
 
-https://github.com/user-attachments/assets/4a0c8b6b-e6ae-418d-832d-16cd8be27556
+https://github.com/user-attachments/assets/8c6db22a-1f0a-4d7a-b8a8-4b51cb3d3f39
 
 Status: **all planned phases built** — the agent (Phases 1 to 3), the Mac app (R1), the reader with navigation
 (R2, R3), the reader tied to the agent (R4), and sessions and polish (R5). Images can be attached to a prompt
@@ -189,8 +189,10 @@ else the open thread's) and opens straight in the conversation:
 
 Pi Desk runs no git command that changes a repository: a thread's folders are used as they are. It never makes
 or removes a worktree or a branch, and never removes a session or an artifact: "Archive" (right-click a
-thread) and "Remove from Pi Desk" only take things off the list. There is no way yet to bring an archived
-thread back to the list; it stays in `workspaces.json` with its session file untouched.
+thread) and "Remove from Pi Desk" only take things off the list. An archived thread stays in `workspaces.json`
+with its session file untouched. Find it in the Library under **Archived threads**: the search box looks in
+titles, work folder names and what you wrote (not in Pi's answers), the conversation is shown read only, and
+**Restore and continue** puts the thread back in the sidebar and opens it.
 
 Right-click a thread and choose **Fork** to start a new thread from it: the new thread begins with a copy of the
 conversation so far, in a session file of its own, and is listed under the thread it came from. Both use the
@@ -255,10 +257,15 @@ changed first within each:
 | Data | `.json`, `.yaml`, `.toml`, `.csv`, `.tsv`, `.xml` |
 
 The type comes from the file's extension; a file of any other kind is not listed. The **Library** (the button under "+ New project" in the
-sidebar, ⇧⌘B) shows what every thread saved: one group per thread, the thread whose artifact changed most
-recently on top, and in each group the artifacts under the same headings, the most recently changed first. A video or a sound file plays in place. A video's card shows a frame of
-it, taken a third of the way in; an explainer's card shows a frame of its finished video, or its first scene's
-picture when there is no video yet.
+sidebar, ⇧⌘B) shows what every thread saved, as a list beside the entry chosen in it (↑ and ↓ move through the
+list). Each row gives the title, a line on what the file is, the thread that made it, the file's name and its
+age. That line is read from the file itself, never written by a model: a document's first paragraph, a script's
+docstring or opening comment, a table's columns and rows, a JSON or YAML file's keys, a page's description. A
+file that says nothing of itself gets none. Pictures are shown as a grid. The entry chosen is shown in full on
+the right: a document as text, a page as the page, a video or a sound file playing in place. A video's row shows
+a frame of it, taken a third of the way in; an explainer's row shows a frame of its finished video, or its first
+scene's picture when there is no video yet. In a folder the explainer-video skill made (it holds `beats.json`),
+only the videos and notes are listed, not the files they were made from.
 
 **The artifacts panel** (⌘J) is a column beside the conversation; drag its left edge to resize it. Close it
 with × or ⌘J and a small tab with the count stays on the window's edge. Open or closed, it stays that way when
@@ -675,6 +682,16 @@ as the next version, tagged `v<version>` and marked **Latest**. The file is alwa
 A push whose tests fail publishes nothing, and the link keeps giving the build before it. Neither does a
 push that only changes documentation (Markdown files, the README's artwork) or the workflow itself.
 
+- **Shipping.** Work happens on the private `dev` branch (each thread on its own `thread/<name>` branch,
+  merged into `dev` once approved); neither is ever pushed. `npm run ship` publishes `dev` as committed:
+  it runs the type check and tests in a fresh checkout of it (under `.worktrees/`, removed afterwards),
+  then pushes one commit to `main` whose files are exactly `dev`'s, so the public history shows one commit
+  per ship, not how the work went. Its message is made for it and unique, e.g.
+  `Update 2026-12-15 #2: src/client, test`. Nothing new on `dev` is not an error. If `main` gained something
+  `dev` lacks (a merged pull request), ship asks you to `git merge origin/main` into `dev` first. The
+  maintainer's Mac runs it on a schedule; it can also be run by hand from any folder of the repository.
+  The hooks refuse any move of local `main` that ship did not make (a commit, merge, reset, `branch -f`,
+  cherry-pick), pushes of `dev` and `thread/*`, and any push to `main` not made by ship.
 - **Versions** go up by themselves, one patch at a time: after 3.1.5 comes 3.1.6
   ([scripts/next-version.ts](scripts/next-version.ts)). The version is stamped into the app when it is built;
   nothing is committed back. To start a new line, run `npm version minor` (or `major`): the next build is
@@ -722,7 +739,7 @@ into it. Two git hooks (in `.githooks/`, switched on by `npm install`) enforce t
 | When | What is checked |
 |---|---|
 | Every commit | The staged files: contents and file names |
-| Every push | Every commit being pushed: the lines it adds, its message, and the author and committer email. Then the type check and the tests (`PI_DESK_SKIP_TESTS=1 git push` skips those two only) |
+| Every push | That it is allowed: never `dev` or `thread/*`, and `main` only from `npm run ship`. Then every commit being pushed: the lines it adds, its message, and the author and committer email. Then the type check and the tests (`PI_DESK_SKIP_TESTS=1 git push` skips those two only) |
 
 What counts as a finding:
 
@@ -813,11 +830,11 @@ src/client/     browser
   view-model/         what a tool card says, how a diff is laid out, which text is a file link (pure)
   reader/             loads the Monaco editor, lazily
   view/               React components (Markdown.tsx draws replies; Header.tsx has the session and model menus)
-scripts/        smoke test, app check, app bundle, release (make-release.ts, next-version.ts) and icon builders, recording tools
+scripts/        smoke test, app check, app bundle, release (make-release.ts, next-version.ts, ship.ts, git-guard.ts) and icon builders, recording tools
   pii-check.ts        the PII check (files, staged changes, commits)
   pii/                its rules, and what it reads about this machine
   network-check.ts    watches the running app's sockets
-.githooks/      pre-commit and pre-push: the local CI
+.githooks/      pre-commit, pre-merge-commit, reference-transaction and pre-push: the local CI and the branch guard
 test/           Vitest; fixtures are recorded real Pi output
 ```
 

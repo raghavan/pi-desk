@@ -264,3 +264,11 @@ describe("side panels: which one stays beside the conversation in a narrow row",
     expect(order).toEqual(["context", "reader"]);
   });
 });
+
+describe("sidebar top", () => {
+  it("shows no π desk logo", () => {
+    const sidebar = readFileSync(fileURLToPath(new URL("../src/client/view/Sidebar.tsx", import.meta.url)), "utf8");
+    expect(sidebar).not.toContain("π desk");
+    expect(sidebar).not.toContain('className="brand"');
+  });
+});

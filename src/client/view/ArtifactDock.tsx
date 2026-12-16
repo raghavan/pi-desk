@@ -2,16 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import type { ArtifactInfo, ExplainerAnswer, ThreadInfo } from "../../shared/hub.ts";
 import type { Connection } from "../net/connection.ts";
 import { relativeTime } from "../view-model/header.ts";
-import { freshArtifacts, leadVideo, rememberOpened } from "../view-model/hub.ts";
+import { freshArtifacts, leadVideo, rememberOpened, spaceGoesToVideo } from "../view-model/hub.ts";
 import type { OpenedArtifacts } from "../view-model/hub.ts";
 import { ArtifactBody, ArtifactsByContent, kbUrl } from "./Artifacts.tsx";
 import { Explainer } from "./Explainer.tsx";
 import { IntentHeader } from "./IntentHeader.tsx";
+import { PlacedVideo } from "./PlacedVideo.tsx";
+import { getPref, setPref } from "../net/prefs.ts";
+import { keptDockWidth } from "../view-model/video-place.ts";
 import { needsYou } from "../../shared/intent.ts";
 
 /** The narrowest it is dragged to, and about what the stylesheet gives it (30rem) until it is dragged. */
 const MIN_WIDTH = 280;
 const DEFAULT_WIDTH = 480;
+/** The width you dragged it to: the window's, the same in every thread, and kept for later sessions like the sidebar's. */
+const WIDTH_KEY = "pi-desk.artifacts-width";
 
 export interface ArtifactDockProps {
   thread: ThreadInfo;
@@ -46,7 +51,8 @@ export interface ArtifactDockProps {
  * close it with × or ⌘J. Open, it stays open when you change threads, until you close it. A new artifact, or an intent that asks for you, puts a dot on that icon instead.
  * A new artifact is marked as new in the list and does not replace what is open, so a video that is
  * playing keeps playing; a new video, explainer or not, shows in its place at the top of the list.
- * What you open stays open in its thread: go to another thread and back, and it is open again (until the app quits).
+ * What you open stays open in its thread: go to another thread and back, and it is open again (until the app quits),
+ * and a video you stopped in the middle is at the same place (`PlacedVideo`). The width you drag it to is the same in every thread.
  *
  * At the top is the thread's intent (`IntentHeader`).
  */
@@ -68,9 +74,16 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
   const [wanted, setWanted] = useState(startOpen);
   const [narrating, setNarrating] = useState(false);
   const known = useRef<ArtifactInfo[] | null>(null);
+  /** The first look has been asked for: later ones wait out a burst of writes, the first does not. */
+  const looked = useRef(false);
   const panel = useRef<HTMLElement>(null);
   const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
-  const [width, setWidth] = useState<number | undefined>();
+  const [width, setWidthHere] = useState<number | undefined>(() => keptDockWidth(getPref(WIDTH_KEY), MIN_WIDTH));
+  const setWidth = (next: number | undefined) => {
+    const rounded = next === undefined ? undefined : Math.round(next);
+    setWidthHere(rounded);
+    setPref(WIDTH_KEY, rounded === undefined ? null : String(rounded));
+  };
   const [resizing, setResizing] = useState(false);
   const resize = (next: number) => {
     const available = panel.current?.parentElement?.clientWidth ?? window.innerWidth;
@@ -82,6 +95,7 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
   useEffect(() => {
     let current = true;
     const timer = setTimeout(() => {
+      looked.current = true;
       connection.query({ type: "explainer" }).then(
         (answer) => current && setExplainer(answer),
         () => undefined, // no explainer to show: the list stands without it
@@ -102,7 +116,7 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
         },
         () => undefined, // no list, no panel: the conversation is unaffected
       );
-    }, 400); // a tool that writes three files in a row is one look, not three
+    }, looked.current ? 400 : 0); // a tool that writes three files in a row is one look, not three; a thread just opened is looked at at once
     return () => {
       current = false;
       clearTimeout(timer);
@@ -162,6 +176,26 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
     onStatus({ open: visible, count: list.length, fresh: fresh.size, asks: asks !== null });
   }, [onStatus, visible, list.length, fresh.size, asks]);
 
+  // Space plays or pauses the panel's video: the one playing, else the first shown. Not while a dialog is open,
+  // and not where space already means something (typing, a button, a focused video).
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const landed = target === null || target === document.body ? null : { tagName: target.tagName, isContentEditable: target.isContentEditable, role: target.getAttribute("role") };
+      if (!spaceGoesToVideo(event, landed)) return;
+      if (document.querySelector('[role="dialog"]') !== null) return;
+      const videos = [...(panel.current?.querySelectorAll<HTMLVideoElement>("video.explainer-video") ?? [])];
+      const video = videos.find((v) => !v.paused && !v.ended) ?? videos[0];
+      if (video === undefined) return;
+      event.preventDefault();
+      if (video.paused || video.ended) video.play().catch(() => undefined);
+      else video.pause();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [visible]);
+
   if (!visible) return null;
 
   return (
@@ -213,7 +247,8 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
         </button>
       </div>
       <IntentHeader thread={thread} connection={connection} turn={turn} artifacts={list.length} />
-      {list.length === 0 ? (
+      {artifacts === null ? null : list.length === 0 ? (
+        // Only once the list has come: until then (a thread just opened) the panel does not say it is empty.
         <p className="dock-empty">
           Nothing saved yet. Ask Pi in the message box for an explainer, a diagram or a summary: Pi saves it to this thread's knowledge base folder, and it appears here.
         </p>
@@ -236,8 +271,7 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
             )}
             {lead !== undefined && lead.kind !== "explainer" && (
               <section className="dock-hero" aria-label={`Latest video: ${lead.title}`}>
-                {/* biome-ignore lint/a11y/useMediaCaption: the file is the user's own; its captions, if any, are in it */}
-                <video key={lead.rel} className="explainer-video" src={`${kbUrl(lead.rel)}?v=${encodeURIComponent(lead.modified)}`} controls preload="metadata" playsInline />
+                <PlacedVideo key={lead.rel} className="explainer-video" src={`${kbUrl(lead.rel)}?v=${encodeURIComponent(lead.modified)}`} playsInline />
                 <p className="dock-hero-caption">
                   <span className="dock-hero-title">{lead.title}</span>
                   <span className="dock-meta">latest video · saved {relativeTime(lead.modified, now)}</span>

@@ -216,6 +216,15 @@ export interface ArtifactInfo {
   /** The workspace and thread that own that work folder, when one does. */
   workspaceId?: string;
   threadId?: string;
+  /** When no open thread owns the folder but an archived one does: that thread, which can be restored. */
+  archivedThreadId?: string;
+  /** The title of the thread that owns the folder, open or archived. */
+  threadTitle?: string;
+  /**
+   * What it is, in a line taken from the file itself: a document's first sentence, a script's docstring or first
+   * comment, a table's columns, a JSON file's keys, a page's description. Never written by a model.
+   */
+  summary?: string;
   /**
    * What a video is shown by in a list, relative to the knowledge base like `rel`: the video file itself (a frame
    * of it is shown), or for an explainer with no finished video, its first scene's picture.
@@ -225,6 +234,35 @@ export interface ArtifactInfo {
   detail?: string;
   /** How it can be shown: as text (markdown), as an image, by the explainer player, as a web page (an `.html` file, drawn in a locked frame), or by the browser's own video or sound player. */
   view: "markdown" | "image" | "explainer" | "text" | "html" | "video" | "audio";
+}
+
+// ---- archived threads ---------------------------------------------------------
+
+/** An archived thread, as the library lists it. */
+export interface ArchivedThread {
+  id: string;
+  title: string;
+  workspaceId: string;
+  /** ISO time. */
+  lastActive: string;
+  /** Its memory in the knowledge base: the project, and the work folder once it has one. */
+  project: string;
+  topic?: string;
+  /**
+   * Something you wrote in it: where the words searched for are, when they are in what you wrote and not in the
+   * title; otherwise the start of your first message.
+   */
+  said?: string;
+}
+
+/** One step of an archived thread's conversation, read from its session: what you wrote, what Pi answered, or how many tools Pi ran in between. */
+export type ConversationItem = { who: "you" | "pi"; text: string } | { who: "tools"; count: number };
+
+export interface ArchivedConversation {
+  threadId: string;
+  items: ConversationItem[];
+  /** How many earlier items were left out: only the last ones are sent. */
+  earlier: number;
 }
 
 // ---- the explainer ----------------------------------------------------------

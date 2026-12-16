@@ -1,0 +1,8 @@
+#!/bin/sh
+# Runs before git makes a merge commit (pre-commit does not): main gets only
+# what `npm run ship` makes (scripts/git-guard.ts).
+if ! command -v node >/dev/null 2>&1; then
+  echo "pre-merge-commit: node was not found, so the branch check could not run. Merge from a shell where Node 24 or newer is on the PATH." >&2
+  exit 1
+fi
+exec node scripts/git-guard.ts commit

@@ -102,7 +102,6 @@ export function Sidebar(props: SidebarProps) {
       />
       {resizing && <div className="dock-resize-shield" />}
       <div className="sidebar-top">
-        <span className="brand">π desk</span>
         <span className="spacer" />
         {queue.length > 0 && (
           <button
@@ -148,7 +147,7 @@ export function Sidebar(props: SidebarProps) {
         ))}
       </div>
       <NewWorkspace hub={hub} connection={connection} />
-      <button type="button" className={`side-action side-library${props.libraryOpen ? " current" : ""}`} aria-pressed={props.libraryOpen} title="Everything your threads have saved to the knowledge base, thread by thread and by type" onClick={props.onLibrary}>
+      <button type="button" className={`side-action side-library${props.libraryOpen ? " current" : ""}`} aria-pressed={props.libraryOpen} title="Everything your threads have saved to the knowledge base, and the threads you archived" onClick={props.onLibrary}>
         <span>Library</span>
         <kbd>⇧⌘B</kbd>
       </button>

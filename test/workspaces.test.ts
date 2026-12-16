@@ -27,6 +27,7 @@ import { startWebServer } from "../src/server/web-server.ts";
 import type { RunningWebServer } from "../src/server/web-server.ts";
 import { MAX_THREADS, WorkspaceStore } from "../src/server/workspace-store.ts";
 import { changedFiles, currentBranch } from "../src/server/worktrees.ts";
+import { readConversation } from "../src/server/archived.ts";
 import { formatFolderNote, formatMemoryNote, parseMemoryNote, parsePromptNotes } from "../src/shared/folders.ts";
 import { DEFAULT_THREAD_TITLE, NO_FOLDER_WORKSPACE, defaultMemoryProject, reviewQueue, parseExplainerScript, readingSeconds, slugify, titleFromMessage } from "../src/shared/hub.ts";
 import type { HubState } from "../src/shared/hub.ts";
@@ -355,6 +356,56 @@ describe("the knowledge base", () => {
     // A video is shown by a frame of itself; an explainer by its finished video.
     const thumb = Object.fromEntries(found.filter((a) => a.thumb !== undefined).map((a) => [a.rel.replace("projects/reader/work/offline-sync/", ""), a.thumb?.replace("projects/reader/work/offline-sync/", "")]));
     expect(thumb).toEqual({ "explainer/script.json": "explainer/explainer.mp4", "demo/walkthrough.mp4": "demo/walkthrough.mp4" });
+  });
+
+  it("says what each file is in a line taken from the file itself, and nothing for a file that says nothing", () => {
+    file(join(work, "spec.md"), "---\nstatus: draft\n---\n# Spec\n\n> **Offline** saves are kept in [a queue](q.md) and `sent` later.\nSecond line.\n\nNext paragraph.");
+    file(join(work, "list.md"), "# List\n\n- [ ] first thing\n- second");
+    file(join(work, "long.md"), `# Long\n\n${"word ".repeat(80)}`);
+    file(join(work, "scripts", "find.py"), '#!/usr/bin/env python3\n"""Find threads by what you wrote.\n\nUsage: find.py WORD"""\nimport sys');
+    file(join(work, "scripts", "plain.py"), "import sys\nprint(1)");
+    file(join(work, "scripts", "build.sh"), "#!/bin/sh\n# Build the video:\n# speak, draw, join.\n\nset -e");
+    file(join(work, "scripts", "view.ts"), '// @ts-nocheck\n/**\n * The list of artifacts.\n * @param x nothing\n */\nexport {}');
+    file(join(work, "scripts", "main.c"), "#include <stdio.h>\nint main() {}");
+    file(join(work, "data", "settings.json"), JSON.stringify({ model: "m", thinking: "low", projects: {}, theme: 1, voice: 2, extra: 3 }));
+    file(join(work, "data", "rows.json"), JSON.stringify([{ id: 1, title: "a" }, { id: 2, title: "b" }]));
+    file(join(work, "data", "alerts.csv"), 'date,job,"kind"\n1,a,b\n2,c,d\n');
+    file(join(work, "data", "conf.yaml"), "# comment\nname: x\nsteps:\n  - a\nvoice: y\n");
+    file(join(work, "data", "broken.json"), "{ nope");
+    file(join(work, "pages", "described.html"), '<title>Mock</title><meta name="description" content="Three ways in &amp; out"><h1>Mock</h1>');
+    file(join(work, "pages", "headed.html"), "<title>Mock</title><style>h1{}</style><h1>Mock</h1><p>One <b>open</b> question</p>");
+    file(join(work, "pages", "template.html"), "<title>T</title><h1>{{p.hook}}</h1><p>{{p.body}}</p>");
+    const said = Object.fromEntries(listArtifacts(kb, { project: "reader", topic: "offline-sync" }).map((a) => [a.rel.replace("projects/reader/work/offline-sync/", ""), a.summary]));
+    expect(said["spec.md"]).toBe("Offline saves are kept in a queue and sent later. Second line."); // the first paragraph, without its marks
+    expect(said["list.md"]).toBe("first thing second");
+    expect(said["long.md"]?.length).toBeLessThanOrEqual(201);
+    expect(said["long.md"]?.endsWith("…")).toBe(true);
+    expect(said["diagrams/data-flow.md"]).toBe("key");
+    expect(said["snapshots/2026-12-05-1120.md"]).toBeUndefined(); // a heading and nothing else
+    expect(said["scripts/find.py"]).toBe("Find threads by what you wrote.");
+    expect(said["scripts/plain.py"]).toBeUndefined();
+    expect(said["scripts/build.sh"]).toBe("Build the video: speak, draw, join.");
+    expect(said["scripts/view.ts"]).toBe("The list of artifacts.");
+    expect(said["scripts/main.c"]).toBeUndefined(); // "#include" is no comment in C
+    expect(said["data/settings.json"]).toBe("6 keys: model, thinking, projects, theme, voice, …");
+    expect(said["data/rows.json"]).toBe("2 items, each with id, title");
+    expect(said["data/alerts.csv"]).toBe("3 columns (date, job, kind) · 2 rows");
+    expect(said["data/conf.yaml"]).toBe("Keys: name, steps, voice");
+    expect(said["data/broken.json"]).toBeUndefined();
+    expect(said["pages/described.html"]).toBe("Three ways in & out");
+    expect(said["pages/headed.html"]).toBe("One open question"); // its heading is its title: the first paragraph says more
+    expect(said["pages/template.html"]).toBeUndefined();
+    expect(said["explainer/script.json"]).toBe("A."); // its first line
+    expect(said["diagrams/data-flow.svg"]).toBeUndefined();
+  });
+
+  it("lists only the videos and notes of a folder the explainer-video skill made, not what they were made from", () => {
+    const video = join(work, "how-it-works");
+    for (const part of ["beats.json", "brief.json", "timeline.json", "timeline.js", "scene.html", "check.png", "narration.wav", "stills/picture.json", "stills/still_1.jpg"]) file(join(video, part), "{}");
+    file(join(video, "how-it-works.mp4"), "video");
+    file(join(video, "README.md"), "# How it works\n\nThe video and how to build it.");
+    const found = listArtifacts(kb, { project: "reader", topic: "offline-sync" }).map((a) => a.rel.replace("projects/reader/work/offline-sync/", "")).filter((rel) => rel.startsWith("how-it-works/"));
+    expect(found.sort()).toEqual(["how-it-works/README.md", "how-it-works/how-it-works.mp4"]);
   });
 
   it("shows an explainer that has no finished video by its first scene's picture", () => {
@@ -1716,6 +1767,23 @@ describe("a page and the hub", () => {
     ws.close();
   });
 
+  it("lists archived threads, shows one's conversation, and restores it for a page", async () => {
+    const r = rig();
+    const a = dir("a");
+    const first = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
+    const old = await r.hub.createThread({ workspaceId: "a", title: "Old work", folders: [{ path: a, access: "write" }] });
+    await r.hub.archiveThread(old);
+    const { ws, msgs, ask } = await serve(r);
+    await until(() => msgs.some((m) => m.kind === "hub" && m.current === first));
+    expect(await ask({ kind: "query", query: { type: "archived_threads", text: "old" } })).toMatchObject({ ok: true, data: [{ id: old, title: "Old work" }] });
+    expect(await ask({ kind: "query", query: { type: "archived_conversation", threadId: old } })).toMatchObject({ ok: true, data: { threadId: old, items: [] } });
+    expect(await ask({ kind: "query", query: { type: "archived_conversation", threadId: first } })).toMatchObject({ ok: false, error: expect.stringContaining("not archived") });
+    expect(await ask({ kind: "restore_thread", threadId: old })).toMatchObject({ ok: true });
+    await until(() => msgs.some((m) => m.kind === "hub" && m.hub.threads.some((t) => t.id === old)));
+    expect(await ask({ kind: "restore_thread", threadId: old })).toMatchObject({ ok: false, error: expect.stringContaining("not archived") });
+    ws.close();
+  });
+
   it("tells a page that shows no thread so, instead of failing", async () => {
     const r = rig();
     const a = dir("a");
@@ -2161,5 +2229,122 @@ describe("found by the second review", () => {
     // Keeping the place it has is never refused, also before its folder is made.
     const second = await r.hub.createThread({ workspaceId: "reader", title: "Named", folders: [] });
     r.hub.setMemory(second, { project: "reader", topic: "named" });
+  });
+});
+
+describe("archived threads: found, read and restored", () => {
+  const entry = (id: string, parentId: string | null, message: object) => JSON.stringify({ type: "message", id, parentId, timestamp: "2026-12-05T10:00:00Z", message });
+  /** A session as Pi writes it: a branch that was left, Pi Desk's notes, tool calls and their output. */
+  function session(path: string): string {
+    return file(
+      path,
+      [
+        JSON.stringify({ type: "session", version: 3, id: "s", timestamp: "2026-12-05T10:00:00Z", cwd: "/x" }),
+        entry("u1", "s", { role: "user", content: [{ type: "text", text: '[Folders added to this conversation: "/x". Files in them need their full path.]\n\nFind the parser bug' }] }),
+        JSON.stringify({ type: "custom_message", customType: "pi-desk/context", id: "c1", parentId: "u1", content: "[Memory of this thread, in the knowledge base.]" }),
+        entry("a1", "c1", { role: "assistant", content: [{ type: "thinking", thinking: "hmm" }, { type: "text", text: "Looking." }, { type: "toolCall", id: "t", name: "read", arguments: {} }, { type: "toolCall", id: "t2", name: "grep", arguments: {} }] }),
+        entry("r1", "a1", { role: "toolResult", toolCallId: "t", content: [{ type: "text", text: "output of the tool: zebra" }] }),
+        entry("a2", "r1", { role: "assistant", content: [{ type: "text", text: "Fixed the tokenizer." }] }),
+        entry("u2", "a2", { role: "user", content: "a question about kittens, on a branch that was left" }),
+        entry("u3", "a2", { role: "user", content: "[Viewing src/a.ts:3]\n\nnow add a test" }),
+        "{ a line cut off while it was writ",
+        entry("a3", "u3", { role: "assistant", content: [{ type: "toolCall", id: "t3", name: "edit", arguments: {} }] }),
+      ].join("\n"),
+    );
+  }
+
+  it("reads the conversation on its current branch: your words without Pi Desk's notes, Pi's text, its tools counted", () => {
+    expect(readConversation(session(join(base, "s.jsonl")))).toEqual([
+      { who: "you", text: "Find the parser bug" },
+      { who: "pi", text: "Looking." },
+      { who: "tools", count: 2 },
+      { who: "pi", text: "Fixed the tokenizer." },
+      { who: "you", text: "now add a test" },
+      { who: "tools", count: 1 },
+    ]);
+    expect(() => readConversation(join(base, "gone.jsonl"))).toThrow(/not on this Mac/);
+  });
+
+  async function archived() {
+    const r = rig();
+    const project = dir("reader");
+    const path = session(join(base, "sessions", "old.jsonl"));
+    r.sessions.set(project, [stored(path, "Find the parser bug", "2026-12-01T10:00:00Z")]);
+    const old = await r.hub.init({ projectDir: project, noFolder: false, fresh: false });
+    const kept = await r.hub.createThread({ workspaceId: "reader", title: "Kept notes", folders: [{ path: project, access: "write" }] });
+    file(join(r.kb, "projects", "reader", "work", "kept-notes", "notes.md"), "# Notes\n\nWhat was decided.");
+    await r.hub.archiveThread(old);
+    await r.hub.archiveThread(kept);
+    return { r, old, kept };
+  }
+
+  it("are searched by title, work folder and what you wrote, never by Pi's answers or a branch that was left", async () => {
+    const { r, old, kept } = await archived();
+    expect(r.hub.state().threads).toEqual([]);
+    const all = r.hub.archivedThreads("");
+    expect(all.map((t) => t.id).sort()).toEqual([old, kept].sort());
+    expect(all.find((t) => t.id === old)).toMatchObject({ title: "Find the parser bug", project: "reader" });
+    expect(all.find((t) => t.id === old)?.said).toBeUndefined(); // its title is its first message already
+    r.hub.restoreThread(old);
+    r.hub.renameThread(old, "Parser");
+    await r.hub.archiveThread(old);
+    expect(r.hub.archivedThreads("").find((t) => t.id === old)?.said).toBe("Find the parser bug"); // named otherwise: how it began is shown
+    expect(all.find((t) => t.id === kept)).toMatchObject({ topic: "kept-notes" });
+    const ids = (text: string) => r.hub.archivedThreads(text).map((t) => t.id);
+    expect(ids("KEPT")).toEqual([kept]); // the title, in any case
+    expect(ids("kept-notes")).toEqual([kept]); // the work folder
+    expect(ids("test add")).toEqual([old]); // what you wrote, words in any order
+    expect(r.hub.archivedThreads("add test")[0]?.said).toBe("now add a test"); // shown where it was said
+    expect(ids("tokenizer")).toEqual([]); // Pi's words
+    expect(ids("zebra")).toEqual([]); // a tool's output
+    expect(ids("kittens")).toEqual([]); // a branch that was left
+    expect(ids("folders added")).toEqual([]); // Pi Desk's notes
+    await r.hub.stop();
+  });
+
+  it("show their conversation read only, and their artifacts say which archived thread made them", async () => {
+    const { r, old, kept } = await archived();
+    expect(r.hub.archivedConversation(old)).toMatchObject({ threadId: old, earlier: 0, items: [{ who: "you", text: "Find the parser bug" }, { who: "pi", text: "Looking." }, { who: "tools", count: 2 }, { who: "pi", text: "Fixed the tokenizer." }, { who: "you", text: "now add a test" }, { who: "tools", count: 1 }] });
+    expect(r.hub.archivedConversation(kept)).toEqual({ threadId: kept, items: [], earlier: 0 }); // nothing was said in it
+    const notes = r.hub.artifacts().find((a) => a.rel.endsWith("kept-notes/notes.md"));
+    expect(notes).toMatchObject({ archivedThreadId: kept, threadTitle: "Kept notes", summary: "What was decided." });
+    expect(notes?.threadId).toBeUndefined(); // no open thread owns it
+    expect(() => r.hub.archivedConversation("nothing")).toThrow(/not known/);
+    // Opened but never asked anything: Pi named a session file it never wrote. That is an empty thread, not a lost one.
+    const unused = await r.hub.createThread({ workspaceId: "reader", title: "Unused", folders: [] });
+    r.hub.enter(unused);
+    await ready(r, unused);
+    r.hub.leave(unused);
+    await r.hub.archiveThread(unused);
+    expect(r.store.read().threads.find((t) => t.id === unused)?.sessionFile).toMatch(/\.jsonl$/);
+    expect(r.hub.archivedConversation(unused)).toEqual({ threadId: unused, items: [], earlier: 0 });
+    await r.hub.stop();
+  });
+
+  it("are restored as they were: back in the sidebar with their session, and can be opened", async () => {
+    const { r, old, kept } = await archived();
+    r.hub.restoreThread(old);
+    expect(r.hub.state().threads.map((t) => t.id)).toEqual([old]);
+    expect(r.store.read().threads.find((t) => t.id === old)?.archived).toBeUndefined();
+    expect(r.hub.archivedThreads("").map((t) => t.id)).toEqual([kept]);
+    r.hub.enter(old);
+    await ready(r, old);
+    expect(r.calls.at(-1)?.args).toEqual(["--session", join(base, "sessions", "old.jsonl")]); // the same conversation, carried on
+    expect(() => r.hub.restoreThread(old)).toThrow(/not archived/);
+    expect(() => r.hub.archivedConversation(old)).toThrow(/not archived/);
+    // Its artifacts belong to an open thread again.
+    r.hub.restoreThread(kept);
+    expect(r.hub.artifacts().find((a) => a.rel.endsWith("kept-notes/notes.md"))).toMatchObject({ threadId: kept, threadTitle: "Kept notes" });
+    await r.hub.stop();
+  });
+
+  it("are asked for and restored only in the shapes the server accepts", () => {
+    expect(parseQuery({ type: "archived_threads", text: "parser" })).toEqual({ type: "archived_threads", text: "parser" });
+    expect(parseQuery({ type: "archived_threads", text: "x".repeat(201) })).toBeNull();
+    expect(parseQuery({ type: "archived_threads" })).toBeNull();
+    expect(parseQuery({ type: "archived_conversation", threadId: "a1b2c3" })).toEqual({ type: "archived_conversation", threadId: "a1b2c3" });
+    expect(parseQuery({ type: "archived_conversation", threadId: "../x" })).toBeNull();
+    expect(parseClientMsg(JSON.stringify({ kind: "restore_thread", reqId: "r", threadId: "a1b2c3" }))).toEqual({ kind: "restore_thread", reqId: "r", threadId: "a1b2c3" });
+    expect(parseClientMsg(JSON.stringify({ kind: "restore_thread", reqId: "r", threadId: "A B" }))).toBeNull();
   });
 });

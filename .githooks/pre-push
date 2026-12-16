@@ -1,6 +1,8 @@
 #!/bin/sh
 # Runs before every push: the local CI.
 #
+#  0. What may be pushed (scripts/git-guard.ts): never dev or thread/*, and
+#     main only from `npm run ship`.
 #  1. The PII check, over every commit being pushed: the lines they add, their
 #     messages, and the author and committer email. This step cannot be skipped
 #     from here.
@@ -14,7 +16,9 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-node scripts/pii-check.ts --push || exit 1
+input=$(cat)
+printf '%s\n' "$input" | node scripts/git-guard.ts push || exit 1
+printf '%s\n' "$input" | node scripts/pii-check.ts --push || exit 1
 
 if [ "${PI_DESK_SKIP_TESTS:-}" = "1" ]; then
   echo "pre-push: type check and tests skipped (PI_DESK_SKIP_TESTS=1)."

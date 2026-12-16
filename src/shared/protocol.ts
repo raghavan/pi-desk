@@ -79,6 +79,8 @@ export type ClientMsg =
   | { kind: "rename_thread"; reqId: string; threadId: string; title: string }
   /** Take a thread off the lists. Nothing of it is deleted. */
   | { kind: "archive_thread"; reqId: string; threadId: string }
+  /** Put an archived thread back in the lists, as it was. */
+  | { kind: "restore_thread"; reqId: string; threadId: string }
   /** Make a thread that begins as a copy of this one's conversation, and show it. */
   | { kind: "branch_thread"; reqId: string; threadId: string }
   /** Something done in the intent panel of a thread: edit it, keep or undo Pi's change, answer Pi's question, split off a detour. */
@@ -176,6 +178,7 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     }
     case "open_thread":
     case "archive_thread":
+    case "restore_thread":
     case "branch_thread":
     case "mark_reviewed": {
       const threadId = idString(value["threadId"]);

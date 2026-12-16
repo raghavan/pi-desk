@@ -10,14 +10,13 @@ import type { ReaderTarget } from "../state/reader-reducer.ts";
 import { LinkedText } from "./FileLink.tsx";
 import type { FileIndex } from "../view-model/linkify.ts";
 import { Markdown } from "./Markdown.tsx";
+import { placeOf, scrollTarget } from "../view-model/reading-place.ts";
+import type { ReadingPlace } from "../view-model/reading-place.ts";
 import { ToolCard } from "./ToolCard.tsx";
 
 type Tools = Record<string, ToolRun>;
 type OnPermission = (requestId: string, choice: PermissionChoice) => void;
 type OnOpenFile = (target: ReaderTarget) => void;
-
-/** How close to the bottom (px) still counts as "following the output". */
-const FOLLOW_THRESHOLD_PX = 80;
 
 export interface TimelineProps {
   items: TimelineItem[];
@@ -34,12 +33,21 @@ export interface TimelineProps {
   onOpenFile: OnOpenFile;
   /** The project's files, for recognising file names in replies. `null` until listed. */
   fileIndex: FileIndex | null;
+  /** Where you were reading when you last left this thread; without it the conversation opens at the end. */
+  place?: ReadingPlace;
+  /** Told where you are reading whenever you scroll, so a later visit returns there. */
+  onPlace?: (place: ReadingPlace) => void;
 }
 
 export function Timeline(props: TimelineProps) {
   const { items, tools, permissions, cwd, run, loaded, onPermission, answering, onOpenFile, fileIndex, noFolder } = props;
   const scroller = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
+  const place = useRef<ReadingPlace>(props.place ?? { top: 0, following: true });
+  const onPlace = useRef(props.onPlace);
+  onPlace.current = props.onPlace;
+  // The conversation is on screen at its place. False while it loads or is hidden (another view is shown):
+  // then the scroller has nothing to say, and when it is shown again it goes back to where you were.
+  const placed = useRef(false);
 
   // Follow new output only while the user is at the bottom. Scrolling up to
   // read earlier text must not be fought by the stream.
@@ -47,7 +55,10 @@ export function Timeline(props: TimelineProps) {
     const el = scroller.current;
     if (!el) return;
     const onScroll = () => {
-      following.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_THRESHOLD_PX;
+      const now = placeOf(el);
+      if (now === null || !placed.current) return;
+      place.current = now;
+      onPlace.current?.(now);
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
@@ -62,10 +73,17 @@ export function Timeline(props: TimelineProps) {
     const el = scroller.current;
     // Only once the conversation is on screen: a thread that is still loading has not "sent" what it then shows.
     if (shownOwn.current !== newestOwn) {
-      if (shownOwn.current !== undefined) following.current = true;
+      if (shownOwn.current !== undefined) place.current = { ...place.current, following: true };
       shownOwn.current = newestOwn;
     }
-    if (el && following.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (!loaded || items.length === 0 || placeOf(el) === null) {
+      placed.current = false;
+      return;
+    }
+    // Shown again (a thread you come back to, or the conversation after the library): where you left it.
+    if (place.current.following || !placed.current) el.scrollTop = scrollTarget(place.current, el);
+    placed.current = true;
   });
 
   const busy = run !== null && run.phase !== "idle";

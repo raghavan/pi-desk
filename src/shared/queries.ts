@@ -13,7 +13,7 @@
  * conversion happens in one place, on the server.
  */
 
-import type { ArtifactInfo, ExplainerAnswer, MemoryPlaces, OverviewAnswer } from "./hub.ts";
+import type { ArchivedConversation, ArchivedThread, ArtifactInfo, ExplainerAnswer, MemoryPlaces, OverviewAnswer } from "./hub.ts";
 
 export interface CodePosition {
   line: number;
@@ -44,6 +44,10 @@ export type Query =
   | { type: "explainer"; rel?: string }
   /** The knowledge base's projects and their work folders: where a thread's memory can be kept. */
   | { type: "memory_places" }
+  /** Archived threads whose title, work folder or your own messages hold every word of `text` (all of them for ""), newest first. */
+  | { type: "archived_threads"; text: string }
+  /** What was said in an archived thread, read only. */
+  | { type: "archived_conversation"; threadId: string }
   /** The text of one of the memory files of the thread shown (an AGENTS.md, a project note). `path` is one the overview listed. */
   | { type: "memory_file"; path: string }
   /** The text of a file. `path` may be relative to the project folder. */
@@ -124,17 +128,22 @@ export interface Answers {
   explainer: ExplainerAnswer;
   memory_places: MemoryPlaces;
   memory_file: { path: string; text: string };
+  archived_threads: ArchivedThread[];
+  archived_conversation: ArchivedConversation;
 }
 
 export type AnswerFor<Q extends Query> = Answers[Q["type"]];
 
 const MAX_PATH_CHARS = 4096;
+const MAX_SEARCH_CHARS = 200;
 
 /** Validate a question from the browser. Returns `null` for anything unexpected. */
 export function parseQuery(value: unknown): Query | null {
   if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
   if (v["type"] === "files" || v["type"] === "sessions" || v["type"] === "models" || v["type"] === "overview" || v["type"] === "memory_places") return { type: v["type"] };
+  if (v["type"] === "archived_threads") return typeof v["text"] === "string" && v["text"].length <= MAX_SEARCH_CHARS ? { type: "archived_threads", text: v["text"] } : null;
+  if (v["type"] === "archived_conversation") return typeof v["threadId"] === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(v["threadId"]) ? { type: "archived_conversation", threadId: v["threadId"] } : null;
   if (v["type"] === "artifacts") return v["scope"] === "thread" || v["scope"] === "all" ? { type: "artifacts", scope: v["scope"] } : null;
   if (v["type"] === "explainer") {
     const rel = v["rel"];

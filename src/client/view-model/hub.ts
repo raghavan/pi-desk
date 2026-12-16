@@ -122,15 +122,6 @@ function matches(query: string, text: string): boolean {
 
 // ---- the knowledge base -------------------------------------------------------------
 
-export interface LibraryGroup {
-  /** "Workspace / thread", or "project / topic" for a work folder no thread owns. */
-  key: string;
-  title: string;
-  sub: string;
-  threadId?: string;
-  artifacts: ArtifactInfo[];
-}
-
 export interface LibraryFilter {
   /** A knowledge base project, or null for all. */
   project: string | null;
@@ -139,37 +130,80 @@ export interface LibraryFilter {
   text: string;
 }
 
-/** Artifacts grouped by work folder, the folder with the most recently changed artifact first, and within a folder the most recently changed first. */
-export function libraryGroups(hub: HubState, artifacts: readonly ArtifactInfo[], filter: LibraryFilter): LibraryGroup[] {
-  const groups = new Map<string, LibraryGroup>();
-  for (const artifact of artifacts) {
-    if (filter.project !== null && artifact.project !== filter.project) continue;
-    if (filter.content !== null && artifact.content !== filter.content) continue;
-    if (filter.text.trim() !== "" && !matches(filter.text, `${artifact.title} ${artifact.project} ${artifact.topic} ${artifact.detail ?? ""}`)) continue;
-    const key = `${artifact.project}/${artifact.topic}`;
-    let group = groups.get(key);
-    if (!group) {
-      const thread = hub.threads.find((t) => t.id === artifact.threadId);
-      const workspace = hub.workspaces.find((w) => w.id === artifact.workspaceId);
-      group = { key, title: thread?.title ?? artifact.topic, sub: workspace ? `${workspace.name} · ${artifact.topic}` : artifact.project, ...(thread ? { threadId: thread.id } : {}), artifacts: [] };
-      groups.set(key, group);
-    }
-    group.artifacts.push(artifact);
+/** The file's own name: "notes.md" of "projects/p/work/t/specs/notes.md". */
+export const fileName = (artifact: Pick<ArtifactInfo, "rel">): string => artifact.rel.split("/").at(-1) ?? artifact.rel;
+
+/** What made an artifact, in the list: the thread that owns its work folder, else the folder's name. */
+export const madeIn = (artifact: Pick<ArtifactInfo, "threadTitle" | "topic">): string => artifact.threadTitle ?? artifact.topic;
+
+/**
+ * The library's list: the artifacts that pass the filters, the most recently changed first. The words typed are
+ * looked for in everything a row shows: the title, the line on what it is, the thread that made it, the file's name.
+ */
+export function libraryItems(artifacts: readonly ArtifactInfo[], filter: LibraryFilter): ArtifactInfo[] {
+  return artifacts
+    .filter((artifact) => filter.project === null || artifact.project === filter.project)
+    .filter((artifact) => filter.content === null || artifact.content === filter.content)
+    .filter((artifact) => filter.text.trim() === "" || matches(filter.text, [artifact.title, artifact.summary, artifact.detail, artifact.threadTitle, artifact.project, artifact.topic, fileName(artifact)].filter(Boolean).join(" ")))
+    .sort((a, b) => b.modified.localeCompare(a.modified));
+}
+
+/** How many artifacts a work folder holds, by "project/topic": what an archived thread saved. */
+export function savedCounts(artifacts: readonly ArtifactInfo[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const artifact of artifacts) counts.set(`${artifact.project}/${artifact.topic}`, (counts.get(`${artifact.project}/${artifact.topic}`) ?? 0) + 1);
+  return counts;
+}
+
+/** How many there are in each project, the largest first: the project filter's counts. */
+export function projectCounts(items: ReadonlyArray<{ project: string }>): Array<{ project: string; count: number }> {
+  const projects = new Map<string, number>();
+  for (const item of items) projects.set(item.project, (projects.get(item.project) ?? 0) + 1);
+  return [...projects].map(([project, count]) => ({ project, count })).sort((a, b) => b.count - a.count || a.project.localeCompare(b.project));
+}
+
+/**
+ * What the library's list says when it shows nothing. While a question failed it says nothing more: the error is
+ * shown, and "Looking for…" beside it would say the answer is still coming.
+ */
+export function libraryNote(state: {
+  /** The archived threads are shown, not artifacts. */
+  archived: boolean;
+  /** The words the archived threads shown were searched for ("" for all of them), or null while none have come. */
+  searched: string | null;
+  project: string | null;
+  /** How many artifacts there are, or null while none have come. */
+  artifacts: number | null;
+  /** How many of them the "open threads only" tick leaves. */
+  listed: number;
+  openOnly: boolean;
+  failed: boolean;
+}): string {
+  if (state.archived) {
+    if (state.searched === null) return state.failed ? "" : "Looking for archived threads…";
+    if (state.searched !== "") return "No archived thread has all these words in its title or in what you wrote.";
+    return state.project !== null ? "No archived thread in this project." : "No thread is archived.";
   }
-  for (const group of groups.values()) group.artifacts.sort((a, b) => b.modified.localeCompare(a.modified));
-  return [...groups.values()].sort((a, b) => (b.artifacts[0]?.modified ?? "").localeCompare(a.artifacts[0]?.modified ?? ""));
+  if (state.artifacts === null) return state.failed ? "" : "Reading the knowledge base…";
+  if (state.listed > 0) return "Nothing matches these filters.";
+  if (state.openOnly && state.artifacts > 0) return "No open thread has saved anything yet. Untick Open threads only to see what closed threads left.";
+  return "Nothing in the knowledge base yet. Ask Pi in a thread for an explainer, a diagram or a summary: what it saves appears here.";
+}
+
+/** The entry an arrow key moves to: the next or previous one, staying at the ends; the first when none is chosen. */
+export function stepChoice(keys: readonly string[], current: string | null, step: 1 | -1): string | null {
+  if (keys.length === 0) return null;
+  const at = current === null ? -1 : keys.indexOf(current);
+  if (at === -1) return keys[0] ?? null;
+  return keys[Math.min(keys.length - 1, Math.max(0, at + step))] ?? null;
 }
 
 /** How many artifacts there are of each content type and in each project, for the filter list. */
 export function libraryCounts(artifacts: readonly ArtifactInfo[]): { projects: Array<{ project: string; count: number }>; contents: Array<{ content: ArtifactContent; count: number }> } {
-  const projects = new Map<string, number>();
   const contents = new Map<ArtifactContent, number>();
-  for (const artifact of artifacts) {
-    projects.set(artifact.project, (projects.get(artifact.project) ?? 0) + 1);
-    contents.set(artifact.content, (contents.get(artifact.content) ?? 0) + 1);
-  }
+  for (const artifact of artifacts) contents.set(artifact.content, (contents.get(artifact.content) ?? 0) + 1);
   return {
-    projects: [...projects].map(([project, count]) => ({ project, count })).sort((a, b) => b.count - a.count || a.project.localeCompare(b.project)),
+    projects: projectCounts(artifacts),
     contents: ARTIFACT_CONTENT_ORDER.filter((content) => contents.has(content)).map((content) => ({ content, count: contents.get(content) ?? 0 })),
   };
 }
@@ -215,3 +249,25 @@ export function freshArtifacts(before: readonly ArtifactInfo[] | null, now: read
   return now.filter((artifact) => seen.get(artifact.rel) !== artifact.modified).map((artifact) => artifact.rel);
 }
 
+
+/** What a space bar press lands on, as far as deciding who gets it. */
+export interface SpaceTarget {
+  tagName: string;
+  isContentEditable?: boolean;
+  role?: string | null;
+}
+
+const SPACE_OWNERS = new Set(["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A", "SUMMARY", "VIDEO", "AUDIO", "IFRAME"]);
+const SPACE_ROLES = new Set(["button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "option", "slider", "textbox", "combobox"]);
+
+/**
+ * Whether a space bar press goes to the artifacts panel's video (play or pause) rather than
+ * to where it landed. Only a bare space, never with a modifier, and never where space already
+ * means something: typing in a box, pressing a button, or a focused video, which plays itself.
+ */
+export function spaceGoesToVideo(key: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; repeat: boolean; defaultPrevented: boolean }, target: SpaceTarget | null): boolean {
+  if (key.key !== " " || key.metaKey || key.ctrlKey || key.altKey || key.shiftKey || key.repeat || key.defaultPrevented) return false;
+  if (target === null) return true;
+  if (target.isContentEditable === true || SPACE_OWNERS.has(target.tagName.toUpperCase())) return false;
+  return !SPACE_ROLES.has((target.role ?? "").toLowerCase());
+}

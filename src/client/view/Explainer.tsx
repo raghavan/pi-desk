@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { readingSeconds } from "../../shared/hub.ts";
 import type { ExplainerAnswer } from "../../shared/hub.ts";
+import { PlacedVideo } from "./PlacedVideo.tsx";
 
 interface Line {
   /** `<scene id>.<beat number>`: the key of its sound. */
@@ -106,8 +107,7 @@ export function Explainer({ answer, onNarrate, narrating }: { answer: ExplainerA
   if (answer.video !== undefined) {
     return (
       <div className="explainer">
-        {/* biome-ignore lint/a11y/useMediaCaption: the video is the user's own file; its captions, if any, are in it */}
-        <video className="explainer-video" src={answer.video} controls preload="metadata" />
+        <PlacedVideo className="explainer-video" src={answer.video} />
       </div>
     );
   }

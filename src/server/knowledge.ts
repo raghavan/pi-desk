@@ -189,12 +189,17 @@ function walk(dir: string, depth: number, out: string[]): void {
   // The work folder's own "explainer": only its script and a finished video can be listed (see `classify`).
   // Its pictures, frames and sound, often hundreds of files, are not looked at.
   const explainer = depth === 1 && basename(dir) === "explainer";
+  // A folder the explainer-video skill made (it holds `beats.json`): its videos and notes are listed; the rest
+  // (beats, timelines, stills, the scene page, the sound) is what the video was made from.
+  const videoSource = entries.some((entry) => entry.name === VIDEO_SOURCE_MARK && entry.isFile());
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (out.length >= MAX_FILES_LOOKED_AT) return;
     if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
     const path = join(dir, entry.name);
     if (explainer) {
       if (entry.isFile() && (entry.name === "script.json" || entry.name.toLowerCase().endsWith(".mp4"))) out.push(path);
+    } else if (videoSource) {
+      if (entry.isFile() && /\.(mp4|md)$/i.test(entry.name)) out.push(path);
     } else if (entry.isDirectory()) {
       if (entry.name.toLowerCase() === "traces" || entry.name === "node_modules" || (entry.name === "audio" && basename(dir) === "explainer") || depth >= MAX_DEPTH) continue; // "explainer/audio": the spoken lines, hundreds of files that are no artifacts
       walk(path, depth + 1, out);
@@ -230,30 +235,198 @@ function classify(root: string, dir: string, file: string, project: string, topi
         // gone since the listing: the script's time stands
       }
     }
-    return { ...base, kind: "explainer", content: "video", view: "explainer", title: script ? script.title : "Explainer", detail: script ? `${script.scenes.length} ${script.scenes.length === 1 ? "scene" : "scenes"}` : "cannot be read" };
+    const said = clip(script?.scenes[0]?.beats[0]?.text ?? "");
+    return { ...base, kind: "explainer", content: "video", view: "explainer", title: script ? script.title : "Explainer", detail: script ? `${script.scenes.length} ${script.scenes.length === 1 ? "scene" : "scenes"}` : "cannot be read", ...(said !== undefined ? { summary: said } : {}) };
   }
   const kind: ArtifactKind = rel.startsWith("diagrams/") ? "diagram" : rel.startsWith("snapshots/") ? "snapshot" : rel === "problems.md" || rel === "problems-and-solutions.md" ? "problems" : "note";
   const content = artifactContentOf(ext);
   if (content === undefined) return null;
   if (ext === ".md") {
     // A checklist is counted to its end (as far as a file may be opened at all); a title is near the top.
-    const head = prose(readHead(file, kind === "problems" ? MAX_ARTIFACT_TEXT_BYTES : 2048));
+    const head = prose(readHead(file, kind === "problems" ? MAX_ARTIFACT_TEXT_BYTES : 4096));
     const heading = /^#\s+(.+)$/m.exec(head)?.[1]?.trim();
     const title = heading ?? (rel.includes("/") || kind === "problems" ? pretty(name) : `${pretty(name)} (${topic})`);
+    const summary = textSummary(head);
+    const said = summary !== undefined ? { summary } : {};
     if (kind === "problems") {
       // A list item starts with "-", "*", "+" or a number ("1." or "1)").
       const solved = (head.match(/^\s*(?:[-*+]|\d+[.)]) \[[xX]\]/gm) ?? []).length;
       const open = (head.match(/^\s*(?:[-*+]|\d+[.)]) \[ \]/gm) ?? []).length;
-      return { ...base, kind, content, view: "markdown", title: heading ?? "Problems and solutions", detail: `${solved} solved · ${open} open` };
+      return { ...base, kind, content, view: "markdown", title: heading ?? "Problems and solutions", detail: `${solved} solved · ${open} open`, ...said };
     }
-    return { ...base, kind, content, view: "markdown", title };
+    return { ...base, kind, content, view: "markdown", title, ...said };
   }
   if (IMAGE.has(ext)) return { ...base, kind, content, view: "image", title: pretty(name) };
-  if (ext === KB_PAGE) return { ...base, kind, content, view: "html", title: htmlTitle(readHead(file, 4096)) ?? basename(file) };
+  if (ext === KB_PAGE) {
+    const head = readHead(file, 16 * 1024);
+    const title = htmlTitle(head) ?? basename(file);
+    const summary = pageSummary(head, title);
+    return { ...base, kind, content, view: "html", title, ...(summary !== undefined ? { summary } : {}) };
+  }
   // A video or a sound file is played from the `/kb/` route, so only the kinds that route sends are listed.
   if ((content === "video" || content === "audio") && KB_MIME[ext] !== undefined) return { ...base, kind, content, view: content, title: pretty(name), ...(content === "video" ? { thumb: base.rel } : {}) };
-  if (isText(ext) && stat.size <= MAX_ARTIFACT_TEXT_BYTES) return { ...base, kind, content, view: "text", title: basename(file) };
+  if (isText(ext) && stat.size <= MAX_ARTIFACT_TEXT_BYTES) {
+    const summary = content === "code" ? codeSummary(readHead(file, 4096), ext) : content === "data" ? dataSummary(file, ext, stat.size) : textSummary(readHead(file, 4096));
+    return { ...base, kind, content, view: "text", title: basename(file), ...(summary !== undefined ? { summary } : {}) };
+  }
   return null;
+}
+
+// ---- what a file is, in a line ------------------------------------------------------
+//
+// Read from the file itself, never made up: the line under a document's title, a script's docstring or opening
+// comment, a table's columns, a JSON file's keys, a page's description. A file that says nothing of itself gets none.
+
+/** The file that marks a folder made by the explainer-video skill. */
+const VIDEO_SOURCE_MARK = "beats.json";
+const MAX_SUMMARY_CHARS = 200;
+/** A data file larger than this is not read whole to count its keys or rows. */
+const MAX_DATA_READ_BYTES = 256 * 1024;
+
+/** One line, cut at a word near `MAX_SUMMARY_CHARS`; undefined when nothing is left. */
+function clip(text: string): string | undefined {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (flat === "") return undefined;
+  if (flat.length <= MAX_SUMMARY_CHARS) return flat;
+  return `${flat.slice(0, MAX_SUMMARY_CHARS).replace(/\s+\S*$/, "")}…`;
+}
+
+/** Markdown's inline marks taken off: links keep their words, code its text, emphasis its letters. */
+const plainInline = (text: string): string =>
+  text
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/(\*\*|__)(.+?)\1/g, "$2")
+    .replace(/(^|[\s(])[*_]([^*_\s][^*_]*?)[*_](?=[\s).,;:!?]|$)/g, "$1$2");
+
+/** The first paragraph of prose in markdown or plain text: not a heading, a rule, a table, a picture or a tag. */
+export function textSummary(text: string): string | undefined {
+  const kept: string[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    const skip = line === "" || /^#{1,6}(\s|$)/.test(line) || line.startsWith("<") || line.startsWith("|") || line.startsWith("![") || /^([-*_=])\1{2,}$/.test(line);
+    if (skip) {
+      if (kept.length > 0) break;
+      continue;
+    }
+    kept.push(line.replace(/^>\s?/, "").replace(/^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, ""));
+    if (kept.join(" ").length > MAX_SUMMARY_CHARS) break;
+  }
+  return clip(plainInline(kept.join(" ")));
+}
+
+/** The first paragraph of a comment's text, without doc tags ("@param …"). */
+function commentSummary(text: string): string | undefined {
+  const paragraph = text
+    .split(/\n\s*\n/)
+    .map((part) => part.split("\n").filter((line) => !/^\s*@\w/.test(line)).join(" "))
+    .find((part) => part.trim() !== "");
+  return paragraph === undefined ? undefined : clip(paragraph);
+}
+
+const HASH_COMMENTS = new Set([".py", ".sh", ".rb"]);
+const DASH_COMMENTS = new Set([".sql"]);
+
+/** What a script says of itself first: a Python docstring, a block comment, or the opening line comments. */
+export function codeSummary(head: string, ext: string): string | undefined {
+  const lines = head.split("\n");
+  let at = 0;
+  // A shebang, an encoding line, "use strict", a tool's directive and blank lines say nothing about the file.
+  const preamble = (line: string) => line === "" || line.startsWith("#!") || /^#.*coding[:=]/.test(line) || /^["']use strict["'];?$/.test(line) || /^\/\/\s*(@ts-|eslint|biome-ignore|prettier-ignore)/.test(line);
+  while (at < lines.length && preamble((lines[at] ?? "").trim())) at++;
+  const rest = lines.slice(at).join("\n");
+  if (ext === ".py") {
+    const doc = /^[rRuU]?("""|''')([\s\S]*?)(?:\1|$)/.exec(rest);
+    if (doc?.[2] !== undefined) return commentSummary(doc[2]);
+  }
+  if (rest.startsWith("/*")) {
+    const end = rest.indexOf("*/");
+    const body = rest.slice(2, end === -1 ? undefined : end).replace(/^\*+/, "");
+    return commentSummary(body.split("\n").map((line) => line.replace(/^\s*\*+ ?/, "")).join("\n"));
+  }
+  const marker = HASH_COMMENTS.has(ext) ? "#" : DASH_COMMENTS.has(ext) ? "--" : "//";
+  const comment: string[] = [];
+  for (const line of lines.slice(at)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith(marker)) break;
+    comment.push(trimmed.slice(marker.length).replace(/^\/?\s?/, ""));
+  }
+  return comment.length > 0 ? commentSummary(comment.join("\n")) : undefined;
+}
+
+/** A list of names, the first few and how many more. */
+function someNames(names: readonly string[], shown = 5): string {
+  return names.length <= shown ? names.join(", ") : `${names.slice(0, shown).join(", ")}, …`;
+}
+
+const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
+
+/** The shape of a data file: a JSON file's keys or items, a table's columns and rows, a YAML file's keys. */
+export function dataSummary(file: string, ext: string, size: number): string | undefined {
+  if (ext === ".json") {
+    if (size > MAX_DATA_READ_BYTES) return undefined;
+    let value: unknown;
+    try {
+      value = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      return undefined;
+    }
+    if (Array.isArray(value)) {
+      const first: unknown = value[0];
+      const keys = typeof first === "object" && first !== null && !Array.isArray(first) ? Object.keys(first) : [];
+      return keys.length > 0 ? `${plural(value.length, "item")}, each with ${someNames(keys)}` : plural(value.length, "item");
+    }
+    if (typeof value === "object" && value !== null) {
+      const keys = Object.keys(value);
+      return keys.length === 0 ? "Empty" : `${plural(keys.length, "key")}: ${someNames(keys)}`;
+    }
+    return undefined;
+  }
+  if (ext === ".csv" || ext === ".tsv") {
+    const whole = size <= MAX_DATA_READ_BYTES;
+    const text = whole ? readHead(file, size) : readHead(file, 8192);
+    const lines = text.split(/\r?\n/).filter((line) => line.trim() !== "");
+    const header = lines[0];
+    if (header === undefined) return undefined;
+    const columns = header.split(ext === ".tsv" ? "\t" : ",").map((cell) => cell.trim().replace(/^"(.*)"$/, "$1"));
+    const rows = whole ? plural(lines.length - 1, "row") : "many rows";
+    return `${plural(columns.length, "column")} (${someNames(columns)}) · ${rows}`;
+  }
+  if (ext === ".yaml" || ext === ".yml") {
+    const keys = [...readHead(file, 8192).matchAll(/^([A-Za-z_][\w.-]*)\s*:/gm)].map((match) => match[1] ?? "");
+    return keys.length > 0 ? `Keys: ${someNames(keys)}` : undefined;
+  }
+  return undefined;
+}
+
+/** Text inside HTML, without its tags and the common entities. */
+const htmlText = (html: string): string =>
+  html
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&middot;/g, "·");
+
+/** What a page says it is: its description, else its first heading (when that is not its title), else its first paragraph. */
+export function pageSummary(head: string, title: string): string | undefined {
+  const body = head.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, "");
+  const meta = /<meta\s[^>]*name=["']description["'][^>]*>/i.exec(body)?.[0];
+  const description = meta === undefined ? undefined : /content=(?:"([^"]*)"|'([^']*)')/i.exec(meta);
+  // A page filled in by its own script has placeholders ("{{p.hook}}") where its words will be: those say nothing.
+  const words = (html: string | undefined) => {
+    const text = clip(htmlText(html ?? ""));
+    return text === undefined || text.includes("{{") ? undefined : text;
+  };
+  const fromMeta = words(description?.[1] ?? description?.[2]);
+  if (fromMeta !== undefined) return fromMeta;
+  const heading = words(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(body)?.[1]);
+  if (heading !== undefined && heading.toLowerCase() !== title.toLowerCase()) return heading;
+  return words(/<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(body)?.[1]);
 }
 
 /** What an explainer is shown by in a list: its finished video when there is one, else the first scene picture that is there. */

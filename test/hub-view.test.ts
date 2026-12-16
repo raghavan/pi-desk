@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Connection } from "../src/client/net/connection.ts";
 import { ArtifactDock } from "../src/client/view/ArtifactDock.tsx";
-import { freshArtifacts, leadVideo, rememberOpened, libraryCounts, libraryGroups, nextSidebarThread, numberedThreads, sidebarGroups, threadWhere, visibleThreads } from "../src/client/view-model/hub.ts";
+import { ArchivedRow, ArtifactRow } from "../src/client/view/Library.tsx";
+import { freshArtifacts, leadVideo, rememberOpened, spaceGoesToVideo, libraryCounts, libraryItems, libraryNote, madeIn, projectCounts, savedCounts, stepChoice, nextSidebarThread, numberedThreads, sidebarGroups, threadWhere, visibleThreads } from "../src/client/view-model/hub.ts";
 import { artifactContentOf, artifactsByContent } from "../src/shared/hub.ts";
 import type { ArtifactInfo, HubState, ThreadInfo } from "../src/shared/hub.ts";
 
@@ -23,12 +24,70 @@ describe("artifacts by content type", () => {
       ["data", ["rows.csv"]],
     ]);
     expect(libraryCounts(list).contents).toEqual([{ content: "video", count: 2 }, { content: "image", count: 1 }, { content: "document", count: 1 }, { content: "code", count: 1 }, { content: "data", count: 1 }]);
-    // The library: one group per work folder, by time alone. The folder that changed last is on top, its newest artifact first.
-    const inFolder = (topic: string, item: ArtifactInfo): ArtifactInfo => ({ ...item, topic });
-    const groups = libraryGroups({ threads: [], workspaces: [] } as unknown as HubState, [inFolder("a", of("a.mp4", "video", "1")), inFolder("b", of("b.md", "document", "2")), inFolder("a", of("a.csv", "data", "3"))], { project: null, content: null, text: "" });
-    expect(groups.map((group) => [group.title, group.artifacts.map((a) => a.rel)])).toEqual([["a", ["a.csv", "a.mp4"]], ["b", ["b.md"]]]);
     expect(artifactContentOf(".PY")).toBe("code");
     expect(artifactContentOf(".zip")).toBeUndefined();
+  });
+});
+
+describe("the library's list", () => {
+  const of = (rel: string, content: ArtifactInfo["content"], modified: string, extra: Partial<ArtifactInfo> = {}): ArtifactInfo => ({ ...artifact(rel, modified), content, ...extra });
+  const list = [
+    of("p/work/t/specs/brief.md", "document", "2", { title: "Brief", summary: "Archived threads: find and restore", threadTitle: "Search old threads" }),
+    of("p/work/u/run.py", "code", "3", { title: "run.py", summary: "Render the stills", project: "q", topic: "u" }),
+    of("p/work/t/flow.svg", "image", "1", { title: "Flow", threadTitle: "Search old threads", archivedThreadId: "abc" }),
+  ];
+
+  it("lists the newest first, filtered by type and project", () => {
+    expect(libraryItems(list, { project: null, content: null, text: "" }).map((a) => a.title)).toEqual(["run.py", "Brief", "Flow"]);
+    expect(libraryItems(list, { project: null, content: "image", text: "" }).map((a) => a.title)).toEqual(["Flow"]);
+    expect(libraryItems(list, { project: "q", content: null, text: "" }).map((a) => a.title)).toEqual(["run.py"]);
+  });
+
+  it("finds the words in everything a row shows: the line on what it is, the thread that made it, the file's name", () => {
+    const find = (text: string) => libraryItems(list, { project: null, content: null, text }).map((a) => a.title);
+    expect(find("restore archived")).toEqual(["Brief"]); // its summary, words in any order
+    expect(find("old threads")).toEqual(["Brief", "Flow"]); // the thread's title
+    expect(find("brief.md")).toEqual(["Brief"]); // the file name
+    expect(find("stills")).toEqual(["run.py"]);
+    expect(find("nowhere")).toEqual([]);
+  });
+
+  it("says which thread made an entry, else its work folder, and counts what each folder holds", () => {
+    expect(list.map(madeIn)).toEqual(["Search old threads", "u", "Search old threads"]);
+    expect(savedCounts(list)).toEqual(new Map([["p/t", 2], ["q/u", 1]]));
+    expect(projectCounts([{ project: "b" }, { project: "a" }, { project: "b" }])).toEqual([{ project: "b", count: 2 }, { project: "a", count: 1 }]);
+  });
+
+  it("says on each row what the entry is, which thread made it, and its file", () => {
+    const now = Date.parse("2026-12-16T12:00:00Z");
+    const row = renderToStaticMarkup(createElement(ArtifactRow, { artifact: of("p/work/t/specs/brief.md", "document", "2026-12-16T11:00:00Z", { title: "Brief", summary: "Archived threads: find and restore", threadTitle: "Search old threads", archivedThreadId: "abc" }), chosen: true, now, onChoose: () => undefined }));
+    expect(row).toContain('aria-selected="true"');
+    for (const part of ["Brief", "Archived threads: find and restore", "Search old threads", "(archived)", "brief.md", "1 h ago"]) expect(row).toContain(part);
+    const thread = renderToStaticMarkup(createElement(ArchivedRow, { thread: { id: "abc", title: "Search old threads", workspaceId: "a", lastActive: "2026-12-16T11:00:00Z", project: "p", said: "is it possible to search" }, chosen: false, saved: 2, workspace: "pi-desk", now, onChoose: () => undefined }));
+    for (const part of ["Search old threads", "you: is it possible to search", "pi-desk", "saved 2 files"]) expect(thread).toContain(part);
+  });
+
+  it("says why the list is empty, and does not say it is still looking once the question failed", () => {
+    const base = { archived: true, searched: null, project: null, artifacts: null, listed: 0, openOnly: true, failed: false };
+    expect(libraryNote(base)).toBe("Looking for archived threads…");
+    expect(libraryNote({ ...base, failed: true })).toBe(""); // the error says it; "looking" would contradict it
+    expect(libraryNote({ ...base, searched: "parser" })).toMatch(/No archived thread has all these words/);
+    expect(libraryNote({ ...base, searched: "" })).toBe("No thread is archived.");
+    expect(libraryNote({ ...base, searched: "", project: "p" })).toBe("No archived thread in this project.");
+    expect(libraryNote({ ...base, archived: false })).toBe("Reading the knowledge base…");
+    expect(libraryNote({ ...base, archived: false, failed: true })).toBe("");
+    expect(libraryNote({ ...base, archived: false, artifacts: 3, listed: 3 })).toBe("Nothing matches these filters.");
+    expect(libraryNote({ ...base, archived: false, artifacts: 3 })).toMatch(/Untick Open threads only/);
+  });
+
+  it("moves the choice with the arrow keys, stopping at the ends", () => {
+    const keys = ["a", "b", "c"];
+    expect(stepChoice(keys, null, 1)).toBe("a");
+    expect(stepChoice(keys, "a", 1)).toBe("b");
+    expect(stepChoice(keys, "c", 1)).toBe("c");
+    expect(stepChoice(keys, "a", -1)).toBe("a");
+    expect(stepChoice(keys, "gone", -1)).toBe("a");
+    expect(stepChoice([], "a", 1)).toBeNull();
   });
 });
 
@@ -134,8 +193,34 @@ describe("the artifacts panel: open across threads", () => {
     expect(render(true)).toContain('aria-label="Artifacts of this thread"');
   });
 
+  it("does not say nothing is saved before the thread's list has come", () => {
+    // The first render of a thread just opened is before its list is asked for: it was flashing "Nothing saved yet".
+    expect(render(true)).not.toContain("Nothing saved");
+  });
+
   it("starts closed otherwise", () => {
     expect(render(false)).toBe("");
     expect(render(undefined)).toBe("");
+  });
+});
+
+describe("the artifacts panel: space plays or pauses its video", () => {
+  const space = { key: " ", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, repeat: false, defaultPrevented: false };
+  it("takes a bare space that lands on the page or the panel", () => {
+    expect(spaceGoesToVideo(space, null)).toBe(true);
+    expect(spaceGoesToVideo(space, { tagName: "DIV" })).toBe(true);
+    expect(spaceGoesToVideo(space, { tagName: "ASIDE", role: null })).toBe(true);
+  });
+  it("leaves space to where it already means something", () => {
+    for (const tagName of ["TEXTAREA", "INPUT", "BUTTON", "A", "VIDEO", "SELECT"]) expect(spaceGoesToVideo(space, { tagName })).toBe(false);
+    expect(spaceGoesToVideo(space, { tagName: "DIV", isContentEditable: true })).toBe(false);
+    expect(spaceGoesToVideo(space, { tagName: "DIV", role: "button" })).toBe(false);
+  });
+  it("ignores other keys, modifiers, held keys and handled presses", () => {
+    expect(spaceGoesToVideo({ ...space, key: "k" }, null)).toBe(false);
+    expect(spaceGoesToVideo({ ...space, shiftKey: true }, null)).toBe(false);
+    expect(spaceGoesToVideo({ ...space, metaKey: true }, null)).toBe(false);
+    expect(spaceGoesToVideo({ ...space, repeat: true }, null)).toBe(false);
+    expect(spaceGoesToVideo({ ...space, defaultPrevented: true }, null)).toBe(false);
   });
 });

@@ -32,6 +32,8 @@ import type { IntentAction, IntentCall, ThreadIntent } from "../shared/intent.ts
 import type { MemoryPaths } from "../shared/folders.ts";
 import { DEFAULT_THREAD_TITLE, MAX_CHANGED_LISTED, MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, MAX_WORKSPACES, NO_FOLDER_PROJECT, NO_FOLDER_WORKSPACE, defaultMemoryProject, isKbProject, isKbTopic, slugify, titleFromMessage } from "../shared/hub.ts";
 import type {
+  ArchivedConversation,
+  ArchivedThread,
   ArtifactInfo,
   ExplainerAnswer,
   FolderAccess,
@@ -52,6 +54,7 @@ import { HostError } from "./agent-host.ts";
 import type { AgentHost } from "./agent-host.ts";
 import { listArtifacts, memoryPlaces, projectDir, readArtifactText, readExplainer, workDir } from "./knowledge.ts";
 import { buildNarration, findKokoroPython } from "./narration.ts";
+import { readConversation, searchWords, snippet, yourMessages } from "./archived.ts";
 import { contextParts, memoryFiles, messageCount } from "./overview.ts";
 import { forkStoredSession, listStoredSessions } from "./session-list.ts";
 import type { StoredSession } from "./session-list.ts";
@@ -182,6 +185,10 @@ const isDir = (path: string): boolean => {
   }
 };
 const newId = (): string => randomBytes(6).toString("hex");
+/** At most this many archived threads are listed for one search. */
+const MAX_ARCHIVED_LISTED = 500;
+/** At most the last this many steps of an archived conversation are sent. */
+const MAX_CONVERSATION_ITEMS = 400;
 
 /** Pi finished a turn in it that you have not seen yet. */
 export function waitsForReview(thread: Pick<StoredThread, "queuedAt" | "reviewedAt">): boolean {
@@ -1199,6 +1206,67 @@ export class ThreadHub {
     if (archived) this.dropEmptyWorkDir(archived);
   }
 
+  /** An archived thread, or a refusal fit to show. */
+  private archivedThread(id: string): StoredThread {
+    const thread = this.data.threads.find((t) => t.id === id && t.archived === true);
+    if (!thread) throw new HostError(this.data.threads.some((t) => t.id === id) ? "That thread is not archived." : "That thread is not known any more.");
+    return thread;
+  }
+
+  /**
+   * Archived threads whose title, work folder or your own messages hold every word of `text`, the most recently
+   * active first. Pi's answers are not searched: they repeat the words of nearly every question.
+   */
+  archivedThreads(text: string): ArchivedThread[] {
+    this.refresh(); // another window may have archived one
+    const words = searchWords(text);
+    const found: ArchivedThread[] = [];
+    const archived = this.data.threads.filter((t) => t.archived === true).sort((a, b) => Date.parse(b.lastActive) - Date.parse(a.lastActive));
+    for (const thread of archived) {
+      if (found.length >= MAX_ARCHIVED_LISTED) break;
+      const named = `${thread.title} ${thread.topic ?? ""}`.toLowerCase();
+      const messages = thread.sessionFile === undefined ? [] : yourMessages(thread.sessionFile);
+      // The start of your first message, unless the title is made of it already.
+      const opening = messages[0] === undefined ? undefined : snippet(messages[0], undefined);
+      let said = opening !== undefined && !opening.toLowerCase().startsWith(thread.title.replace(/…$/, "").trim().toLowerCase()) ? opening : undefined;
+      if (!words.every((word) => named.includes(word))) {
+        const all = `${named}\n${messages.join("\n").toLowerCase()}`;
+        if (!words.every((word) => all.includes(word))) continue;
+        // Show where it was said: the message with the most of the words in it.
+        const best = messages.map((message) => ({ message, hits: words.filter((word) => message.toLowerCase().includes(word)).length })).sort((a, b) => b.hits - a.hits)[0];
+        if (best !== undefined) said = snippet(best.message, words.find((word) => best.message.toLowerCase().includes(word)));
+      }
+      found.push({
+        id: thread.id,
+        title: thread.title,
+        workspaceId: thread.workspaceId,
+        lastActive: thread.lastActive,
+        project: this.kbProjectOf(thread),
+        ...(thread.topic !== undefined ? { topic: thread.topic } : {}),
+        ...(said !== undefined && said !== "" ? { said } : {}),
+      });
+    }
+    return found;
+  }
+
+  /** What was said in an archived thread, read from its session. Only the last items are sent. */
+  archivedConversation(id: string): ArchivedConversation {
+    const thread = this.archivedThread(id);
+    // A thread nothing was said in may have no session file at all: that is no loss, only an empty thread.
+    if (thread.sessionFile === undefined || thread.used !== true) return { threadId: id, items: [], earlier: 0 };
+    const items = readConversation(thread.sessionFile);
+    const earlier = Math.max(0, items.length - MAX_CONVERSATION_ITEMS);
+    return { threadId: id, items: items.slice(earlier), earlier };
+  }
+
+  /** Put an archived thread back in the lists, as it was: its session, folders and memory. */
+  restoreThread(id: string): void {
+    this.refresh();
+    const thread = this.archivedThread(id);
+    if (thread.workspaceId !== NO_FOLDER_WORKSPACE && !this.workspace(thread.workspaceId)) throw new HostError("Its project is not in the list any more.");
+    this.update(id, (t) => void delete t.archived);
+  }
+
   // ---- the intent -------------------------------------------------------------------------
 
   /** Your messages in the thread so far: the "turn" the intent's rules count in. */
@@ -1397,9 +1465,19 @@ export class ThreadHub {
   private tagged(artifacts: ArtifactInfo[]): ArtifactInfo[] {
     return artifacts.map((artifact) => {
       // The thread whose memory it is in; failing that, a workspace whose project it is in.
-      const thread = this.data.threads.find((t) => !t.archived && t.topic === artifact.topic && this.kbProjectOf(t) === artifact.project);
-      const workspaceId = thread?.workspaceId ?? (artifact.project === NO_FOLDER_PROJECT ? NO_FOLDER_WORKSPACE : this.data.workspaces.find((w) => w.kbProject === artifact.project)?.id);
-      return { ...artifact, ...(workspaceId !== undefined ? { workspaceId } : {}), ...(thread ? { threadId: thread.id } : {}) };
+      const owns = (t: StoredThread) => t.topic === artifact.topic && this.kbProjectOf(t) === artifact.project;
+      const thread = this.data.threads.find((t) => !t.archived && owns(t));
+      // No open thread owns it: the archived one that was active last, which can be restored.
+      const archived = thread ? undefined : this.data.threads.filter((t) => t.archived === true && owns(t)).sort((a, b) => Date.parse(b.lastActive) - Date.parse(a.lastActive))[0];
+      const owner = thread ?? archived;
+      const workspaceId = owner?.workspaceId ?? (artifact.project === NO_FOLDER_PROJECT ? NO_FOLDER_WORKSPACE : this.data.workspaces.find((w) => w.kbProject === artifact.project)?.id);
+      return {
+        ...artifact,
+        ...(workspaceId !== undefined ? { workspaceId } : {}),
+        ...(thread ? { threadId: thread.id } : {}),
+        ...(archived ? { archivedThreadId: archived.id } : {}),
+        ...(owner ? { threadTitle: owner.title } : {}),
+      };
     });
   }
 
