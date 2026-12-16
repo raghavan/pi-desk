@@ -18,7 +18,7 @@
     "app:build": "node scripts/make-mac-app.ts",
     "check:pii": "node scripts/pii-check.ts",
     "ci": "npm run check:pii && npm run typecheck && npm test && npm run check:network",
-    "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true",
+    "prepare": "[ -z \"$CI\" ] && git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true",
     "check:network": "node scripts/network-check.ts",
     "app:release": "node scripts/make-release.ts",
     "ship": "node scripts/ship.ts"

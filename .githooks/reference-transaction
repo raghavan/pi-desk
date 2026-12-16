@@ -9,6 +9,9 @@
 
 [ "$1" = "prepared" ] || exit 0
 [ "${PI_DESK_SHIP:-}" = "1" ] && exit 0
+# A GitHub Actions checkout (the release runner keeps its folder between runs, hooks
+# included) moves main to the pushed commit; that is not work skipping dev.
+[ "${GITHUB_ACTIONS:-}" = "true" ] && exit 0
 
 status=0
 while read -r old new ref; do

@@ -210,7 +210,7 @@ describe("npm run ship, against a real remote", { timeout: 30_000 }, () => {
   it("local main cannot be moved by any git command but ship: commit, reset, branch -f, fast-forward, cherry-pick", () => {
     const { work, git } = setup();
     commitFile(git, work, "c.txt", "c\n", "on dev");
-    const tries = (...args: string[]) => spawnSync("git", args, { cwd: work, encoding: "utf8", env: { ...process.env, PI_DESK_SHIP: "" } });
+    const tries = (...args: string[]) => spawnSync("git", args, { cwd: work, encoding: "utf8", env: { ...process.env, PI_DESK_SHIP: "", GITHUB_ACTIONS: "" } });
     const before = git("rev-parse", "main");
     expect(tries("branch", "-f", "main", "dev").status).not.toBe(0);
     expect(tries("update-ref", "refs/heads/main", "dev").status).not.toBe(0);
@@ -225,5 +225,13 @@ describe("npm run ship, against a real remote", { timeout: 30_000 }, () => {
     expect(git("rev-parse", "main")).toBe(before);
     git("switch", "-q", "dev");
     expect(tries("commit", "--allow-empty", "-qm", "dev is fine").status).toBe(0);
+  });
+
+  it("lets a GitHub Actions checkout move main, as the release runner's kept folder needs", () => {
+    const { work, git } = setup();
+    commitFile(git, work, "c.txt", "c\n", "on dev");
+    const ci = spawnSync("git", ["checkout", "-q", "--force", "-B", "main", "dev"], { cwd: work, encoding: "utf8", env: { ...process.env, PI_DESK_SHIP: "", GITHUB_ACTIONS: "true" } });
+    expect(ci.stderr).toBe("");
+    expect(git("rev-parse", "main")).toBe(git("rev-parse", "dev"));
   });
 });
