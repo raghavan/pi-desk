@@ -315,7 +315,7 @@ export class ThreadHub {
     return () => this.listeners.delete(listener);
   }
 
-  /** Only pages still viewing the source follow an agent-requested handoff. */
+  /** Only pages still viewing the source follow: an agent-requested handoff, or a project's folder picked again. */
   onNavigate(listener: (source: string, target: string) => void): () => void {
     this.navigation.add(listener);
     return () => this.navigation.delete(listener);
@@ -975,21 +975,40 @@ export class ThreadHub {
   createWorkspace(name: string, folders: readonly string[] = []): string {
     if (name.trim() === "") throw new HostError("A project needs a name.");
     const id = this.addWorkspace(name, folders.map((folder) => this.checkedFolder(folder)));
+    this.firstThread(id);
     void this.importSessions(id).catch(() => undefined);
     return id;
+  }
+
+  /** The sidebar shows only projects with an open thread, so a new project starts with one, in its folders. */
+  private firstThread(workspaceId: string): void {
+    const folders = (this.workspace(workspaceId)?.folders ?? []).slice(0, MAX_THREAD_FOLDERS).map((path): NewThreadFolder => ({ path, access: "write" }));
+    void this.createThread({ workspaceId, title: "", folders }).catch(() => undefined);
   }
 
   /**
    * "New project" from the folder dialog: a new workspace for one folder, named after it. It is made even when
    * another workspace links the folder too (a folder may serve several projects), so the sidebar always shows
-   * the project that was asked for. Only the same project picked again (that folder first, that name) is refused.
+   * the project that was asked for. The same project picked again (that folder first, that name) is not made twice:
+   * pages showing `from` are taken to its latest open thread instead.
    */
-  createWorkspaceFromFolder(path: string): string {
+  createWorkspaceFromFolder(path: string, from: string | null = null): string {
     const folder = this.checkedFolder(path);
     this.refresh();
     const name = basename(folder) || "Project";
-    if (this.data.workspaces.some((w) => w.folders[0] === folder && w.name === name)) throw new HostError(`${name} is already a project in the sidebar.`);
+    const same = this.data.workspaces.find((w) => w.folders[0] === folder && w.name === name);
+    if (same) {
+      const latest = this.sorted().find((t) => t.workspaceId === same.id);
+      if (latest) {
+        if (from !== null && from !== latest.id) for (const listener of this.navigation) listener(from, latest.id);
+        return same.id;
+      }
+      // Hidden for having no open thread: picked again, it comes back with a new one, its archived threads and notes as they were.
+      this.firstThread(same.id);
+      return same.id;
+    }
     const id = this.addWorkspace(name, [folder]);
+    this.firstThread(id);
     void this.importSessions(id).catch(() => undefined);
     return id;
   }

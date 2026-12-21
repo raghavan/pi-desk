@@ -29,8 +29,14 @@ and no check ran after.
 
 - `dev` is the private integration branch. It never leaves this Mac.
 - A thread that changes code works in its own worktree on `thread/<name>`, started from `dev`
-  (a fork keeps its parent's worktree). Merge it into `dev` only after the checks pass and
-  the owner approves.
+  (a fork keeps its parent's worktree). Merge it into `dev` as soon as its checks pass on
+  the merged result, without waiting to be asked: finished work should reach `dev` quickly.
+  Merge, run `npm run typecheck && npm test` in `~/pi-desk`, and undo the merge if they fail.
+  About 21 tests nest `sandbox-exec`, which fails in the agent sandbox; run the tests as
+  `PI_DESK_LOGINS=1 sh -c 'cd ~/pi-desk && npm test'` (the prefix must start the command).
+- The owner's Pi Desk runs from `~/pi-desk` on `dev`. After a merge, it runs the new code once the owner
+  presses View → Restart Pi Desk (⇧⌘R), which also installs changed packages and rebuilds the UI.
+  Tell the owner to restart; never restart or quit the app yourself: it would stop this run.
 - Never commit to `main` and never push `dev`, `thread/*` or `main`. The public `main` gets only
   the one snapshot commit per ship made by `npm run ship` (`scripts/ship.ts`), which a scheduled
   job on the owner's Mac runs.

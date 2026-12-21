@@ -831,7 +831,7 @@ describe("the hub: the review queue", () => {
     await ready(r, second);
     await hostA.prompt("work on a");
     await hostB.prompt("work on b");
-    await until(() => r.hub.state().threads.every((t) => t.activity === "working"));
+    await until(() => r.hub.state().threads.filter((t) => t.id === first || t.id === second).every((t) => t.activity === "working"));
     r.hub.leave(first);
     r.hub.leave(second);
     const queue = () => reviewQueue(r.hub.state().threads).map((t) => t.id);
@@ -1230,13 +1230,15 @@ describe("the hub: making a thread", () => {
     const a = dir("a");
     const id = r.hub.createWorkspace("My App", [a]);
     expect(id).toBe("my-app");
+    // The sidebar shows only projects with an open thread: a new one starts with one, working in its folder.
+    expect(r.hub.state().threads.filter((t) => t.workspaceId === id).map((t) => t.folders.map((f) => [f.path, f.role]))).toEqual([[[realpathSync(a), "primary"]]]);
     expect(r.hub.createWorkspace("My App")).toBe("my-app-2");
     expect(r.hub.createWorkspace("none")).not.toBe(NO_FOLDER_WORKSPACE);
     // "New project" with a folder another project links: a project of its own, named after the folder, shown at once.
     const fromFolder = r.hub.createWorkspaceFromFolder(a);
     expect(fromFolder).toBe("a");
     expect(r.hub.state().workspaces.find((w) => w.id === "a")).toMatchObject({ name: "a", folders: [r.hub.state().workspaces[0]!.folders[0]] });
-    expect(() => r.hub.createWorkspaceFromFolder(a)).toThrow(/already a project/); // the same project picked again
+    expect(r.hub.createWorkspaceFromFolder(a)).toBe("a"); // the same project picked again: that one, not a second
     r.hub.removeWorkspace(fromFolder);
     r.hub.renameWorkspace(id, "Renamed");
     r.hub.removeWorkspaceFolder(id, a);
@@ -1291,18 +1293,49 @@ describe("the hub: New project from the folder dialog", () => {
       expect(r.hub.state().workspaces.find((w) => w.id === id), folder).toMatchObject({ name, folders: [realpathSync(folder)] });
       expect(sent.length, `the page is told about ${name}`).toBeGreaterThan(before);
       expect(sent.at(-1), name).toContain(name);
-      expect(r.hub.state().threads.filter((t) => t.workspaceId === id), `${name} needs no thread to be listed`).toHaveLength(0);
+      expect(r.hub.state().threads.filter((t) => t.workspaceId === id), `${name} starts with one thread, so the sidebar shows it`).toHaveLength(1);
     }
     expect(r.hub.state().workspaces.find((w) => w.id === "a")!.folders).toContain(realpathSync(linked)); // the other project keeps it
     await r.hub.stop();
   });
 
-  it("refuses, out loud, only a folder it cannot use or the same project picked again", () => {
+  it("brings back a project hidden for having no open thread when it is picked again, with a new thread", async () => {
+    const r = rig();
+    const a = dir("hidden");
+    const id = r.hub.createWorkspaceFromFolder(a);
+    const open = () => r.hub.state().threads.filter((t) => t.workspaceId === id);
+    const [first] = open();
+    await r.hub.archiveThread(first!.id);
+    expect(open()).toHaveLength(0); // the sidebar leaves it out now
+    const count = r.hub.state().workspaces.length;
+    expect(r.hub.createWorkspaceFromFolder(a)).toBe(id);
+    expect(r.hub.state().workspaces).toHaveLength(count); // the same project, not a second one
+    expect(open().map((t) => t.id)).not.toContain(first!.id); // a new thread; the archived one stays archived
+    expect(open()).toHaveLength(1);
+    expect(r.hub.createWorkspaceFromFolder(a)).toBe(id); // shown again: picking it again neither fails nor adds a thread
+    expect(open()).toHaveLength(1);
+    await r.hub.stop();
+  });
+
+  it("takes you to a project already in the sidebar when its folder is picked again, instead of refusing", () => {
+    const r = rig();
+    const a = dir("again");
+    const id = r.hub.createWorkspaceFromFolder(a);
+    const [thread] = r.hub.state().threads.filter((t) => t.workspaceId === id);
+    const moves: Array<[string, string]> = [];
+    r.hub.onNavigate((source, target) => moves.push([source, target]));
+    const count = r.hub.state().workspaces.length;
+    expect(r.hub.createWorkspaceFromFolder(a, "somewhere-else")).toBe(id);
+    expect(moves).toEqual([["somewhere-else", thread!.id]]);
+    expect(r.hub.state().workspaces).toHaveLength(count);
+    expect(r.hub.state().threads.filter((t) => t.workspaceId === id)).toHaveLength(1);
+  });
+
+  it("refuses, out loud, only a folder it cannot use", () => {
     const r = rig();
     const a = dir("again");
     r.hub.createWorkspaceFromFolder(a);
     const count = r.hub.state().workspaces.length;
-    expect(() => r.hub.createWorkspaceFromFolder(a)).toThrow(/already a project/);
     expect(() => r.hub.createWorkspaceFromFolder(process.env["HOME"] ?? "/")).toThrow(/home folder/);
     expect(() => r.hub.createWorkspaceFromFolder(join(base, "missing"))).toThrow(/does not exist/);
     expect(r.hub.state().workspaces).toHaveLength(count);

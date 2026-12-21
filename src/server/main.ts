@@ -229,7 +229,7 @@ onParentMessage((message) => {
   // The conversation the folder was asked for; from the File menu, the one in front.
   const target = hub ? hub.hostOf(threadId ?? hub.front() ?? "") : agent;
   try {
-    if (hub && purpose === "new-workspace") hub.createWorkspaceFromFolder(message.path);
+    if (hub && purpose === "new-workspace") hub.createWorkspaceFromFolder(message.path, hub.front());
     else if (hub && purpose.startsWith("workspace:")) hub.addWorkspaceFolder(purpose.slice("workspace:".length), message.path);
     // A thread's folder is the thread's: added even while its Pi is asleep, with read and write as from the dialog before.
     else if (hub) hub.grantFolder(threadId ?? hub.front() ?? "", message.path, "write");

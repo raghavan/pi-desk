@@ -125,7 +125,9 @@ export function Sidebar(props: SidebarProps) {
         </button>
       </div>
       <div className="sidebar-list">
-        {groups.length === 0 && <p className="side-note">No project yet. Make one below, or open a folder with File → Open Folder.</p>}
+        {groups.length === 0 && (
+          <p className="side-note">{hub.workspaces.length === 0 ? "No project yet. Make one below, or open a folder with File → Open Folder." : "No open thread. Start one with ⌘N, or restore one from the Library."}</p>
+        )}
         {groups.map((group) => (
           <Workspace
             key={group.workspace.id}
@@ -279,7 +281,6 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
           <input autoFocus value={adding} placeholder="/full/path/to/a/folder" aria-label={`Folder to link to ${workspace.name}`} onChange={(event) => setAdding(event.target.value)} onBlur={() => setAdding(null)} onKeyDown={(event) => event.key === "Escape" && (event.stopPropagation(), setAdding(null))} />
         </form>
       )}
-      {threads.length === 0 && <p className="side-note">No thread yet.</p>}
       <ul className="side-threads">
         {threads.map((thread) => {
           const number = numbered.indexOf(thread) + 1;

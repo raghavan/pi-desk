@@ -232,8 +232,8 @@ describe.runIf(process.platform === "darwin")("the app itself, started hidden", 
       "PASS started without a project, the app opens a conversation and asks for no folder",
       "PASS Add folder asks the app's dialog once and the chosen folder joins the conversation",
       "PASS New workspace asks the app's dialog once and the chosen folder becomes a workspace",
-      "PASS New project with a folder another project links shows the new project at once, with no thread yet",
-      "PASS New project with a project's own folder again makes no second one and says it is already there",
+      "PASS New project with a folder another project links shows the new project at once, with its first thread",
+      "PASS New project with a project's own folder again makes no second one and opens its thread",
     ]);
     expect(result.exitCode).toBe(0);
   }, 90_000);

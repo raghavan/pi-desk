@@ -351,6 +351,7 @@ Sessions and the model cannot be changed while Pi is working. Sessions are store
 | ⇧⌘S | Dock and hide the sidebar. Hidden, it shows while the pointer is at the left edge of the window |
 | ⌘P | Open a file by name |
 | ⌘\ | Hide and show the reader |
+| ⇧⌘R | Restart Pi Desk (View menu): it opens again on the same thread, on the code now in the folder |
 
 Pi's replies are drawn as Markdown: headings, lists, code blocks, tables. A file name in a reply opens in the reader.
 
@@ -664,6 +665,10 @@ The Pi Desk app opens on that folder and the terminal is free again. `Enter` sen
   You can also start it from Finder or keep it in the Dock: it then reopens the project and thread you had open
   when you last quit it (or a conversation without a folder). Started that way, it asks your login shell for its
   `PATH`, so the commands Pi runs find the same tools they would in Terminal.
+- **View → Restart Pi Desk (⇧⌘R)** quits and opens again on the thread you were on. Run from this folder, every
+  start first runs `npm install` if `package-lock.json` changed and rebuilds the UI if `src/client`, `src/shared` or
+  `vite.config.ts` changed, so after work is merged into the branch checked out here, one restart runs it.
+  A run in progress is stopped.
 - The server's log is at `~/Library/Logs/Pi Desk/server.log` (Help → Show Server Log in Finder).
 - `npm link` makes the command point at this folder, so the folder must stay where it is. Remove the command with
   `npm unlink -g pi-desk`.
@@ -786,6 +791,7 @@ src/app/        the Mac app (Electron main process)
   recents.ts          the Open Recent list
   app-state.ts        the project and window place to come back to after a quit or an update
   shell-path.ts       the login shell's PATH, for an app opened from the Dock
+  dev-refresh.ts      run from the repository: install changed packages, rebuild a stale UI at start; restart arguments
   sign-in.ts          Help → Sign In to a Model Provider (Pi's own sign-in, in Terminal)
   image-picker.ts     makes the attach button open the Mac file dialog at the Desktop
   self-check.ts       the app testing its own lock-down

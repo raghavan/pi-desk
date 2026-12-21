@@ -535,7 +535,7 @@ describe("WorkspaceStore: a file that is there but cannot be read", () => {
     try {
       r.hub.renameThread(a, "Still here"); // cannot be saved; holds for as long as the server runs
       expect(r.hub.createWorkspace("Second")).toBe("second"); // reads the list again first
-      expect(r.hub.state().threads.map((t) => t.title)).toEqual(["Still here"]);
+      expect(r.hub.state().threads.filter((t) => t.workspaceId === "app").map((t) => t.title)).toEqual(["Still here"]);
       expect(r.hub.state().workspaces.map((w) => w.id)).toEqual(["app", "second"]);
       expect(said).toHaveBeenCalled(); // and it is written down, not passed over
     } finally {

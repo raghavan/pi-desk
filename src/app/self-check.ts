@@ -129,7 +129,7 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
 
   /**
    * A folder that one project already links is picked for a new project: the new project must show in the
-   * sidebar at once, with no thread yet (it was once folded silently into the project that linked it, and
+   * sidebar at once, with its first thread (it was once folded silently into the project that linked it, and
    * nothing appeared). Picking the same project again must say so in the page, not do nothing.
    */
   const sharedFolderCheck = async (): Promise<void> => {
@@ -158,22 +158,24 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
     }
     hooks.answerFolderDialog(null);
     check(
-      "New project with a folder another project links shows the new project at once, with no thread yet",
-      asked === 2 && linked.includes("shared-folder") && /shared-folder: No thread yet/.test(sections),
+      "New project with a folder another project links shows the new project at once, with its first thread",
+      asked === 2 && linked.includes("shared-folder") && /shared-folder: 1 thread\(s\)/.test(sections),
       `dialog asked ${asked} time(s); linked to second-workspace: ${linked.includes("shared-folder")}; sidebar: ${sections || "(none)"}`,
     );
 
-    // The same project picked again: refused, and the page says why.
+    // The same project picked again: no second one, and the window goes to its thread.
     hooks.answerFolderDialog(() => shared);
     await inPage("document.querySelector('.side-quiet')?.click()");
-    let notice = "";
-    for (let i = 0; i < 50 && !notice.includes("already a project"); i++) {
+    const showing = "[...document.querySelectorAll('.side-workspace')].find((s) => s.querySelector('h2')?.textContent === 'shared-folder')?.querySelector('.side-thread.current') != null";
+    let there = false;
+    for (let i = 0; i < 50 && !there; i++) {
       await sleep(100);
-      notice = await inPage<string>("[...document.querySelectorAll('.notice')].map((n) => n.textContent).join(' | ')").catch(() => "");
+      there = await inPage<boolean>(showing).catch(() => false);
     }
     hooks.answerFolderDialog(null);
+    const notice = await inPage<string>("[...document.querySelectorAll('.notice')].map((n) => n.textContent).join(' | ')").catch(() => "");
     const count = ((await sidebarText()).match(/shared-folder/g) ?? []).length;
-    check("New project with a project's own folder again makes no second one and says it is already there", notice.includes("already a project") && count === 1, `notices: ${notice || "(none)"}; shared-folder sections: ${count}`);
+    check("New project with a project's own folder again makes no second one and opens its thread", there && count === 1 && notice === "", `showing its thread: ${there}; notices: ${notice || "(none)"}; shared-folder sections: ${count}`);
   };
 
   // What the page itself complains about, to explain a failed check.

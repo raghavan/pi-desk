@@ -23,6 +23,7 @@ import { CHROMIUM_SWITCHES, WEB_PREFERENCES, helperBinary, mayNavigate, mayOpenI
 import { imageDialogOptions, installImagePicker } from "./image-picker.ts";
 import { loadAppState, saveAppState, usablePlace } from "./app-state.ts";
 import type { AppState } from "./app-state.ts";
+import { STEP_LABEL, isSourceCheckout, relaunchArgs, runStep, staleSteps } from "./dev-refresh.ts";
 import { addRecent, loadRecents, saveRecents } from "./recents.ts";
 import { runSelfCheck } from "./self-check.ts";
 import { ServerStartError, startServer } from "./server-process.ts";
@@ -33,6 +34,8 @@ import type { RunningServer } from "./server-process.ts";
 const args = parseAppArgs(process.argv);
 const checking = args.selfCheck !== undefined;
 const ICON = fileURLToPath(new URL("../../assets/icon.png", import.meta.url));
+/** The folder the app's code is in: this repository, or the downloaded app's own copy. */
+const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 
 // These must be set before Electron finishes starting.
 app.setName("Pi Desk");
@@ -310,7 +313,10 @@ function buildMenu(): void {
     { role: "editMenu" }, // copy, paste and select-all in the prompt box come from here
     {
       label: "View",
-      submenu: [{ role: "reload" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" }],
+      submenu: [
+        { role: "reload" },
+        { label: "Restart Pi Desk", accelerator: "CmdOrCtrl+Shift+R", click: () => void restartApp() },
+        { role: "toggleDevTools" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" }],
     },
     { role: "windowMenu" },
     {
@@ -328,8 +334,7 @@ function buildMenu(): void {
 /** Open Terminal on Pi's own sign-in, using the Pi inside this app (see `sign-in.ts`). */
 async function openSignIn(): Promise<void> {
   try {
-    const helper = helperBinary(process.execPath);
-    const node = args.node ?? (helper !== null && existsSync(helper) ? helper : process.execPath);
+    const node = nodeForChildren();
     const script = join(app.getPath("temp"), "Pi Desk sign-in.command");
     writeFileSync(script, signInScript(node, resolvePiCli(), args.node === undefined), { mode: 0o700 });
     chmodSync(script, 0o700);
@@ -340,7 +345,51 @@ async function openSignIn(): Promise<void> {
   }
 }
 
+// ---- restart and refresh --------------------------------------------------------
+
+/**
+ * Quit and start again with the same arguments: the app, the server and the page all
+ * load afresh, and the app reopens the project and thread you were on. Run from the
+ * repository, the start brings packages and the page up to date first (`dev-refresh.ts`).
+ */
+async function restartApp(): Promise<void> {
+  if (win) {
+    const { response } = await dialog.showMessageBox(win, {
+      type: "question",
+      message: "Restart Pi Desk?",
+      detail: "It opens again on the thread you are on. If Pi is working, it will be stopped.",
+      buttons: ["Restart", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response !== 0) return;
+  }
+  app.relaunch({ args: relaunchArgs(process.argv.slice(1)) });
+  app.quit(); // "before-quit" stops the server (and Pi) first
+}
+
+/** Run from the repository: install changed packages and rebuild a stale page before the server starts. */
+async function refreshSources(window: BrowserWindow): Promise<void> {
+  if (!isSourceCheckout(ROOT)) return;
+  for (const step of staleSteps(ROOT)) {
+    await window.loadURL(page(STEP_LABEL[step]));
+    log(`${STEP_LABEL[step]}\n`);
+    const result = await runStep(step, ROOT, nodeForChildren(), args.node === undefined);
+    log(result.output);
+    if (!result.ok) {
+      report("Pi Desk could not bring itself up to date", `${STEP_LABEL[step]} failed; Pi Desk starts on what was there before.\n\n${result.output.slice(-1500)}`);
+      return;
+    }
+  }
+}
+
 // ---- small things -------------------------------------------------------------
+
+/** The Node that child programs run on: the launcher's, else the app's own helper in plain-Node mode. */
+function nodeForChildren(): string {
+  const helper = helperBinary(process.execPath);
+  return args.node ?? (helper !== null && existsSync(helper) ? helper : process.execPath);
+}
 
 async function stopServer(): Promise<void> {
   const leaving = server;
@@ -403,6 +452,7 @@ async function start(): Promise<void> {
   const ses = makeSession();
   win = createWindow(ses);
   const window = win;
+  if (!checking) await refreshSources(window);
 
   /** Run the self-check against whatever was opened, write the report and quit. */
   async function finishSelfCheck(opened: boolean): Promise<void> {
