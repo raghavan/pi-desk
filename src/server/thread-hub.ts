@@ -214,7 +214,7 @@ export class ThreadHub {
   private data: StoreData;
   private readonly live = new Map<string, Live>();
   private readonly listeners = new Set<(hub: HubState) => void>();
-  private readonly navigation = new Set<(source: string, target: string) => void>();
+  private readonly navigation = new Set<(source: string | null, target: string) => void>();
   private readonly narrating = new Set<string>();
   /** Threads whose Pi is being stopped. A thread is not started again until its old Pi is gone: two on one session file would corrupt it. */
   private readonly stopping = new Map<string, Promise<unknown>>();
@@ -316,7 +316,7 @@ export class ThreadHub {
   }
 
   /** Only pages still viewing the source follow: an agent-requested handoff, or a project's folder picked again. */
-  onNavigate(listener: (source: string, target: string) => void): () => void {
+  onNavigate(listener: (source: string | null, target: string) => void): () => void {
     this.navigation.add(listener);
     return () => this.navigation.delete(listener);
   }
@@ -974,43 +974,39 @@ export class ThreadHub {
 
   createWorkspace(name: string, folders: readonly string[] = []): string {
     if (name.trim() === "") throw new HostError("A project needs a name.");
-    const id = this.addWorkspace(name, folders.map((folder) => this.checkedFolder(folder)));
-    this.firstThread(id);
-    void this.importSessions(id).catch(() => undefined);
-    return id;
+    return this.addWorkspace(name, folders.map((folder) => this.checkedFolder(folder)));
   }
 
-  /** The sidebar shows only projects with an open thread, so a new project starts with one, in its folders. */
-  private firstThread(workspaceId: string): void {
-    const folders = (this.workspace(workspaceId)?.folders ?? []).slice(0, MAX_THREAD_FOLDERS).map((path): NewThreadFolder => ({ path, access: "write" }));
-    void this.createThread({ workspaceId, title: "", folders }).catch(() => undefined);
+  /** Match the project, not every project that happens to link this folder. */
+  createWorkspaceFromFolder(path: string): string {
+    return this.findOrCreateWorkspace(path);
+  }
+
+  private findOrCreateWorkspace(path?: string, projectName?: string): string {
+    const folder = path === undefined ? undefined : this.checkedFolder(path);
+    const label = projectName ?? (folder === undefined ? "" : basename(folder) || "Project");
+    const name = label.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE_CHARS);
+    if (!name) throw new HostError("A project needs a name.");
+    this.refresh();
+    const same = this.data.workspaces.find((w) => w.folders[0] === folder && w.name === name);
+    return same?.id ?? this.addWorkspace(name, folder === undefined ? [] : [folder]);
   }
 
   /**
-   * "New project" from the folder dialog: a new workspace for one folder, named after it. It is made even when
-   * another workspace links the folder too (a folder may serve several projects), so the sidebar always shows
-   * the project that was asked for. The same project picked again (that folder first, that name) is not made twice:
-   * pages showing `from` are taken to its latest open thread instead.
+   * Sidebar Open project always starts fresh. Session discovery belongs to startup, not this action.
+   * A linked folder that is gone is left out, like the sidebar's +: refusing would leave a project
+   * with no open thread hidden, and its ⋯ (where you unlink the folder) out of reach.
    */
-  createWorkspaceFromFolder(path: string, from: string | null = null): string {
-    const folder = this.checkedFolder(path);
-    this.refresh();
-    const name = basename(folder) || "Project";
-    const same = this.data.workspaces.find((w) => w.folders[0] === folder && w.name === name);
-    if (same) {
-      const latest = this.sorted().find((t) => t.workspaceId === same.id);
-      if (latest) {
-        if (from !== null && from !== latest.id) for (const listener of this.navigation) listener(from, latest.id);
-        return same.id;
-      }
-      // Hidden for having no open thread: picked again, it comes back with a new one, its archived threads and notes as they were.
-      this.firstThread(same.id);
-      return same.id;
-    }
-    const id = this.addWorkspace(name, [folder]);
-    this.firstThread(id);
-    void this.importSessions(id).catch(() => undefined);
-    return id;
+  async openWorkspace(path?: string, name?: string): Promise<string> {
+    const workspaceId = this.findOrCreateWorkspace(path, name);
+    const folders = (this.workspace(workspaceId)?.folders ?? []).filter((folder) => isDir(folder)).slice(0, MAX_THREAD_FOLDERS).map((path): NewThreadFolder => ({ path, access: "write" }));
+    return this.createThread({ workspaceId, title: "", folders });
+  }
+
+  async openWorkspaceFromDialog(path: string): Promise<void> {
+    const from = this.front();
+    const target = await this.openWorkspace(path);
+    for (const listener of this.navigation) listener(from, target);
   }
 
   renameWorkspace(id: string, name: string): void {

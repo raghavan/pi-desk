@@ -369,8 +369,8 @@ function NewWorkspace({ hub, connection }: { hub: HubState; connection: Connecti
   };
   if (!typing) {
     return (
-      <button type="button" className="side-action side-quiet" title="A project is a name and the folders linked to it. Every thread in it works in those folders." onClick={() => (hub.folderDialog ? void connection.call({ kind: "choose_workspace_folder" }).catch(() => undefined) : setTyping(true))}>
-        <span>+ New project</span>
+      <button type="button" className="side-action side-quiet" title="Start a fresh thread in a new or existing project." onClick={() => (hub.folderDialog ? void connection.call({ kind: "choose_workspace_folder" }).catch(() => undefined) : setTyping(true))}>
+        <span>+ Open project</span>
       </button>
     );
   }
@@ -388,7 +388,7 @@ function NewWorkspace({ hub, connection }: { hub: HubState; connection: Connecti
       <input value={path} placeholder="/full/path/to/its/first/folder" aria-label="First folder of the project" onChange={(event) => setPath(event.target.value)} />
       <span className="side-form-buttons">
         <button type="submit" className="btn btn-send" disabled={name.trim() === ""}>
-          Create
+          Open
         </button>
         <button type="button" className="btn btn-quiet" onClick={close}>
           Cancel

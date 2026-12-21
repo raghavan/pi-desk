@@ -29,7 +29,11 @@ and no check ran after.
 
 - `dev` is the private integration branch. It never leaves this Mac.
 - A thread that changes code works in its own worktree on `thread/<name>`, started from `dev`
-  (a fork keeps its parent's worktree). Merge it into `dev` as soon as its checks pass on
+  with `npm run thread <name>` before the first edit (a fork keeps its parent's worktree: find it
+  in the conversation, or with `git worktree list`). Never edit files in `~/pi-desk` itself: its
+  pre-commit hook refuses any commit on `dev` but a merge, and the daily check reports
+  uncommitted changes left there or in a worktree, and `thread/*` branches not merged into `dev`.
+  Archiving a thread does not merge it: merge first. Merge it into `dev` as soon as its checks pass on
   the merged result, without waiting to be asked: finished work should reach `dev` quickly.
   Merge, run `npm run typecheck && npm test` in `~/pi-desk`, and undo the merge if they fail.
   About 21 tests nest `sandbox-exec`, which fails in the agent sandbox; run the tests as

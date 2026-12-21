@@ -56,9 +56,16 @@ describe("the git guard", () => {
   it("refuses commits on main, unless shipping", () => {
     expect(commitProblem("main", {})).toMatch(/npm run ship/);
     expect(commitProblem("main", { PI_DESK_SHIP: "1" })).toBeNull();
-    expect(commitProblem("dev", {})).toBeNull();
+    expect(commitProblem("main", {}, true)).toMatch(/npm run ship/); // a merge into main too
     expect(commitProblem("thread/x", {})).toBeNull();
     expect(commitProblem("", {})).toBeNull(); // detached, mid-rebase
+  });
+
+  it("lets dev get work only by merges, unless the owner says so", () => {
+    expect(commitProblem("dev", {})).toMatch(/npm run thread/);
+    expect(commitProblem("dev", {}, true)).toBeNull();
+    expect(commitProblem("dev", { PI_DESK_DEV_COMMIT: "1" })).toBeNull();
+    expect(commitProblem("dev", { PI_DESK_DEV_COMMIT: "0" })).toMatch(/merges only/);
   });
 
   it("keeps dev and thread branches off the remote, under any name", () => {
@@ -225,6 +232,39 @@ describe("npm run ship, against a real remote", { timeout: 30_000 }, () => {
     expect(git("rev-parse", "main")).toBe(before);
     git("switch", "-q", "dev");
     expect(tries("commit", "--allow-empty", "-qm", "dev is fine").status).toBe(0);
+  });
+
+  it("refuses a commit made on dev itself, and takes merges, resolved conflicts and the owner's own commits", () => {
+    const { work, git } = setup();
+    const hooks = git("config", "core.hooksPath");
+    for (const [hook, mode] of [["pre-commit", "commit"], ["pre-merge-commit", "merge"]] as const) {
+      writeFileSync(join(hooks, hook), `#!/bin/sh\nexec node ${JSON.stringify(GUARD)} ${mode}\n`);
+      chmodSync(join(hooks, hook), 0o755);
+    }
+    const env = { ...process.env, PI_DESK_SHIP: "", PI_DESK_DEV_COMMIT: "" };
+    const tries = (...args: string[]) => spawnSync("git", args, { cwd: work, encoding: "utf8", env });
+
+    writeFileSync(join(work, "c.txt"), "straight on dev\n");
+    git("add", "c.txt");
+    const straight = tries("commit", "-qm", "straight on dev");
+    expect(straight.status).not.toBe(0);
+    expect(straight.stderr).toMatch(/npm run thread/);
+    expect(spawnSync("git", ["commit", "-qm", "the owner's own"], { cwd: work, encoding: "utf8", env: { ...env, PI_DESK_DEV_COMMIT: "1" } }).status).toBe(0);
+
+    // A thread's branch, merged with a merge commit.
+    git("switch", "-q", "-c", "thread/a", "main");
+    commitFile(git, work, "c.txt", "from a\n", "a");
+    git("switch", "-q", "dev");
+    expect(tries("merge", "-q", "--no-edit", "thread/a").status).not.toBe(0); // conflicts with the owner's commit
+    writeFileSync(join(work, "c.txt"), "resolved\n");
+    git("add", "c.txt");
+    expect(tries("commit", "-q", "--no-edit").status).toBe(0); // concluding the merge
+
+    git("switch", "-q", "-c", "thread/b", "main");
+    commitFile(git, work, "b.txt", "b\n", "b");
+    git("switch", "-q", "dev");
+    expect(tries("merge", "-q", "--no-ff", "--no-edit", "thread/b").status).toBe(0);
+    expect(git("log", "--format=%s", "-1")).toBe("Merge branch 'thread/b' into dev");
   });
 
   it("lets a GitHub Actions checkout move main, as the release runner's kept folder needs", () => {

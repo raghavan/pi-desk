@@ -3,8 +3,8 @@
 # committed: file contents and names are checked as they are staged.
 # The rules are in scripts/pii/rules.ts; see README, "Before anything is committed".
 #
-# Nor is any commit made on main: it gets only what `npm run ship` makes
-# (scripts/git-guard.ts).
+# Nor is any commit made on main, which gets only what `npm run ship` makes,
+# and on dev only one that concludes a merge (scripts/git-guard.ts).
 #
 # It fails closed: if the check cannot run, the commit does not happen.
 

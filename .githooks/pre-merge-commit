@@ -5,4 +5,4 @@ if ! command -v node >/dev/null 2>&1; then
   echo "pre-merge-commit: node was not found, so the branch check could not run. Merge from a shell where Node 24 or newer is on the PATH." >&2
   exit 1
 fi
-exec node scripts/git-guard.ts commit
+exec node scripts/git-guard.ts merge

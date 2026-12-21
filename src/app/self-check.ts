@@ -149,24 +149,26 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
       await sleep(100);
       linked = await inPage<string>("[...document.querySelectorAll('.side-heading h2')].find((h) => h.textContent === 'second-workspace')?.getAttribute('title') ?? ''").catch(() => "");
     }
-    // Then "+ New project" with the same folder.
+    // Then "+ Open project" with the same folder.
     await inPage("document.querySelector('.side-quiet')?.click()");
     let sections = "";
+    const current = "document.querySelector('.side-thread.current')";
     for (let i = 0; i < 50 && !sections.includes("shared-folder:"); i++) {
       await sleep(100);
       sections = await sidebarText();
     }
     hooks.answerFolderDialog(null);
     check(
-      "New project with a folder another project links shows the new project at once, with its first thread",
+      "Open project with a folder another project links shows the new project at once, with its first thread",
       asked === 2 && linked.includes("shared-folder") && /shared-folder: 1 thread\(s\)/.test(sections),
       `dialog asked ${asked} time(s); linked to second-workspace: ${linked.includes("shared-folder")}; sidebar: ${sections || "(none)"}`,
     );
 
-    // The same project picked again: no second one, and the window goes to its thread.
+    // Mark the selected row so simply leaving it selected cannot pass the repeat-open check.
+    await inPage(`${current}?.setAttribute('data-before-reopen', 'true')`);
     hooks.answerFolderDialog(() => shared);
     await inPage("document.querySelector('.side-quiet')?.click()");
-    const showing = "[...document.querySelectorAll('.side-workspace')].find((s) => s.querySelector('h2')?.textContent === 'shared-folder')?.querySelector('.side-thread.current') != null";
+    const showing = "[...document.querySelectorAll('.side-workspace')].some((s) => s.querySelector('h2')?.textContent === 'shared-folder' && s.querySelectorAll('.side-thread').length === 2 && s.querySelector('.side-thread.current:not([data-before-reopen])'))";
     let there = false;
     for (let i = 0; i < 50 && !there; i++) {
       await sleep(100);
@@ -175,7 +177,7 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
     hooks.answerFolderDialog(null);
     const notice = await inPage<string>("[...document.querySelectorAll('.notice')].map((n) => n.textContent).join(' | ')").catch(() => "");
     const count = ((await sidebarText()).match(/shared-folder/g) ?? []).length;
-    check("New project with a project's own folder again makes no second one and opens its thread", there && count === 1 && notice === "", `showing its thread: ${there}; notices: ${notice || "(none)"}; shared-folder sections: ${count}`);
+    check("Open project again selects a fresh thread without duplicating the project", there && count === 1 && notice === "", `showing its thread: ${there}; notices: ${notice || "(none)"}; shared-folder sections: ${count}`);
   };
 
   // What the page itself complains about, to explain a failed check.

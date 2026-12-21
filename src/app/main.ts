@@ -225,13 +225,13 @@ async function addFolderFromDialog(purpose?: string): Promise<void> {
     const forWorkspace = purpose?.startsWith("workspace:") === true;
     const newWorkspace = purpose === "new-workspace";
     const result = await dialog.showOpenDialog(win, {
-      title: newWorkspace ? "New project" : forWorkspace ? "Link a folder to this project" : "Add a folder to this conversation",
+      title: newWorkspace ? "Open project" : forWorkspace ? "Link a folder to this project" : "Add a folder to this conversation",
       message: newWorkspace
-        ? "Choose the first folder of the workspace. The workspace is named after it; you can rename it and add more folders."
+        ? "Choose a project folder to start a fresh thread. Existing conversations stay where they are."
         : forWorkspace
           ? "Choose a folder (a repository) that threads of this workspace may use."
           : "Choose a folder Pi may work in. You can add more, or remove it, at any time.",
-      buttonLabel: "Add",
+      buttonLabel: newWorkspace ? "Open" : "Add",
       properties: ["openDirectory", "createDirectory"],
     });
     chosen = result.canceled ? null : result.filePaths[0];

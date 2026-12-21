@@ -560,7 +560,7 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
         // In the app a workspace begins with a folder chosen in the dialog. One made from a name alone would get
         // the knowledge base project of that name, and with it its notes, with no dialog at all.
         if (chooseFolder) throw new Error(USE_DIALOG);
-        needHub().createWorkspace(msg.name, msg.folder === undefined ? [] : [msg.folder]);
+        context.show(await needHub().openWorkspace(msg.folder, msg.name));
         break;
       case "rename_workspace":
         needHub().renameWorkspace(msg.workspaceId, msg.name);

@@ -223,13 +223,13 @@ if (hub) {
 // Started by the app, "Add folder" is the app's dialog; the chosen folder comes back over the same link,
 // with the words the server sent along saying what it was for.
 const chooseFolder = hasParent() ? (purpose?: string) => tellParent({ type: "choose-folder", ...(purpose !== undefined ? { purpose } : {}) }) : undefined;
-onParentMessage((message) => {
+onParentMessage(async (message) => {
   const purpose = message.purpose ?? "";
   const threadId = purpose.startsWith("thread:") ? purpose.slice("thread:".length) : null;
   // The conversation the folder was asked for; from the File menu, the one in front.
   const target = hub ? hub.hostOf(threadId ?? hub.front() ?? "") : agent;
   try {
-    if (hub && purpose === "new-workspace") hub.createWorkspaceFromFolder(message.path, hub.front());
+    if (hub && purpose === "new-workspace") await hub.openWorkspaceFromDialog(message.path);
     else if (hub && purpose.startsWith("workspace:")) hub.addWorkspaceFolder(purpose.slice("workspace:".length), message.path);
     // A thread's folder is the thread's: added even while its Pi is asleep, with read and write as from the dialog before.
     else if (hub) hub.grantFolder(threadId ?? hub.front() ?? "", message.path, "write");

@@ -167,7 +167,7 @@ Pi Desk keeps your work in three layers. Each has one job.
 | Thread | One conversation about one feature or question. It has its own Pi session, its own list of folders, and its own Pi process while it is open | Pi's session file, plus a line in `workspaces.json` |
 | Artifacts | What a thread saved: an explainer, diagrams, problems and solutions, snapshots | `<knowledge base>/projects/<project>/work/<topic>/` |
 
-**The sidebar** lists every project and its threads. Drag its right edge to make it wider or narrower
+**The sidebar** shows projects with open threads. Archiving the last one hides the project; restoring a thread brings it back. **+ Open project** starts a fresh thread every time, even if that project already has open or archived conversations. Select a thread to resume it instead. Drag its right edge to make it wider or narrower
 (double-click the edge for the default width); the width is remembered. The dot in front of a thread says what its Pi is doing:
 green ready, amber working or waiting for your answer (with a "needs you" badge), red crashed, hollow not
 running. A thread keeps working when you look at another one. When more than four are running, the ones that
@@ -256,7 +256,7 @@ changed first within each:
 | Code | `.js`, `.ts`, `.tsx`, `.css`, `.py`, `.sh`, `.go`, `.rs`, `.java`, `.kt`, `.swift`, `.rb`, `.c`, `.h`, `.cpp`, `.sql` |
 | Data | `.json`, `.yaml`, `.toml`, `.csv`, `.tsv`, `.xml` |
 
-The type comes from the file's extension; a file of any other kind is not listed. The **Library** (the button under "+ New project" in the
+The type comes from the file's extension; a file of any other kind is not listed. The **Library** (the button under "+ Open project" in the
 sidebar, ⇧⌘B) shows what every thread saved, as a list beside the entry chosen in it (↑ and ↓ move through the
 list). Each row gives the title, a line on what the file is, the thread that made it, the file's name and its
 age. That line is read from the file itself, never written by a model: a document's first paragraph, a script's
@@ -697,6 +697,13 @@ push that only changes documentation (Markdown files, the README's artwork) or t
   maintainer's Mac runs it on a schedule; it can also be run by hand from any folder of the repository.
   The hooks refuse any move of local `main` that ship did not make (a commit, merge, reset, `branch -f`,
   cherry-pick), pushes of `dev` and `thread/*`, and any push to `main` not made by ship.
+- **Threads.** `npm run thread <name>` starts a thread's own checkout: a worktree in `.worktrees/<name>` on a
+  new branch `thread/<name>` from `dev`, with `node_modules` linked in. A fork keeps its parent's worktree.
+  `dev` gets work by merges only: the pre-commit hook refuses any other commit on it, unless it concludes a
+  merge or `PI_DESK_DEV_COMMIT=1` is set. `node scripts/thread-check.ts` lists what has not reached `dev`: a
+  `thread/*` branch with commits `dev` lacks, and a checkout with uncommitted changes, each left alone for a
+  day. The maintainer's daily release check runs it with `--log`, so leftovers become to-dos; archiving a
+  thread loses nothing, and what it left behind is reported.
 - **Versions** go up by themselves, one patch at a time: after 3.1.5 comes 3.1.6
   ([scripts/next-version.ts](scripts/next-version.ts)). The version is stamped into the app when it is built;
   nothing is committed back. To start a new line, run `npm version minor` (or `major`): the next build is
@@ -743,7 +750,7 @@ into it. Two git hooks (in `.githooks/`, switched on by `npm install`) enforce t
 
 | When | What is checked |
 |---|---|
-| Every commit | The staged files: contents and file names |
+| Every commit | The staged files: contents and file names. On `dev`, that the commit concludes a merge (see Threads) |
 | Every push | That it is allowed: never `dev` or `thread/*`, and `main` only from `npm run ship`. Then every commit being pushed: the lines it adds, its message, and the author and committer email. Then the type check and the tests (`PI_DESK_SKIP_TESTS=1 git push` skips those two only) |
 
 What counts as a finding:
@@ -836,7 +843,7 @@ src/client/     browser
   view-model/         what a tool card says, how a diff is laid out, which text is a file link (pure)
   reader/             loads the Monaco editor, lazily
   view/               React components (Markdown.tsx draws replies; Header.tsx has the session and model menus)
-scripts/        smoke test, app check, app bundle, release (make-release.ts, next-version.ts, ship.ts, git-guard.ts) and icon builders, recording tools
+scripts/        smoke test, app check, app bundle, release (make-release.ts, next-version.ts, ship.ts, git-guard.ts), thread worktrees (thread.ts, thread-check.ts) and icon builders, recording tools
   pii-check.ts        the PII check (files, staged changes, commits)
   pii/                its rules, and what it reads about this machine
   network-check.ts    watches the running app's sockets
