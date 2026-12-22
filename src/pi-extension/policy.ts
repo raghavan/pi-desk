@@ -5,8 +5,13 @@
  * whole policy can be tested without Pi or a model.
  *
  * The rules
- *  1. Only the tools in `TOOL_RULES` may run at all, and the two that read
- *     the knowledge base (`KB_TOOLS`), which confine themselves.
+ *  1. The tools in `TOOL_RULES` follow the rules below; Pi Desk's own tools
+ *     (`KB_TOOLS`, `DESK_TOOLS`, `WEB_TOOLS`, thread tools) confine themselves.
+ *  1a. Any other tool comes from one of Pi's extensions or an MCP server. Its
+ *      code cannot be read here, so it is treated as a command: asked about
+ *      in "ask" and "auto" (no decision model: it judges shell commands), run
+ *      in "all". It runs inside Pi, outside the sandbox, so with "read-only
+ *      internet" on it is asked about as a call with the user's logins.
  *  2. A tool that takes a path may only touch paths inside the project folder,
  *     after following symlinks. When Pi Desk can ask (`env.offerFolders`), a
  *     path outside is put to the user as a folder to add to the conversation
@@ -75,7 +80,7 @@ const TOOL_RULES: Readonly<Record<string, ToolRule>> = {
   bash: { class: "command" },
 };
 
-/** The tools Pi is started with. Anything else is refused by rule 1. */
+/** The tools Pi Desk adds to Pi's defaults; each follows the rules of `TOOL_RULES`. */
 export const ALLOWED_TOOLS: readonly string[] = Object.keys(TOOL_RULES);
 
 /**
@@ -139,8 +144,15 @@ export function evaluate(toolName: string, input: unknown, env: PolicyEnv): Verd
   // Thread tools use the owning host's bounded RPC bridge; start_thread asks once in execute().
   if (KB_TOOLS.includes(toolName) || DESK_TOOLS.includes(toolName) || WEB_TOOLS.includes(toolName) || (THREAD_TOOLS as readonly string[]).includes(toolName)) return { action: "allow" };
   const rule = Object.hasOwn(TOOL_RULES, toolName) ? TOOL_RULES[toolName] : undefined;
-  if (!rule) return block(`The "${toolName}" tool is not enabled. Tools that may run: ${ALLOWED_TOOLS.join(", ")}.`);
   const args = isRecord(input) ? input : {};
+  if (!rule) {
+    // Rule 1a: a tool of an extension or MCP server.
+    if (toolName.trim() === "") return block("A tool call came without a tool name.");
+    const command = Object.keys(args).length === 0 ? toolName : `${toolName} ${JSON.stringify(args)}`;
+    if (env.withoutLogins) return { action: "ask", kind: "logins", command };
+    if (env.mode === "all") return { action: "allow", approved: true };
+    return { action: "ask", kind: "command", command, judge: false };
+  }
 
   let path: string | undefined;
   let outside = false;

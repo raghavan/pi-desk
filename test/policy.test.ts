@@ -116,9 +116,12 @@ describe("evaluate: which calls run, which are refused, which ask", () => {
 
   it("enables exactly these tools", () => {
     expect(ALLOWED_TOOLS).toEqual(["read", "ls", "grep", "find", "write", "edit", "bash"]);
-    for (const tool of ["powershell", "mcp__fs__delete", "READ", "read ", "", "constructor", "__proto__", "toString"]) {
-      expect(verdict(tool, { path: "src/a.ts" }), tool).toMatchObject({ action: "block", reason: expect.stringContaining("not enabled") });
+    // Any other name is a tool of an extension or MCP server: asked about, never run on a rule meant for another tool.
+    for (const tool of ["powershell", "mcp__fs__delete", "READ", "read ", "constructor", "__proto__", "toString"]) {
+      expect(verdict(tool, { path: "src/a.ts" }), tool).toEqual({ action: "ask", kind: "command", command: `${tool} {"path":"src/a.ts"}`, judge: false });
     }
+    expect(verdict("", { path: "src/a.ts" })).toMatchObject({ action: "block" });
+    expect(verdict("  ", {})).toMatchObject({ action: "block" });
   });
 
   it("lets the read-only tools run inside the project without asking, on the checked path", () => {

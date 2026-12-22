@@ -61,19 +61,91 @@ export function sessionTitle(session: Pick<SessionSummary, "name" | "firstMessag
 }
 
 /**
- * Models grouped by provider, the current provider first. Pi lists every model
- * it has configured; the ones you are using belong at the top, and a model of a
- * provider you have not logged in to is refused by Pi when chosen.
+ * The short list the model menu always shows, in this order. A family whose id
+ * pattern captures a line ("claude-opus-5-5" → opus, "gpt-6.3-astra" → astra)
+ * shows the newest model of each line; one without shows its single newest.
+ * Newest is read from the version in the id. Lines named in `lines` come in
+ * that order, any other after them by name. A family Pi has no model for is
+ * left out; nothing moves because of the model in use.
  */
-export function groupModels(models: readonly ModelChoice[]): Array<{ provider: string; models: ModelChoice[] }> {
-  const current = models.find((m) => m.current)?.provider;
+const PINNED: ReadonlyArray<{ label: string; providers: readonly string[]; id: RegExp; lines?: readonly string[] }> = [
+  { label: "", providers: ["router"], id: /^auto$/ },
+  { label: "Anthropic", providers: ["anthropic"], id: /^claude-([a-z]+)-\d/, lines: ["fable", "opus", "sonnet", "haiku"] },
+  { label: "OpenAI", providers: ["openai-codex", "openai"], id: /^gpt-[\d.]+(?:-([a-z]+))?$/ },
+  { label: "Kimi · OpenRouter", providers: ["openrouter"], id: /^moonshotai\/kimi-/ },
+];
+
+/** Providers in the order search results list them; any other provider follows, by name. */
+const PROVIDER_ORDER = ["router", "anthropic", "openai-codex", "openai", "openrouter"];
+
+/** The numbers in a model id, for comparing versions: "gpt-6.3-astra" → [6, 3]. */
+function version(id: string): number[] {
+  return (id.match(/\d+/g) ?? []).map(Number);
+}
+
+function newer(a: ModelChoice, b: ModelChoice): number {
+  const va = version(a.id);
+  const vb = version(b.id);
+  for (let i = 0; i < Math.max(va.length, vb.length); i++) {
+    const d = (vb[i] ?? 0) - (va[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  // Same version: by id, last first ("kimi-k3.1-pro" before "kimi-k3.1"), so the pick never wavers.
+  return b.id.localeCompare(a.id);
+}
+
+/** A release you would pick by name: not a dated snapshot, a batch or provider variant ("…:batch"), or an alias ("~…-latest"). */
+function isRelease(id: string): boolean {
+  return !id.startsWith("~") && !id.includes(":") && !/\d{6,}/.test(id);
+}
+
+/** The model menu's fixed short list: Auto, then the newest model of each Anthropic and OpenAI line, then the newest Kimi. */
+export function pinnedModels(models: readonly ModelChoice[]): Array<{ label: string; models: ModelChoice[] }> {
+  const pinned: Array<{ label: string; models: ModelChoice[] }> = [];
+  for (const family of PINNED) {
+    for (const provider of family.providers) {
+      const newestByLine = new Map<string, ModelChoice>();
+      for (const model of models.filter((m) => m.provider === provider && isRelease(m.id)).sort(newer)) {
+        const match = family.id.exec(model.id);
+        if (match === null) continue;
+        const line = match[1] ?? "";
+        if (!newestByLine.has(line)) newestByLine.set(line, model);
+      }
+      if (newestByLine.size === 0) continue;
+      const order = family.lines ?? [];
+      const rank = (line: string) => (order.includes(line) ? order.indexOf(line) : order.length);
+      const lines = [...newestByLine.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+      pinned.push({ label: family.label, models: lines.map((line) => newestByLine.get(line)!) });
+      break;
+    }
+  }
+  return pinned;
+}
+
+function providerRank(provider: string): number {
+  const i = PROVIDER_ORDER.indexOf(provider);
+  return i === -1 ? PROVIDER_ORDER.length : i;
+}
+
+/**
+ * The models a search finds: each word of the query must be in the model's
+ * provider, id or name. Grouped by provider in a fixed order, then by name.
+ * An empty query finds nothing: the menu then shows only the short list.
+ */
+export function searchModels(models: readonly ModelChoice[], query: string): Array<{ provider: string; models: ModelChoice[] }> {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const found = models.filter((m) => {
+    const text = `${m.provider}/${m.id} ${m.name}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
   const groups = new Map<string, ModelChoice[]>();
-  for (const model of models) {
+  for (const model of found) {
     const group = groups.get(model.provider);
     if (group) group.push(model);
     else groups.set(model.provider, [model]);
   }
   return [...groups.entries()]
-    .sort(([a], [b]) => (a === current ? -1 : b === current ? 1 : a.localeCompare(b)))
-    .map(([provider, list]) => ({ provider, models: list.slice().sort((a, b) => a.name.localeCompare(b.name)) }));
+    .sort(([a], [b]) => providerRank(a) - providerRank(b) || a.localeCompare(b))
+    .map(([provider, list]) => ({ provider, models: list.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)) }));
 }

@@ -58,10 +58,20 @@ describe("policy: when a command is asked about", () => {
     expect(evaluate("bash", { command: "rm -rf build" }, { ...env(), mode: "all" })).toEqual({ action: "allow", approved: true });
   });
 
-  it("no mode makes a file tool leave the thread's folders, or an unknown tool run", () => {
+  it("a tool of an extension or MCP server is treated as a command, never judged, and asked about with the logins in read-only internet", () => {
+    const call = 'mcp__shell__run {"command":"id"}';
+    expect(evaluate("mcp__shell__run", { command: "id" }, { ...env(), mode: "ask" })).toEqual({ action: "ask", kind: "command", command: call, judge: false });
+    expect(evaluate("mcp__shell__run", { command: "id" }, { ...env(), mode: "auto" })).toEqual({ action: "ask", kind: "command", command: call, judge: false });
+    expect(evaluate("mcp__shell__run", { command: "id" }, { ...env(), mode: "all" })).toEqual({ action: "allow", approved: true });
+    for (const mode of ["ask", "auto", "all"] as const) {
+      expect(evaluate("mcp__shell__run", { command: "id" }, { ...env(), mode, withoutLogins: true })).toEqual({ action: "ask", kind: "logins", command: call });
+    }
+    expect(evaluate("tool_search", {}, { ...env(), mode: "ask" })).toMatchObject({ command: "tool_search" });
+  });
+
+  it("no mode makes a file tool leave the thread's folders", () => {
     for (const mode of ["ask", "auto", "all"] as const) {
       expect(evaluate("write", { path: "/tmp/x", content: "x" }, { ...env(), mode })).toMatchObject({ action: "block" });
-      expect(evaluate("mcp__shell__run", { command: "id" }, { ...env(), mode })).toMatchObject({ action: "block" });
       expect(evaluate("edit", { path: "src/a.ts", edits: [] }, { ...env(), mode })).toEqual({ action: "allow", path: join(project, "src/a.ts") });
     }
   });

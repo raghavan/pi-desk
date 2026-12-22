@@ -445,7 +445,7 @@ you have a key for. Nothing is sent in Ask or Approve all.
 | The window (Electron) | Every request to anything but the app's own local server is cancelled, in every browser session. Host names cannot be looked up. Anything addressed by number is sent to a proxy that does not exist. Crash reporting is off and there is no updater. | The app's self-check tries each of these from the inside (`npm run app:check`) |
 | The local server | It has no code that connects to anything. It listens on `127.0.0.1` only. | A test lists every network call in the app's own source and fails if one is added (`npm test`) |
 | The TypeScript language server | It runs inside macOS's sandbox with all network access denied by the kernel, and is told not to download type packages. | A test starts a program in that sandbox and watches a connection be refused |
-| Pi | It is started with its own start-up requests off (`PI_OFFLINE`: no version check, no model list refresh), with no extensions and no MCP servers. Pi's terminal command for uploading a session is not available through this app. | Watched: idle, it opens no connection. During one prompt it opened one, to an address of `chatgpt.com` |
+| Pi | It is started with its own start-up requests off (`PI_OFFLINE`: no version check, no model list refresh), with the extensions in `~/.pi/agent/extensions` and the MCP servers in `~/.pi/agent/mcp.json` loaded as in the terminal: they open whatever connections they open. Pi's terminal command for uploading a session is not available through this app. | Watched: idle, it opens no connection. During one prompt it opened one, to an address of `chatgpt.com` |
 | Logs | One file on this machine, `~/Library/Logs/Pi Desk/server.log`. It is never sent anywhere. | — |
 
 `npm run check:network` starts the app, lets it open a file, start the language server and switch projects, and
@@ -508,7 +508,7 @@ file open at a time, and loads only the project that file belongs to.
 | `kb_search`, `kb_read` | Run without asking. They read text files of the knowledge base's projects and nothing else |
 | `web_search` | Runs without asking. Sends its query, and nothing else, to Brave Search. Offered only when you configured a key (see [Searching the web](#searching-the-web)) |
 | A file tool on a path outside the thread's folders | You are asked whether to add the folder it is in (its repository, else the deepest folder that exists). Never offered, and blocked without asking: your home folder or a folder holding it, places that hold keys and logins, Pi Desk's own settings, the knowledge base |
-| Anything else | Blocked. You are not asked |
+| A tool of one of Pi's extensions or MCP servers (e.g. `mcp__things__get_today`) | Like a command, by the thread's mode: **Ask** and **Auto** show you its name and arguments first (Auto's decision model judges shell commands only, so it asks you), **Approve all** runs it. With read-only internet on it is asked about in every mode: it runs inside Pi, outside the sandbox, with your logins |
 
 A question has two answers, **Allow** (⌘↵) and **Deny** (⌘D), and the answer is for the call it shows. Nothing
 is remembered: there is no "for the session", no "always", and no list of allowed commands to look after.
@@ -520,6 +520,10 @@ repository a file whose time changed may be shown as changed when its content di
 
 A shell command cannot be confined to the project folder, and nothing in Pi Desk reads a command to decide
 whether it is safe. In Ask you see each one: read it before allowing it.
+
+Pi's extensions (`~/.pi/agent/extensions`) and MCP servers (`~/.pi/agent/mcp.json`) load in Pi Desk as in the
+terminal; that is where a model like `router/auto` comes from. Only the tool calls they offer the model pass the
+gate: an extension's own code runs inside Pi with your rights, so install only extensions you trust.
 
 ### Read anywhere
 
@@ -842,7 +846,7 @@ src/client/     browser
   state/              store + UI reducer (replica of the server state)
   view-model/         what a tool card says, how a diff is laid out, which text is a file link (pure)
   reader/             loads the Monaco editor, lazily
-  view/               React components (Markdown.tsx draws replies; Header.tsx has the session and model menus)
+  view/               React components (Markdown.tsx draws replies; Header.tsx has the session and model menus; the model menu pins Auto and the newest Opus, OpenAI and Kimi models and finds the rest by search)
 scripts/        smoke test, app check, app bundle, release (make-release.ts, next-version.ts, ship.ts, git-guard.ts), thread worktrees (thread.ts, thread-check.ts) and icon builders, recording tools
   pii-check.ts        the PII check (files, staged changes, commits)
   pii/                its rules, and what it reads about this machine

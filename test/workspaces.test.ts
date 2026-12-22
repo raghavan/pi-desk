@@ -1839,6 +1839,9 @@ describe("a page and the hub", () => {
     const first = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
     const old = await r.hub.createThread({ workspaceId: "a", title: "Old work", folders: [{ path: a, access: "write" }] });
     await r.hub.archiveThread(old);
+    const topic = r.store.read().threads.find((t) => t.id === old)?.topic ?? "old-work";
+    r.store.mutate((data) => void Object.assign(data.threads.find((t) => t.id === old) ?? {}, { topic }));
+    file(join(r.kb, "projects", "a", "work", topic, "notes.md"), "# Notes"); // something saved: an empty thread is not listed
     const { ws, msgs, ask } = await serve(r);
     await until(() => msgs.some((m) => m.kind === "hub" && m.current === first));
     expect(await ask({ kind: "query", query: { type: "archived_threads", text: "old" } })).toMatchObject({ ok: true, data: [{ id: old, title: "Old work" }] });
@@ -2384,6 +2387,22 @@ describe("archived threads: found, read and restored", () => {
     await r.hub.archiveThread(unused);
     expect(r.store.read().threads.find((t) => t.id === unused)?.sessionFile).toMatch(/\.jsonl$/);
     expect(r.hub.archivedConversation(unused)).toEqual({ threadId: unused, items: [], earlier: 0 });
+    await r.hub.stop();
+  });
+
+  it("are listed only when Pi answered in them or they saved something: empty threads archived to clear the sidebar are not", async () => {
+    const { r, old, kept } = await archived();
+    const empty = await r.hub.createThread({ workspaceId: "reader", title: "Never used", folders: [] });
+    const unanswered = await r.hub.createThread({ workspaceId: "reader", title: "Asked, no answer", folders: [] });
+    await r.hub.archiveThread(empty);
+    await r.hub.archiveThread(unanswered);
+    const asked = file(join(base, "sessions", "asked.jsonl"), [JSON.stringify({ type: "session", version: 3, id: "s", timestamp: "2026-12-05T10:00:00Z", cwd: "/x" }), entry("u1", "s", { role: "user", content: "hello?" })].join("\n"));
+    r.store.mutate((data) => {
+      const thread = data.threads.find((t) => t.id === unanswered);
+      if (thread) Object.assign(thread, { sessionFile: asked, used: true });
+    });
+    expect(r.hub.archivedThreads("").map((t) => t.id).sort()).toEqual([old, kept].sort()); // `kept` has no conversation, but saved notes
+    expect(r.hub.archivedThreads("hello")).toEqual([]);
     await r.hub.stop();
   });
 

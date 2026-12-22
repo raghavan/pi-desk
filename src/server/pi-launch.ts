@@ -75,33 +75,34 @@ export function findDefaultModel(settingsDir: string): string | undefined {
 const PERMISSION_GATE = fileURLToPath(new URL("../pi-extension/permission-gate.ts", import.meta.url));
 
 /**
- * What Pi is allowed to load and offer. Four layers that narrow what the model
- * can reach:
- *  1. `--tools` offers the model only the tools the policy knows; `--no-mcp`
- *     keeps MCP servers and their tools out entirely.
- *  2. `--no-extensions` loads no extension but ours. An extension runs with
- *     full rights inside Pi and could switch tools back on or answer for you,
- *     so none is loaded that this app did not put there.
+ * What Pi loads and offers:
+ *  1. Pi's own extensions and MCP servers load as they do in the terminal
+ *     (`~/.pi/agent/extensions`, `~/.pi/agent/mcp.json`): Pi Desk depends on
+ *     them, e.g. the `router/auto` model of an extension. Their tools are put
+ *     to the permission gate like any other call (policy rule 1a).
+ *  2. `--tools` adds the tools the policy knows to Pi's defaults (the `+name`
+ *     form, so tools of extensions stay on).
  *  3. `--no-approve`: files a project folder brings for Pi (`.pi/settings.json`,
  *     `.pi/SYSTEM.md`, project skills and prompts) are not loaded. In RPC mode
  *     Pi cannot ask about project trust, so the decision is made here, every
  *     time, instead of depending on what was once saved in `~/.pi/agent/trust.json`
- *     (Pi's guidance for runs that cannot show its trust prompt). With Pi's
- *     default settings this is what happened anyway. `--no-themes`: themes
- *     colour Pi's terminal, which Pi Desk does not use.
- *  4. The permission gate (passed explicitly, which `--no-extensions` still
- *     honours) checks every tool call before it runs: project folder only,
- *     and, by the thread's mode, your permission before a command.
+ *     (Pi's guidance for runs that cannot show its trust prompt). `--no-themes`:
+ *     themes colour Pi's terminal, which Pi Desk does not use.
+ *  4. The permission gate (`--extension`) checks every tool call before it
+ *     runs: project folder only, and, by the thread's mode, your permission
+ *     before a command or a tool of an extension or MCP server.
  *
- * What these are not: an operating-system boundary. Pi, the gate and the
- * reading tools run with your user's rights, and a command you allow runs as
- * you. With "read-only internet" on, a command is put in macOS's sandbox,
- * and that only takes your logins and a few files away (see `sandbox.ts`). Pi's own guidance is that real isolation comes from running
- * Pi in a container, VM or separate account; this layering reduces what the
- * model is offered, it does not make hostile code safe to run.
+ * What these are not: an operating-system boundary. Pi, its extensions, MCP
+ * servers, the gate and the reading tools run with your user's rights, and a
+ * command you allow runs as you. Extension code runs inside Pi without passing
+ * the gate; only the tool calls it offers the model are checked. With
+ * "read-only internet" on, a command is put in macOS's sandbox, and that only
+ * takes your logins and a few files away (see `sandbox.ts`); a tool of an
+ * extension or MCP server cannot be put there, so it is asked about every time.
  */
 function safetyArgs(kb: boolean, threads: boolean, web: boolean): string[] {
-  return ["--tools", [...ALLOWED_TOOLS, ...DESK_TOOLS, ...(kb ? KB_TOOLS : []), ...(threads ? THREAD_TOOLS : []), ...(web ? WEB_TOOLS : [])].join(","), "--no-mcp", "--no-extensions", "--no-approve", "--no-themes", "--extension", PERMISSION_GATE];
+  const tools = [...ALLOWED_TOOLS, ...DESK_TOOLS, ...(kb ? KB_TOOLS : []), ...(threads ? THREAD_TOOLS : []), ...(web ? WEB_TOOLS : [])];
+  return ["--tools", tools.map((tool) => `+${tool}`).join(","), "--no-approve", "--no-themes", "--extension", PERMISSION_GATE];
 }
 
 /** Path of the `pi` CLI inside the locally installed, version-pinned package. */

@@ -30,10 +30,10 @@ describe("thread tool protocol", () => {
     const hub = buildPiLaunch({ ephemeral: false, threadTools: true });
     expect(normal.args.join(" ")).not.toContain("start_thread");
     expect(normal.env[THREAD_TOOLS_ENV]).toBe("0");
-    expect(hub.args.join(" ")).toContain("list_projects,start_thread");
+    expect(hub.args.join(" ")).toContain("+list_projects,+start_thread");
     expect(hub.env[THREAD_TOOLS_ENV]).toBe("1");
     expect(evaluate("start_thread", {}, { cwd: "/p" }).action).toBe("allow");
-    expect(evaluate("delete_thread", {}, { cwd: "/p" }).action).toBe("block");
+    expect(evaluate("delete_thread", {}, { cwd: "/p" }).action).toBe("ask");
   });
 });
 

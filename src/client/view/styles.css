@@ -1335,6 +1335,18 @@ button.icon:focus-visible,
   color: var(--bad);
 }
 
+.panel-search {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.45rem 0.75rem;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
 .panel-levels {
   display: flex;
   flex-wrap: wrap;

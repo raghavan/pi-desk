@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Markdown } from "../src/client/view/Markdown.tsx";
-import { formatTokens, groupModels, relativeTime, sessionTitle, usageSummary } from "../src/client/view-model/header.ts";
+import { formatTokens, pinnedModels, searchModels, relativeTime, sessionTitle, usageSummary } from "../src/client/view-model/header.ts";
 import { buildFileIndex } from "../src/client/view-model/linkify.ts";
 import { AgentHost, HostError } from "../src/server/agent-host.ts";
 import { parseClientMsg } from "../src/shared/protocol.ts";
@@ -268,12 +268,50 @@ describe("header wording", () => {
     expect(sessionTitle({ name: "  ", firstMessage: "" })).toBe("Empty session");
   });
 
-  it("groups models by provider, the current provider first", () => {
-    const models = MODELS.map((m) => ({ ...m, current: m.id === "gpt-x" }));
-    expect(groupModels([models[2]!, models[1]!, models[0]!]).map((g) => [g.provider, g.models.map((m) => m.name)])).toEqual([
-      ["openai-codex", ["GPT Mini", "GPT X"]],
-      ["anthropic", ["Claude Z"]],
+  it("pins Auto, the newest model of each Anthropic and OpenAI line, and the newest Kimi, in a fixed order", () => {
+    const m = (provider: string, id: string, current = false) => ({ provider, id, name: id, contextWindow: 1, current });
+    const models = [
+      m("openrouter", "moonshotai/kimi-k3"),
+      m("openrouter", "moonshotai/kimi-k3.1-pro:batch"),
+      m("openrouter", "moonshotai/kimi-k3.1-pro"),
+      m("openrouter", "~moonshotai/kimi-latest"),
+      m("openai-codex", "gpt-6.2-sol", true),
+      m("openai-codex", "gpt-6.1-sol"),
+      m("openai-codex", "gpt-6.3-astra"),
+      m("openai-codex", "gpt-6-luna"),
+      m("openai-codex", "gpt-5.6-luna"),
+      m("anthropic", "claude-haiku-5-5"),
+      m("anthropic", "claude-opus-4-5-20251101"),
+      m("anthropic", "claude-opus-5-5"),
+      m("anthropic", "claude-opus-5"),
+      m("anthropic", "claude-fable-5-2"),
+      m("anthropic", "claude-fable-5-1"),
+      m("router", "auto"),
+    ];
+    const pins = (list: typeof models) => pinnedModels(list).map((g) => [g.label, g.models.map((x) => x.id)]);
+    const expected = [
+      ["", ["auto"]],
+      ["Anthropic", ["claude-fable-5-2", "claude-opus-5-5", "claude-haiku-5-5"]],
+      ["OpenAI", ["gpt-6.3-astra", "gpt-6-luna", "gpt-6.2-sol"]],
+      ["Kimi \u00b7 OpenRouter", ["moonshotai/kimi-k3.1-pro"]],
+    ];
+    expect(pins(models)).toEqual(expected);
+    // The current model does not move anything.
+    expect(pins([...models].reverse().map((x) => ({ ...x, current: x.id === "claude-opus-5" })))).toEqual(expected);
+    // A family Pi has no model for is left out.
+    expect(pins(models.filter((x) => x.provider !== "router"))).toEqual(expected.slice(1));
+  });
+
+  it("searches every model by provider, id or name, grouped in a fixed provider order", () => {
+    const m = (provider: string, id: string, name = id) => ({ provider, id, name, contextWindow: 1, current: false });
+    const models = [m("openrouter", "anthropic/claude-opus-5.5"), m("zeta", "opus-clone"), m("anthropic", "claude-opus-5-5", "Claude Opus 5.5"), m("openai-codex", "gpt-6")];
+    expect(searchModels(models, "")).toEqual([]);
+    expect(searchModels(models, "OPUS").map((g) => [g.provider, g.models.map((x) => x.id)])).toEqual([
+      ["anthropic", ["claude-opus-5-5"]],
+      ["openrouter", ["anthropic/claude-opus-5.5"]],
+      ["zeta", ["opus-clone"]],
     ]);
+    expect(searchModels(models, "openrouter opus").map((g) => g.provider)).toEqual(["openrouter"]);
   });
 });
 
@@ -310,7 +348,13 @@ describe("Markdown", () => {
     expect(html).toContain("[image: pic]");
   });
 
-  it("makes real web links open elsewhere, and nothing else a link", () => {
+  it("links Obsidian notes in replies without enabling other Obsidian commands", () => {
+    const html = render("- [**Open roadmap**](obsidian://open?vault=Notes&file=2027%20Roadmap)\n- [Create](obsidian://new?file=x)");
+    expect(html).toContain('<a href="obsidian://open?vault=Notes&amp;file=2027%20Roadmap" target="_blank"');
+    expect(html).not.toContain("obsidian://new");
+  });
+
+  it("links web and mail addresses but not file URLs", () => {
     const html = render("[docs](https://pi.dev/docs) and [mail](mailto:a@b.c) and [file](file:///etc/passwd)");
     expect(html).toContain('<a href="https://pi.dev/docs" target="_blank" rel="noreferrer noopener"');
     expect(html).toContain('href="mailto:a@b.c"');

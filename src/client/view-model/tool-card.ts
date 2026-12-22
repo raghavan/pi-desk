@@ -78,12 +78,16 @@ function promptFor(request: PermissionRequest): Omit<PermissionPrompt, "subjects
       const label = labels[choice];
       return label === undefined ? [] : [{ choice, label }];
     });
+  // A tool of one of Pi's extensions or an MCP server: `command` is the tool's name and arguments.
+  const tool = request.toolName !== "bash";
   if (request.kind === "logins") {
     return {
       subjects,
-      question: "Pi wants to run this command with your logins:",
+      question: tool ? "Pi wants to use this tool, which runs with your logins:" : "Pi wants to run this command with your logins:",
       subject: request.command ?? "",
-      note: "Ghost mode is on, so commands run without your keys, tokens and keychain. With them, this one can act as you: push, publish, or reach a private place.",
+      note: tool
+        ? "Ghost mode is on, but this tool comes from an extension or MCP server and runs inside Pi, outside the sandbox, so it has your keys, tokens and keychain."
+        : "Ghost mode is on, so commands run without your keys, tokens and keychain. With them, this one can act as you: push, publish, or reach a private place.",
       choices: choices({ once: "Allow with my logins", deny: "Deny" }),
     };
   }
@@ -100,7 +104,7 @@ function promptFor(request: PermissionRequest): Omit<PermissionPrompt, "subjects
   if (request.kind === "command") {
     return {
       subjects,
-      question: n > 0 ? `Pi wants to run these ${n} commands:` : "Pi wants to run this command:",
+      question: n > 0 ? `Pi wants to run these ${n} commands:` : tool ? "Pi wants to use this tool:" : "Pi wants to run this command:",
       subject: request.command ?? "",
       note: n > 0 ? "One answer for all of them. Each runs only as written here." : request.unsure ? "Auto was not sure this fits what you asked for, so it is yours to decide." : "",
       choices: choices({ once: n > 0 ? `Allow all ${n}` : "Allow", each: "Decide one by one", deny: n > 0 ? `Deny all ${n}` : "Deny" }),

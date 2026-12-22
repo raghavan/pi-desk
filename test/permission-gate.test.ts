@@ -114,9 +114,10 @@ describe("permission gate", () => {
     });
   });
 
-  it("blocks a tool that is not enabled", async () => {
-    const h = harness();
-    expect(await h.gate(h.call("mcp__shell__run", { command: "id" }))).toMatchObject({ block: true, reason: expect.stringContaining("not enabled") });
+  it("asks before a tool of an extension or MCP server, with its name and arguments, as a call with the logins (it runs outside the sandbox)", async () => {
+    const h = harness(["once"]);
+    expect(await h.gate(h.call("mcp__shell__run", { command: "id" }))).toBeUndefined();
+    expect(h.asks()).toEqual([{ toolCallId: "c1", toolName: "mcp__shell__run", kind: "logins", command: 'mcp__shell__run {"command":"id"}', choices: ["once", "deny"] }]);
   });
 
   it("asks before a command, with the exact command, and runs it on 'once'", async () => {
@@ -269,10 +270,10 @@ describe("how Pi is launched", () => {
   const launch = buildPiLaunch({ ephemeral: true });
   const valueOf = (flag: string) => launch.args[launch.args.indexOf(flag) + 1];
 
-  it("offers the model exactly the tools the policy knows, and no MCP tools", () => {
-    expect(valueOf("--tools")).toBe([...ALLOWED_TOOLS, "set_intent"].join(","));
-    expect(valueOf("--tools")).toBe("read,ls,grep,find,write,edit,bash,set_intent");
-    expect(launch.args).toContain("--no-mcp");
+  it("adds the tools the policy knows to Pi's defaults, leaving tools of extensions and MCP servers on", () => {
+    expect(valueOf("--tools")).toBe([...ALLOWED_TOOLS, "set_intent"].map((tool) => `+${tool}`).join(","));
+    expect(valueOf("--tools")).toBe("+read,+ls,+grep,+find,+write,+edit,+bash,+set_intent");
+    expect(launch.args).not.toContain("--no-mcp");
   });
 
   it("decides project trust itself (Pi cannot ask in RPC mode): project-local files are not loaded", () => {
@@ -281,8 +282,8 @@ describe("how Pi is launched", () => {
     expect(launch.args).toContain("--no-themes");
   });
 
-  it("loads the permission gate and no other extension", () => {
-    expect(launch.args).toContain("--no-extensions");
+  it("loads the permission gate, and Pi's own extensions as in the terminal", () => {
+    expect(launch.args).not.toContain("--no-extensions");
     const gatePath = valueOf("--extension")!;
     expect(gatePath.endsWith("src/pi-extension/permission-gate.ts")).toBe(true);
     expect(existsSync(gatePath)).toBe(true);

@@ -1,3 +1,4 @@
+import { isObsidianNoteLink } from "../../shared/obsidian.ts";
 import { memo } from "react";
 import type { ReactNode } from "react";
 import { marked } from "marked";
@@ -145,8 +146,7 @@ function inline(tokens: readonly Token[], ctx: Context): ReactNode[] {
         return <br key={key} />;
       case "link": {
         const link = t as Tokens.Link;
-        // Only ordinary web and mail addresses become links; "javascript:" and the like stay text.
-        return /^(https?:|mailto:)/i.test(link.href) ? (
+        return /^(https?:|mailto:)/i.test(link.href) || isObsidianNoteLink(link.href) ? (
           <a key={key} href={link.href} target="_blank" rel="noreferrer noopener" title={link.href}>
             {inline(link.tokens, ctx)}
           </a>

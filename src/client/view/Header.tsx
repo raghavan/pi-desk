@@ -4,11 +4,11 @@ import { folderName, parsePromptNotes } from "../../shared/folders.ts";
 import type { HubState, ThreadInfo } from "../../shared/hub.ts";
 import type { PermissionMode } from "../../shared/permission-wire.ts";
 import type { PermissionSetup } from "../../shared/state/app-state.ts";
-import type { ModelsAnswer, SessionSummary } from "../../shared/queries.ts";
+import type { ModelChoice, ModelsAnswer, SessionSummary } from "../../shared/queries.ts";
 import { parseViewing } from "../../shared/viewing.ts";
 import type { Connection } from "../net/connection.ts";
 import type { UiState } from "../state/ui-reducer.ts";
-import { groupModels, relativeTime, sessionTitle, usageSummary } from "../view-model/header.ts";
+import { pinnedModels, relativeTime, searchModels, sessionTitle, usageSummary } from "../view-model/header.ts";
 import { folderLabel, tildePath } from "../view-model/hub.ts";
 import { plural } from "../view-model/tool-card.ts";
 
@@ -454,37 +454,64 @@ function SessionMenu({ connection, busy, onDone }: { connection: Connection; bus
 function ModelMenu({ connection, busy, thinkingLevel, onDone }: { connection: Connection; busy: boolean; thinkingLevel: string; onDone: () => void }) {
   const [answer, setAnswer] = useState<ModelsAnswer | null>(null);
   const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
   useEffect(() => {
     connection.query({ type: "models" }).then(setAnswer, (err: Error) => setError(err.message));
   }, [connection]);
+  const models = answer?.models ?? [];
+  const found = searchModels(models, query);
+  const choose = (model: ModelChoice | undefined) => {
+    if (model === undefined || busy || model.current) return;
+    connection.setModel(model.provider, model.id);
+    onDone();
+  };
+  const row = (model: ModelChoice) => (
+    <button key={`${model.provider}/${model.id}`} type="button" className={`panel-row${model.current ? " current" : ""}`} disabled={busy || model.current} onClick={() => choose(model)}>
+      <span className="panel-main">
+        {model.name}
+        {model.current ? <span className="panel-sub"> · current</span> : null}
+      </span>
+    </button>
+  );
   return (
     <>
       {busy && <p className="panel-note">Pi is working. Stop it to change the model.</p>}
       {error !== "" && <p className="panel-note panel-error">{error}</p>}
       {answer === null && error === "" && <p className="panel-note">Listing models…</p>}
+      {answer !== null && (
+        <input
+          autoFocus
+          className="panel-search"
+          value={query}
+          placeholder={`Search all ${models.length} models…`}
+          aria-label="Search models"
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            choose(found[0]?.models[0]);
+          }}
+        />
+      )}
       <div className="panel-list">
-        {groupModels(answer?.models ?? []).map((group) => (
-          <div key={group.provider} role="group" aria-label={group.provider}>
-            <p className="panel-heading">{group.provider}</p>
-            {group.models.map((model) => (
-              <button
-                key={model.id}
-                type="button"
-                className={`panel-row${model.current ? " current" : ""}`}
-                disabled={busy || model.current}
-                onClick={() => {
-                  connection.setModel(model.provider, model.id);
-                  onDone();
-                }}
-              >
-                <span className="panel-main">
-                  {model.name}
-                  {model.current ? <span className="panel-sub"> · current</span> : null}
-                </span>
-              </button>
+        {query.trim() === "" ? (
+          pinnedModels(models).map(({ label, models: family }) => (
+            <div key={label} role="group" aria-label={label || "Auto"}>
+              {label !== "" && <p className="panel-heading">{label}</p>}
+              {family.map((model) => row(model))}
+            </div>
+          ))
+        ) : (
+          <>
+            {found.length === 0 && answer !== null && <p className="panel-note">No model matches “{query.trim()}”.</p>}
+            {found.map((group) => (
+              <div key={group.provider} role="group" aria-label={group.provider}>
+                <p className="panel-heading">{group.provider}</p>
+                {group.models.map((model) => row(model))}
+              </div>
             ))}
-          </div>
-        ))}
+          </>
+        )}
       </div>
       {answer && answer.thinkingLevels.length > 1 && (
         <div className="panel-levels" role="group" aria-label="Thinking level">

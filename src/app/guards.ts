@@ -8,6 +8,8 @@
  * gets none of Node's or Electron's powers.
  */
 
+import { isObsidianNoteLink } from "../shared/obsidian.ts";
+
 /** Is `url` on the server this window belongs to? `origin` is e.g. "http://127.0.0.1:4317". */
 export function isOurServer(url: string, origin: string): boolean {
   try {
@@ -26,9 +28,10 @@ export function mayNavigate(url: string, origin: string | null): boolean {
   return origin !== null && isOurServer(url, origin);
 }
 
-/** May a link the user clicked be handed to their own browser? Ordinary web addresses only: never `file:`, `javascript:` and the like. */
-export function mayOpenInBrowser(url: string): boolean {
+/** Only web addresses and Obsidian note links may leave the app. */
+export function mayOpenExternally(url: string): boolean {
   try {
+    if (isObsidianNoteLink(url)) return true;
     const target = new URL(url);
     return (target.protocol === "http:" || target.protocol === "https:") && target.hostname !== "";
   } catch {

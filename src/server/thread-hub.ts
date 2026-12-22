@@ -54,7 +54,7 @@ import { HostError } from "./agent-host.ts";
 import type { AgentHost } from "./agent-host.ts";
 import { listArtifacts, memoryPlaces, projectDir, readArtifactText, readExplainer, workDir } from "./knowledge.ts";
 import { buildNarration, findKokoroPython } from "./narration.ts";
-import { readConversation, searchWords, snippet, yourMessages } from "./archived.ts";
+import { readConversation, searchWords, sessionSaid, snippet } from "./archived.ts";
 import { contextParts, memoryFiles, messageCount } from "./overview.ts";
 import { forkStoredSession, listStoredSessions } from "./session-list.ts";
 import type { StoredSession } from "./session-list.ts";
@@ -375,6 +375,17 @@ export class ThreadHub {
   /** The thread's work folder in the knowledge base, or null while it has no topic (nothing was saved for it yet). */
   private workDirOf(thread: StoredThread): string | null {
     return thread.topic === undefined ? null : workDir(this.options.kbRoot, this.kbProjectOf(thread), thread.topic);
+  }
+
+  /** Its work folder has something in it. */
+  private savedSomething(thread: StoredThread): boolean {
+    const dir = this.workDirOf(thread);
+    if (dir === null || !isDir(dir)) return false;
+    try {
+      return readdirSync(dir).length > 0;
+    } catch {
+      return false;
+    }
   }
 
   /** The knowledge base folders a thread is given, where they exist: the project's notes to read, its own work folder to write. */
@@ -1230,7 +1241,8 @@ export class ThreadHub {
 
   /**
    * Archived threads whose title, work folder or your own messages hold every word of `text`, the most recently
-   * active first. Pi's answers are not searched: they repeat the words of nearly every question.
+   * active first. Pi's answers are not searched: they repeat the words of nearly every question. A thread Pi never
+   * answered in, and that saved nothing, is left out: an empty thread archived to clear the sidebar.
    */
   archivedThreads(text: string): ArchivedThread[] {
     this.refresh(); // another window may have archived one
@@ -1240,7 +1252,8 @@ export class ThreadHub {
     for (const thread of archived) {
       if (found.length >= MAX_ARCHIVED_LISTED) break;
       const named = `${thread.title} ${thread.topic ?? ""}`.toLowerCase();
-      const messages = thread.sessionFile === undefined ? [] : yourMessages(thread.sessionFile);
+      const { messages, answered } = thread.sessionFile === undefined || thread.used !== true ? { messages: [], answered: false } : sessionSaid(thread.sessionFile);
+      if (!answered && !this.savedSomething(thread)) continue;
       // The start of your first message, unless the title is made of it already.
       const opening = messages[0] === undefined ? undefined : snippet(messages[0], undefined);
       let said = opening !== undefined && !opening.toLowerCase().startsWith(thread.title.replace(/…$/, "").trim().toLowerCase()) ? opening : undefined;

@@ -95,29 +95,36 @@ export function readConversation(file: string): ConversationItem[] {
   return items;
 }
 
-/** What you wrote in a session, kept while the file is unchanged: an archived thread's session does not change, and is searched on every key. */
-const said = new Map<string, { stamp: string; messages: string[] }>();
+/** What was said in a session: what you wrote, and whether Pi answered at all (with words or with tools). */
+export interface SessionSaid {
+  messages: string[];
+  answered: boolean;
+}
+
+/** Kept while the file is unchanged: an archived thread's session does not change, and is searched on every key. */
+const said = new Map<string, { stamp: string; value: SessionSaid }>();
 const MAX_CACHED = 2000;
 
-export function yourMessages(file: string): string[] {
+export function sessionSaid(file: string): SessionSaid {
   let stamp: string;
   try {
     const stat = statSync(file);
     stamp = `${stat.mtimeMs}:${stat.size}`;
   } catch {
-    return [];
+    return { messages: [], answered: false };
   }
   const known = said.get(file);
-  if (known?.stamp === stamp) return known.messages;
-  let messages: string[];
+  if (known?.stamp === stamp) return known.value;
+  let value: SessionSaid;
   try {
-    messages = readConversation(file).flatMap((item) => (item.who === "you" ? [item.text] : []));
+    const items = readConversation(file);
+    value = { messages: items.flatMap((item) => (item.who === "you" ? [item.text] : [])), answered: items.some((item) => item.who !== "you") };
   } catch {
-    messages = [];
+    value = { messages: [], answered: false };
   }
   if (said.size >= MAX_CACHED) said.clear();
-  said.set(file, { stamp, messages });
-  return messages;
+  said.set(file, { stamp, value });
+  return value;
 }
 
 /** The words of a search, lower case. */

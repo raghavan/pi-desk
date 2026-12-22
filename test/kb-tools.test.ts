@@ -143,20 +143,20 @@ describe("the two tools in Pi", () => {
     await expect(tools[1]!.execute("3", { file: "/etc/passwd" } as never)).rejects.toThrow(/only below projects/);
   });
 
-  it("run without a question, whatever the mode, and no other new tool does", () => {
+  it("run without a question, whatever the mode; a tool Pi Desk does not know is asked about", () => {
     const env = { cwd: "/tmp/project" };
     expect(evaluate("kb_search", { query: "x" }, env)).toEqual({ action: "allow" });
     expect(evaluate("kb_read", { file: "/etc/passwd" }, env)).toEqual({ action: "allow" }); // the tool refuses it itself
-    expect(evaluate("kb_write", {}, env).action).toBe("block");
+    expect(evaluate("kb_write", {}, env)).toEqual({ action: "ask", kind: "command", command: "kb_write", judge: false });
   });
 
   it("are offered to Pi only when the server has a knowledge base, which it is then told the place of", () => {
     const tools = (launch: { args: string[] }) => launch.args[launch.args.indexOf("--tools") + 1];
     const without = buildPiLaunch({ ephemeral: true });
-    expect(tools(without)).toBe("read,ls,grep,find,write,edit,bash,set_intent");
+    expect(tools(without)).toBe("+read,+ls,+grep,+find,+write,+edit,+bash,+set_intent");
     expect(without.env[KB_ROOT_ENV]).toBeUndefined();
     const withKb = buildPiLaunch({ ephemeral: true, kbRoot: root });
-    expect(tools(withKb)).toBe("read,ls,grep,find,write,edit,bash,set_intent,kb_search,kb_read");
+    expect(tools(withKb)).toBe("+read,+ls,+grep,+find,+write,+edit,+bash,+set_intent,+kb_search,+kb_read");
     expect(withKb.env[KB_ROOT_ENV]).toBe(root);
   });
 });

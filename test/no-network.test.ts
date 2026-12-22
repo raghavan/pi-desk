@@ -61,10 +61,11 @@ describe("the app's own code and the network", () => {
     expect(elsewhere.sort()).toEqual(["203.0.113.9", "api.search.brave.com", "example.com"]);
   });
 
-  it("starts Pi with its own start-up requests switched off, no extensions and no MCP servers", () => {
+  it("starts Pi with its own start-up requests switched off; its extensions and MCP servers load as in the terminal", () => {
     const launch = buildPiLaunch({ ephemeral: true });
     expect(launch.env["PI_OFFLINE"]).toBe("1"); // no version check, no model-catalogue refresh
-    expect(launch.args).toEqual(expect.arrayContaining(["--no-extensions", "--no-mcp"]));
+    expect(launch.args).not.toContain("--no-extensions");
+    expect(launch.args).not.toContain("--no-mcp");
   });
 });
 
