@@ -12,12 +12,16 @@ export interface ReceiptFile {
 export interface Receipt {
   /** Files Pi's `edit` and `write` changed in the thread. A file a command changed is not known of. */
   files: ReceiptFile[];
+  /** How many more there are than `files` lists. */
+  more?: number;
   /** The branch they are on. Absent outside a repository. */
   branch?: string;
   /** Null when no code changed: there is nothing to check. */
   check: ReceiptCheck | null;
   /** Null when git cannot say: outside a repository, or the checkout is gone. */
   merge: ReceiptMerge | null;
+  /** The checkout to try the work in: checked, not merged yet, and its package.json has a `try` script. */
+  tryIn?: string;
   /** Null for every project but Pi Desk's own folder: only there does Pi Desk know what runs. */
   running: boolean | null;
 }

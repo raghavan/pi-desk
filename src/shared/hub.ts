@@ -12,6 +12,7 @@
  * Java analogy: `AppState` is one aggregate; this is the read model that lists
  * the aggregates.
  */
+import type { ThreadIntent } from "./intent.ts";
 import { parsePromptNotes } from "./folders.ts";
 import { parseViewing } from "./viewing.ts";
 import { isRecord } from "./is-record.ts";
@@ -73,6 +74,10 @@ export interface ThreadInfo {
   parentId?: string;
   /** Present while it waits for your review: Pi finished a turn you have not seen. See `reviewQueue`. */
   review?: ThreadReview;
+  /** What the conversation is for, once Pi or you said (`shared/intent.ts`). Shown at the top of the artifacts panel. */
+  intent?: ThreadIntent;
+  /** The intent has a choice for you, asked since your last message: marked in the sidebar (`asksNow`). */
+  intentAsks?: true;
 }
 
 /** A thread waiting for review. ISO times. */

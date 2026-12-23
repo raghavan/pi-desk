@@ -112,7 +112,7 @@ Prefer to run the commands yourself? See [manual setup](#run).
 Everything below is reference. Read what you need, when you need it.
 
 **Working**  
-[How Pi Desk sits on Pi](#how-pi-desk-sits-on-pi) · [Projects and threads](#projects-and-threads) · [The header](#the-header) · [Keys](#keys) · [The receipt line](#the-receipt-line) · [Queued messages](#queued-messages) · [Images](#images) · [Folders](#folders) · [The reader](#the-reader)
+[How Pi Desk sits on Pi](#how-pi-desk-sits-on-pi) · [Projects and threads](#projects-and-threads) · [The header](#the-header) · [Keys](#keys) · [The receipt line](#the-receipt-line) · [Your own checks](#your-own-checks) · [Queued messages](#queued-messages) · [Images](#images) · [Folders](#folders) · [The reader](#the-reader)
 
 **Trust**  
 [What leaves your machine](#what-leaves-your-machine) · [What the agent may do](#what-the-agent-may-do) · [What the app window may do](#what-the-app-window-may-do) · [Keeping personal data out of the repository](#keeping-personal-data-out-of-the-repository)
@@ -185,7 +185,8 @@ else the open thread's) and opens straight in the conversation:
   threads that are already there too. Any of them can be made read only from the thread. Pi may still read
   files anywhere else on the computer, except where secrets are kept.
 - Its title is the first line of the first thing you ask in it. Rename it from the bar at the top at any time.
-- A thread that was started and never used is reopened instead of making another empty one.
+- Go to another thread without having written anything, and it is gone, as if you had not started it. With something
+  written and not sent it stays, and the text is there when you come back (until Pi Desk quits).
 
 Pi Desk runs no git command that changes a repository: a thread's folders are used as they are. It never makes
 or removes a worktree or a branch, and never removes a session or an artifact: "Archive" (right-click a
@@ -362,12 +363,32 @@ changed, checked, merged, and the one thing left. Click it for what it was read 
 checked them, the branch. It comes from what Pi's tools did and from git, never from what Pi says about it.
 
 - **Checked** is the last test, build or lint after the last edit. A command that hides the check's result
-  (`npm test; echo done`) is shown as not recorded. Pi Desk runs checks with the shell's `pipefail`, so
+  (`npm test; echo done`), or may have skipped it (`test -d dist || npm run build`), is shown as not recorded. Pi Desk runs checks with the shell's `pipefail`, so
   `npm test | tail` counts as failed when the tests fail.
-- **Merged** means the files are committed and in the branch checked out in the repository's main folder. Work in a
-  worktree is found by the files Pi edited there.
+- **Merged** means every file is committed and got into the branch checked out in the repository's main folder after
+  Pi changed it. Work in a worktree is found by the files Pi edited there. When git cannot say (the work is stashed,
+  ignored, or on another branch), the step is left out.
 - **Running** is there only for work on Pi Desk itself: whether this Pi Desk was started after the merge.
 - Files changed by a command, and not by Pi's edit and write tools, are not counted.
+
+**Try** runs the work before it is merged. The button is there when the work is checked, not merged yet, and its
+`package.json` has a `try` script; pressing it runs `npm run try` in that checkout, as if you had typed it in Terminal.
+It is not in the sandbox Pi's commands run in, so press it for work you would run yourself. Press it again to start
+afresh; what it started ends when Pi Desk quits. Pi Desk's own `try` script opens a second Pi Desk window from that
+checkout, with a small project to try things on and none of your threads, settings or notes in it.
+
+## Your own checks
+
+Put a small program in the `permissions/checks` folder of Pi Desk's settings folder and make it executable. When Pi
+changed files and is about to answer, each program there runs with those files as its arguments:
+
+- it exits with 0: fine;
+- it exits with 1: what it printed goes back to Pi, which fixes it before it answers;
+- anything else, a crash, or more than 10 seconds: the check is broken. You are told, and Pi is not held up.
+
+A rule you would otherwise repeat in every prompt ("pages are dark only") becomes something Pi cannot forget. Pi goes
+back at most twice in a prompt; what is still wrong then is shown to you. Pi cannot change the checks, and they run
+without your logins. A file that a command changed, and not Pi's edit and write tools, is not looked at.
 
 ## Queued messages
 

@@ -16,6 +16,7 @@
  */
 
 /** `customType` of the context message that carries the notes (see `prompt-context.ts`). */
+import { stripIntentNote } from "./intent.ts";
 
 export const CONTEXT_MESSAGE_TYPE = "pi-desk/context";
 
@@ -102,14 +103,12 @@ export function parseMemoryNote(text: string): { memory: MemoryPaths | null; mes
   }
 }
 
-/** Until December 2026 a third note came last, saying what the thread was for. Stored sessions still have it; it is not drawn. */
-const OLD_NOTE = /^\[Intent of this thread[^]*? \(end of intent note\)\]\n{0,2}/;
-
 /** A prompt without what the server put in front of it: the folders note, then the memory note. */
 export function parsePromptNotes(text: string): { folders: string[] | null; memory: MemoryPaths | null; message: string } {
   const folders = parseFolderNote(text);
   const memory = parseMemoryNote(folders.message);
-  return { folders: folders.folders, memory: memory.memory, message: memory.message.replace(OLD_NOTE, "") };
+  // The note about the thread's intent comes last and is not drawn on the prompt: the panel shows the intent.
+  return { folders: folders.folders, memory: memory.memory, message: stripIntentNote(memory.message) };
 }
 
 /** The last part of a path: what a folder is called on a chip. */

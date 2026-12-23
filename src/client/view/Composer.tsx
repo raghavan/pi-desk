@@ -8,6 +8,7 @@ import { describeViewing, parseViewing } from "../../shared/viewing.ts";
 import type { Viewing } from "../../shared/viewing.ts";
 import { uploadImage } from "../net/upload.ts";
 import { attachReducer, chooseUploads, isUploading, noAttachments, readyImages } from "../view-model/attachments.ts";
+import type { Draft } from "../view-model/attachments.ts";
 
 interface ComposerProps {
   canSend: boolean;
@@ -34,19 +35,23 @@ interface ComposerProps {
   imageInput?: boolean | undefined;
   /** The conversation's settings (folders, permissions, model), shown under the box. */
   settings?: ReactNode;
+  /** What was left in the box when this thread was last shown, and where to keep it from now on. */
+  draft?: Draft | undefined;
+  onDraft?: ((draft: Draft) => void) | undefined;
   /** The receipt line (how far the work got, and "Reviewed"), attached to the top of the box. */
   review?: ReactNode;
 }
 
 const carriesFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes("Files") ?? false;
 
-export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onSendNow, onResumeQueue, busy, stopping, onSend, onStop, viewing, attached, onToggleAttached, imageInput, settings, review }: ComposerProps) {
-  const [text, setText] = useState("");
-  const [attachments, dispatch] = useReducer(attachReducer, noAttachments);
+export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onSendNow, onResumeQueue, busy, stopping, onSend, onStop, viewing, attached, onToggleAttached, imageInput, settings, review, draft, onDraft }: ComposerProps) {
+  const [text, setText] = useState(draft?.text ?? "");
+  const [attachments, dispatch] = useReducer(attachReducer, draft?.attachments ?? noAttachments);
+  useEffect(() => onDraft?.({ text, attachments }), [onDraft, text, attachments]);
   const [dropping, setDropping] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const nextId = useRef(1);
+  const nextId = useRef(Math.max(0, ...attachments.items.map((item) => item.id)) + 1);
   const count = useRef(0);
   count.current = attachments.items.length;
 
@@ -59,7 +64,7 @@ export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onS
   }, [text]);
 
   // Return focus to the box when a run ends, so you can keep typing. Only when the focus is nowhere:
-  // not out of a rename box or a dialog you are in the middle of.
+  // not out of a rename box, the intent editor or a dialog you are in the middle of.
   useEffect(() => {
     if (busy) return;
     const active = document.activeElement;

@@ -233,7 +233,7 @@ describe.runIf(process.platform === "darwin")("the app itself, started hidden", 
       "PASS Add folder asks the app's dialog once and the chosen folder joins the conversation",
       "PASS New workspace asks the app's dialog once and the chosen folder becomes a workspace",
       "PASS Open project with a folder another project links shows the new project at once, with its first thread",
-      "PASS Open project again selects a fresh thread without duplicating the project",
+      "PASS Open project again selects a fresh thread, without the unused one before it or a second project",
     ]);
     expect(result.exitCode).toBe(0);
   }, 90_000);

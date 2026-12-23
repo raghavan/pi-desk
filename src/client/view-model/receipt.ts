@@ -25,7 +25,8 @@ export function receiptLine(receipt: Receipt): ReceiptLine {
   if (merge !== null) steps.push(merged ? "done" : open ? "later" : "next");
   if (running !== null) steps.push(running ? "done" : open ? "later" : "next");
 
-  const count = `${receipt.files.length} ${receipt.files.length === 1 ? "file" : "files"} changed.`;
+  const files = receipt.files.length + (receipt.more ?? 0);
+  const count = `${files} ${files === 1 ? "file" : "files"} changed.`;
   const place = merged ? `In ${merge.into}.` : null;
   if (check?.outcome === "failed") return { steps, now: place ?? "", left: `${check.name} failed`, tone: "bad" };
   if (check?.outcome === "none") return { steps, now: place ?? count, left: "No check since the last edit", tone: "next" };

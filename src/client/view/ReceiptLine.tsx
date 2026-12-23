@@ -38,6 +38,7 @@ export function useReceipt(connection: Connection, ready: boolean, signal: strin
  */
 export function ReceiptLine({ thread, connection, answer, startOpen = false }: { thread: ThreadInfo; connection: Connection; answer: Answer | null; startOpen?: boolean }) {
   const [busy, setBusy] = useState(false);
+  const [trying, setTrying] = useState(false);
   const [open, setOpen] = useState(startOpen);
   const [now, setNow] = useState(Date.now);
   // "12 min ago" has to keep counting while the thread is open.
@@ -57,6 +58,13 @@ export function ReceiptLine({ thread, connection, answer, startOpen = false }: {
       .catch((err: unknown) => window.alert(err instanceof Error ? err.message : String(err)))
       .finally(() => setBusy(false));
   };
+  const tryWork = () => {
+    setTrying(true);
+    void connection
+      .call({ kind: "try_work", threadId: thread.id })
+      .catch(() => undefined) // the reason is in the banner
+      .finally(() => setTrying(false));
+  };
   const ago = finishedAt === undefined ? null : relativeTime(finishedAt, now);
   return (
     <div className="receipt" role="region" aria-label={receipt ? "Receipt" : "Review"}>
@@ -70,6 +78,7 @@ export function ReceiptLine({ thread, connection, answer, startOpen = false }: {
                 <FileLink target={{ path: file.path }}>{file.name}</FileLink>
               </span>
             ))}
+            {receipt.more !== undefined && ` and ${receipt.more} more`}
             {receipt.branch !== undefined && <span className="receipt-src"> · on {receipt.branch}</span>}
           </dd>
           {receipt.check && (
@@ -116,6 +125,11 @@ export function ReceiptLine({ thread, connection, answer, startOpen = false }: {
           <span className="receipt-text receipt-plain" title={new Date(finishedAt!).toLocaleString()}>
             Completed {ago}
           </span>
+        )}
+        {receipt?.tryIn !== undefined && (
+          <button type="button" className="btn btn-try" disabled={trying} title={`Run it from ${receipt.tryIn}, before it is merged`} onClick={tryWork}>
+            {trying ? "Opening…" : "Try"}
+          </button>
         )}
         {review && (
           <button type="button" className="btn btn-send btn-review" disabled={busy} title="Take it out of the review queue" onClick={reviewed}>

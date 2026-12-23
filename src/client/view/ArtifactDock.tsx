@@ -7,6 +7,8 @@ import type { OpenedArtifacts } from "../view-model/hub.ts";
 import { ArtifactBody, ArtifactsByContent, kbUrl } from "./Artifacts.tsx";
 import { Explainer } from "./Explainer.tsx";
 import { PlacedVideo } from "./PlacedVideo.tsx";
+import { StoryCard } from "./StoryCard.tsx";
+import type { StoryVideo } from "./StoryCard.tsx";
 import { getPref, setPref } from "../net/prefs.ts";
 import { keptDockWidth } from "../view-model/video-place.ts";
 
@@ -43,11 +45,13 @@ export interface ArtifactDockProps {
  *
  * It is a column beside the conversation, and its left edge can be dragged.
  * It starts closed and never opens by itself: open it from the header's artifacts icon or ⌘J,
- * close it with × or ⌘J. Open, it stays open when you change threads, until you close it. A new artifact puts a dot on that icon instead.
+ * close it with × or ⌘J. Open, it stays open when you change threads, until you close it. A new artifact, or an intent that asks for you, puts a dot on that icon instead.
  * A new artifact is marked as new in the list and does not replace what is open, so a video that is
  * playing keeps playing; a new video, explainer or not, shows in its place at the top of the list.
  * What you open stays open in its thread: go to another thread and back, and it is open again (until the app quits),
  * and a video you stopped in the middle is at the same place (`PlacedVideo`). The width you drag it to is the same in every thread.
+ *
+ * At the top is what the thread is for (`StoryCard`), on its latest video when there is one.
  */
 export function ArtifactDock({ thread, connection, signal, toggleSignal, onStatus, startOpen = false, onOpenChange, openedByThread }: ArtifactDockProps) {
   const [artifacts, setArtifacts] = useState<ArtifactInfo[] | null>(null);
@@ -65,6 +69,8 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, onStatu
   const [shown, setShown] = useState<"hidden" | "open">(startOpen ? "open" : "hidden");
   /** Asked for with ⌘J: then it shows even with nothing saved, to say so. */
   const [wanted, setWanted] = useState(startOpen);
+  // An intent is something to show too, so a thread that has one has the panel unless you closed it.
+  const hasIntent = thread.intent !== undefined && (thread.intent.text !== "" || thread.intent.question !== undefined);
   const [narrating, setNarrating] = useState(false);
   const known = useRef<ArtifactInfo[] | null>(null);
   /** The first look has been asked for: later ones wait out a burst of writes, the first does not. */
@@ -123,11 +129,11 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, onStatu
     if (asked.current === toggleSignal) return;
     asked.current = toggleSignal;
     // The same test as the one that draws the panel (below): a panel that is on screen is hidden by the first press, not the second.
-    const visible = shown === "open" && ((artifacts?.length ?? 0) > 0 || wanted);
+    const visible = shown === "open" && ((artifacts?.length ?? 0) > 0 || wanted || hasIntent);
     setWanted(!visible);
     setShown(visible ? "hidden" : "open");
     onOpenChange?.(!visible);
-  }, [toggleSignal, shown, artifacts, wanted, onOpenChange]);
+  }, [toggleSignal, shown, artifacts, wanted, hasIntent, onOpenChange]);
 
   const pick = (rel: string) => {
     setOpened(rel);
@@ -158,8 +164,12 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, onStatu
   const listed = lead === undefined ? list : list.filter((artifact) => artifact.rel !== lead.rel);
   const current = opened === null ? undefined : list.find((artifact) => artifact.rel === opened);
   const now = Date.now();
+  // The words go on the lead video when it is a video file. An explainer still played line by line keeps its own player
+  // under them, and while an artifact is open the card is the words alone.
+  const leadSrc = lead === undefined ? undefined : lead.kind === "explainer" ? explainer?.video : `${kbUrl(lead.rel)}?v=${encodeURIComponent(lead.modified)}`;
+  const story: StoryVideo | undefined = lead && leadSrc !== undefined && current === undefined && (thread.intent?.text ?? "") !== "" ? { src: leadSrc, title: lead.title, detail: `saved ${relativeTime(lead.modified, now)}` } : undefined;
 
-  const visible = shown === "open" && (list.length > 0 || wanted);
+  const visible = shown === "open" && (list.length > 0 || wanted || hasIntent);
   useEffect(() => {
     onStatus({ open: visible, count: list.length, fresh: fresh.size });
   }, [onStatus, visible, list.length, fresh.size]);
@@ -234,45 +244,49 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, onStatu
           ×
         </button>
       </div>
-      {artifacts === null ? null : list.length === 0 ? (
-        // Only once the list has come: until then (a thread just opened) the panel does not say it is empty.
-        <p className="dock-empty">
-          Nothing saved yet. Ask Pi in the message box for an explainer, a diagram or a summary: Pi saves it to this thread's knowledge base folder, and it appears here.
-        </p>
-      ) : (
-        current ? (
-          <div className="dock-view" role="region" aria-label={current.title}>
-            <button type="button" className="dock-back" onClick={() => setOpened(null)}>
-              <span aria-hidden="true">‹</span> All artifacts
-            </button>
-            <h3 className="dock-view-title">{current.title}</h3>
-            <p className="dock-meta">{[current.detail, `saved ${relativeTime(current.modified, now)}`].filter(Boolean).join(" · ")}</p>
-            <ArtifactBody key={current.rel} artifact={current} connection={connection} onNarrate={current.threadId === thread.id ? narrate : undefined} narrating={narrating} />
-          </div>
+      {/* The card scrolls away with the list, but stays above an open artifact, which scrolls by itself. */}
+      <div className={current ? "dock-roll dock-roll-fixed" : "dock-roll"}>
+        <StoryCard key={thread.id} thread={thread} connection={connection} video={story} />
+        {artifacts === null ? null : list.length === 0 ? (
+          // Only once the list has come: until then (a thread just opened) the panel does not say it is empty.
+          <p className="dock-empty">
+            Nothing saved yet. Ask Pi in the message box for an explainer, a diagram or a summary: Pi saves it to this thread's knowledge base folder, and it appears here.
+          </p>
         ) : (
-          <div className="dock-scroll">
-            {lead?.kind === "explainer" && explainer !== null && (
-              <section className="dock-hero" aria-label="Explainer">
-                <Explainer answer={explainer} onNarrate={narrate} narrating={narrating} />
-              </section>
-            )}
-            {lead !== undefined && lead.kind !== "explainer" && (
-              <section className="dock-hero" aria-label={`Latest video: ${lead.title}`}>
-                <PlacedVideo key={lead.rel} className="explainer-video" src={`${kbUrl(lead.rel)}?v=${encodeURIComponent(lead.modified)}`} playsInline />
-                <p className="dock-hero-caption">
-                  <span className="dock-hero-title">{lead.title}</span>
-                  <span className="dock-meta">latest video · saved {relativeTime(lead.modified, now)}</span>
-                </p>
-              </section>
-            )}
-            {listed.length > 0 && (
-              <div className="dock-shelves">
-                <ArtifactsByContent artifacts={listed} onOpen={(artifact) => pick(artifact.rel)} now={now} fresh={fresh} />
-              </div>
-            )}
-          </div>
-        )
-      )}
+          current ? (
+            <div className="dock-view" role="region" aria-label={current.title}>
+              <button type="button" className="dock-back" onClick={() => setOpened(null)}>
+                <span aria-hidden="true">‹</span> All artifacts
+              </button>
+              <h3 className="dock-view-title">{current.title}</h3>
+              <p className="dock-meta">{[current.detail, `saved ${relativeTime(current.modified, now)}`].filter(Boolean).join(" · ")}</p>
+              <ArtifactBody key={current.rel} artifact={current} connection={connection} onNarrate={current.threadId === thread.id ? narrate : undefined} narrating={narrating} />
+            </div>
+          ) : (
+            <div className="dock-scroll">
+              {story === undefined && lead?.kind === "explainer" && explainer !== null && (
+                <section className="dock-hero" aria-label="Explainer">
+                  <Explainer answer={explainer} onNarrate={narrate} narrating={narrating} />
+                </section>
+              )}
+              {story === undefined && lead !== undefined && lead.kind !== "explainer" && (
+                <section className="dock-hero" aria-label={`Latest video: ${lead.title}`}>
+                  <PlacedVideo key={lead.rel} className="explainer-video" src={`${kbUrl(lead.rel)}?v=${encodeURIComponent(lead.modified)}`} playsInline />
+                  <p className="dock-hero-caption">
+                    <span className="dock-hero-title">{lead.title}</span>
+                    <span className="dock-meta">latest video · saved {relativeTime(lead.modified, now)}</span>
+                  </p>
+                </section>
+              )}
+              {listed.length > 0 && (
+                <div className="dock-shelves">
+                  <ArtifactsByContent artifacts={listed} onOpen={(artifact) => pick(artifact.rel)} now={now} fresh={fresh} />
+                </div>
+              )}
+            </div>
+          )
+        )}
+      </div>
     </aside>
   );
 }

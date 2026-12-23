@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { keepDraft } from "../view-model/attachments.ts";
+import type { Draft, Drafts } from "../view-model/attachments.ts";
 import { DEFAULT_THREAD_TITLE, MAX_THREAD_FOLDERS, NO_FOLDER_WORKSPACE, reviewQueue } from "../../shared/hub.ts";
 import type { ArtifactInfo, HubState, NewThreadFolder, ThreadInfo } from "../../shared/hub.ts";
 import type { ToolRun } from "../../shared/state/app-state.ts";
@@ -33,6 +35,7 @@ import { QuickOpen } from "./QuickOpen.tsx";
 import { Reader } from "./Reader.tsx";
 import { registerFileLinks } from "../view-model/file-links.ts";
 import { ReceiptLine, useReceipt } from "./ReceiptLine.tsx";
+import { GoalRow } from "./StoryCard.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { Timeline } from "./Timeline.tsx";
 
@@ -77,6 +80,9 @@ const keyFacts = (event: KeyboardEvent, conversationShown: boolean): KeyFacts =>
   place: placeOf(event.target),
 });
 
+/** A thread nothing was done with yet: it has the name every new one gets, and nothing is written in it. */
+const untouched = (thread: ThreadInfo, drafts: Drafts): boolean => thread.title === DEFAULT_THREAD_TITLE && thread.activity !== "working" && thread.activity !== "needs-you" && !drafts.has(thread.id);
+
 /** What the conversation's window is given when the server has workspaces and threads. */
 interface Chrome {
   hub: HubState;
@@ -94,6 +100,8 @@ interface Chrome {
   dockOpened: OpenedArtifacts;
   /** Where you were reading in each thread's conversation, for as long as the window is open. */
   readingPlaces: ReadingPlaces;
+  /** What is written and not sent in each thread, for as long as the window is open. */
+  drafts: Drafts;
   sidebarShown: boolean;
   onToggleSidebar: () => void;
   onOpenArtifact: (artifact: ArtifactInfo) => void;
@@ -136,6 +144,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
   const archiving = useRef(false);
   const dockOpened = useRef<OpenedArtifacts>(new Map());
   const readingPlaces = useRef<ReadingPlaces>(new Map());
+  const drafts = useRef<Drafts>(new Map());
 
   const thread = hub.threads.find((t) => t.id === current) ?? null;
   const openThread = useCallback(
@@ -153,9 +162,8 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     (workspaceId?: string) => {
       const workspace = hub.workspaces.find((w) => w.id === (workspaceId ?? thread?.workspaceId)) ?? hub.workspaces[0];
       const target = workspace?.id ?? NO_FOLDER_WORKSPACE;
-      // One that was started there and never used is the new thread: a second ⌘N does not leave empty ones behind.
-      const unused = hub.threads.find((t) => t.workspaceId === target && t.title === DEFAULT_THREAD_TITLE && (t.activity === "idle" || t.activity === "asleep" || t.activity === "starting"));
-      if (unused) return openThread(unused.id);
+      // The one on screen is new and nothing is written in it: that is the new thread.
+      if (thread?.workspaceId === target && untouched(thread, drafts.current)) return openThread(thread.id);
       // A linked folder that was deleted or moved is left out; the first one that is there is where Pi works.
       const there = (workspace?.folders ?? []).filter((path) => !workspace?.gone?.includes(path));
       const folders: NewThreadFolder[] = there.slice(0, MAX_THREAD_FOLDERS).map((path) => ({ path, access: "write" }));
@@ -165,6 +173,14 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     },
     [connection, hub, thread, openThread],
   );
+  // You left a new thread with nothing written in it: it goes, as if it had not been started. The server looks for
+  // itself whether anything was said in it, or another window shows it.
+  const shown = useRef(thread);
+  useEffect(() => {
+    const left = shown.current;
+    if (thread !== null || current === null) shown.current = thread;
+    if (left !== null && thread !== null && left.id !== thread.id && untouched(left, drafts.current)) void connection.call({ kind: "drop_unused", threadId: left.id }).catch(() => undefined);
+  }, [connection, current, thread]);
   // Keys that work anywhere: ⌘N new thread, ⌘B the context, ⇧⌘B the library, ⇧⌘S sidebar, ⌘1 to ⌘9 a thread, ⌘E the next to review.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -231,6 +247,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
     onDockOpen: setDockOpen,
     dockOpened: dockOpened.current,
     readingPlaces: readingPlaces.current,
+    drafts: drafts.current,
     sidebarShown,
     onToggleSidebar: toggleSidebar,
     onOpenArtifact: setArtifact,
@@ -282,7 +299,7 @@ function HubApp({ store, connection, hub, current }: { store: Store<UiState, UiA
           {peek && sidebar}
         </div>
       )}
-      {/* A new thread is a new window onto another conversation: the reader and the draft start again. */}
+      {/* A new thread is a new window onto another conversation: the reader starts again, and the message box has that thread's own draft. */}
       <Workbench key={current ?? "none"} store={store} connection={connection} chrome={chrome} />
       {artifact && <ArtifactView artifact={artifact} connection={connection} onClose={() => setArtifact(null)} onOpenThread={openThread} />}
     </div>
@@ -353,6 +370,16 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
     else setDockToggle((n) => n + 1);
   }, []);
   const [dockStatus, setDockStatus] = useState({ open: false, count: 0, fresh: 0 });
+  // What lies on top of the message box: the thread's goal has a choice for you (in the panel instead, when it is open), and the receipt.
+  const goalShown = chrome?.thread?.intentAsks === true && !busy && !dockStatus.open;
+  const receiptShown = chrome?.thread != null && (chrome.thread.review !== undefined || receipt?.receipt != null);
+  const onBox =
+    chrome?.thread && (goalShown || receiptShown) ? (
+      <>
+        {goalShown && <GoalRow key={`goal-${chrome.thread.id}`} thread={chrome.thread} connection={connection} />}
+        {receiptShown && <ReceiptLine key={chrome.thread.id} thread={chrome.thread} connection={connection} answer={receipt} />}
+      </>
+    ) : undefined;
   const [attached, setAttached] = useState(true);
   const viewing = reader.visible && reader.current !== null && reader.current.proposal === undefined ? reader.viewing : null;
   // While Pi works, what you send waits in the conversation's queue instead.
@@ -398,6 +425,13 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
 
   // This Workbench is drawn anew for each thread (keyed by it), so the thread it shows does not change under it.
   const readingThread = chrome?.thread?.id;
+  const drafts = chrome?.drafts;
+  const onDraft = useCallback(
+    (draft: Draft) => {
+      if (readingThread !== undefined && drafts) keepDraft(drafts, readingThread, draft);
+    },
+    [readingThread, drafts],
+  );
   const readingPlaces = chrome?.readingPlaces;
   const onReadingPlace = useCallback(
     (place: ReadingPlace) => {
@@ -495,7 +529,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
 
   return (
     <div className={chrome ? "main" : "app"}>
-      <Header ui={ui} connection={connection} busy={busy} chrome={chrome} artifacts={chrome?.thread && app !== null && view === "conversation" ? { ...dockStatus, onToggle: toggleDock } : undefined} />
+      <Header ui={ui} connection={connection} busy={busy} chrome={chrome} artifacts={chrome?.thread && app !== null && view === "conversation" ? { ...dockStatus, asks: chrome.thread.intentAsks === true, onToggle: toggleDock } : undefined} />
       <Banners ui={ui} onRestart={connection.restartAgent} onDismissError={() => store.dispatch({ type: "dismiss_error" })} />
       {chrome && view === "everything" && <Library hub={chrome.hub} connection={connection} refreshKey={refreshKey} onOpenThread={chrome.onOpenThread} />}
       {chrome && chrome.thread === null && view === "conversation" && (
@@ -522,7 +556,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
             place={readingThread ? chrome?.readingPlaces.get(readingThread) : undefined}
             onPlace={onReadingPlace}
           />
-          <Composer canSend={canPrompt(ui)} canQueue={canQueue(ui)} queue={app?.queue ?? NO_QUEUE} queuePaused={app?.queuePaused ?? false} onUnqueue={connection.unqueuePrompt} onSendNow={connection.sendQueuedNow} onResumeQueue={connection.resumeQueue} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} settings={<ComposerSettings ui={ui} connection={connection} busy={busy} chrome={chrome} />} review={chrome?.thread && (chrome.thread.review || receipt?.receipt) ? <ReceiptLine key={chrome.thread.id} thread={chrome.thread} connection={connection} answer={receipt} /> : undefined} />
+          <Composer canSend={canPrompt(ui)} canQueue={canQueue(ui)} queue={app?.queue ?? NO_QUEUE} queuePaused={app?.queuePaused ?? false} onUnqueue={connection.unqueuePrompt} onSendNow={connection.sendQueuedNow} onResumeQueue={connection.resumeQueue} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} settings={<ComposerSettings ui={ui} connection={connection} busy={busy} chrome={chrome} />} draft={readingThread ? chrome?.drafts.get(readingThread) : undefined} onDraft={onDraft} review={onBox} />
         </div>
         {readerShown && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} cwd={cwd} changeSignal={fileChanges} />}
         {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} onStatus={setDockStatus} startOpen={chrome.dockOpen} onOpenChange={chrome.onDockOpen} openedByThread={chrome.dockOpened} />}

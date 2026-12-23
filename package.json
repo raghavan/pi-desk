@@ -22,7 +22,8 @@
     "check:network": "node scripts/network-check.ts",
     "app:release": "node scripts/make-release.ts",
     "ship": "node scripts/ship.ts",
-    "thread": "node scripts/thread.ts"
+    "thread": "node scripts/thread.ts",
+    "try": "node scripts/try.ts"
   },
   "type": "module",
   "dependencies": {

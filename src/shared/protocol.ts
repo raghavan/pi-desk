@@ -8,6 +8,8 @@
  * Browser → server is a small set of intents. Each carries a `reqId` and gets
  * exactly one `result` back, so the UI can show a failure next to its cause.
  */
+import { parseIntentAction } from "./intent.ts";
+import type { IntentAction } from "./intent.ts";
 import { MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, isKbProject, isKbTopic } from "./hub.ts";
 import type { FolderAccess, HubState, MemoryChoice, NewThreadFolder } from "./hub.ts";
 import { MAX_IMAGES_PER_PROMPT, isBlobId } from "./images.ts";
@@ -18,7 +20,7 @@ import type { Query } from "./queries.ts";
 import type { AppAction, AppState } from "./state/app-state.ts";
 import { isRecord } from "./is-record.ts";
 
-export const PROTOCOL_VERSION = 15;
+export const PROTOCOL_VERSION = 16;
 
 export type ServerMsg =
   | { kind: "snapshot"; protocol: number; seq: number; state: AppState }
@@ -79,12 +81,18 @@ export type ClientMsg =
   | { kind: "rename_thread"; reqId: string; threadId: string; title: string }
   /** Take a thread off the lists. Nothing of it is deleted. */
   | { kind: "archive_thread"; reqId: string; threadId: string }
+  /** The page left a new thread with nothing written in it: take it off the list, unless something was said in it after all. */
+  | { kind: "drop_unused"; reqId: string; threadId: string }
   /** Put an archived thread back in the lists, as it was. */
   | { kind: "restore_thread"; reqId: string; threadId: string }
   /** Make a thread that begins as a copy of this one's conversation, and show it. */
   | { kind: "branch_thread"; reqId: string; threadId: string }
+  /** Something done in the intent panel of a thread: edit it, keep or undo Pi's change, answer Pi's question, split off a detour. */
+  | { kind: "intent_action"; reqId: string; threadId: string; intent: IntentAction }
   /** Take a thread out of the review queue: you have seen what Pi did. */
   | { kind: "mark_reviewed"; reqId: string; threadId: string }
+  /** Run the `try` script of the checkout the thread's work is in (`server/try-out.ts`). */
+  | { kind: "try_work"; reqId: string; threadId: string }
   /** May Pi change files in an added folder of the thread shown, or only read them? */
   | { kind: "set_folder_access"; reqId: string; path: string; access: FolderAccess }
   /** `folder` only in the browser form; in the app a workspace is made from the folder dialog (`choose_workspace_folder` without an id). */
@@ -180,11 +188,18 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     }
     case "open_thread":
     case "archive_thread":
+    case "drop_unused":
     case "restore_thread":
     case "branch_thread":
-    case "mark_reviewed": {
+    case "mark_reviewed":
+    case "try_work": {
       const threadId = idString(value["threadId"]);
       return threadId === null ? null : { kind: value["kind"], reqId, threadId };
+    }
+    case "intent_action": {
+      const threadId = idString(value["threadId"]);
+      const intent = parseIntentAction(value["intent"]);
+      return threadId === null || intent === null ? null : { kind: "intent_action", reqId, threadId, intent };
     }
     case "rename_thread": {
       const threadId = idString(value["threadId"]);

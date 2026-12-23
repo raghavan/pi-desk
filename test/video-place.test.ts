@@ -38,7 +38,7 @@ describe("the artifacts panel's width: the same in every thread", () => {
   });
 
   it("opens another thread's panel at the width you dragged it to", () => {
-    const thread = { id: "t2", title: "a" } as unknown as ThreadInfo;
+    const thread = { id: "t2", title: "a", intent: { text: "x", checkedAt: new Date().toISOString() } } as unknown as ThreadInfo;
     const kept = new Map<string, string>();
     const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
     Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v), removeItem: (k: string) => kept.delete(k) } });

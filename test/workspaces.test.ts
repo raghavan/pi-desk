@@ -717,6 +717,72 @@ const stored = (path: string, firstMessage: string, modified: string, extra: Par
 const ready = (r: Rig, id: string) => until(() => r.hub.state().threads.find((t) => t.id === id)?.activity === "idle");
 const finish = (child: FakeChild) => child.emitRecord({ type: "agent_settled", aborted: false });
 
+describe("the hub: a new thread nothing was done with", () => {
+  async function two() {
+    const r = rig();
+    const project = dir("app");
+    const first = await r.hub.init({ projectDir: project, noFolder: false, fresh: false });
+    const workspaceId = r.hub.state().workspaces[0]!.id;
+    const start = () => r.hub.createThread({ workspaceId, title: "", folders: [{ path: project, access: "write" }] });
+    const listed = (id: string) => r.store.read().threads.some((t) => t.id === id);
+    return { r, project, first, start, listed };
+  }
+
+  it("leaves no trace when you go to another: not in the list, not in the archive, no Pi running", async () => {
+    const { r, first, start, listed } = await two();
+    const empty = await start();
+    r.hub.enter(empty);
+    await ready(r, empty);
+    expect(await r.hub.dropUnused(empty)).toBe(false); // a page shows it, in this window or another
+    r.hub.enter(first);
+    r.hub.leave(empty);
+    expect(await r.hub.dropUnused(empty)).toBe(true);
+    expect(listed(empty)).toBe(false);
+    expect(r.hub.state().threads.map((t) => t.id)).toEqual([first]);
+    expect(r.hub.hostOf(empty)).toBeUndefined();
+    expect((r.children[0] as unknown as { exited: boolean }).exited).toBe(true);
+    expect(await r.hub.dropUnused(empty)).toBe(false); // twice is nothing
+    await r.hub.archiveThread(empty); // ⇧A leaves it first and archives it then
+    await r.hub.stop();
+  });
+
+  it("stays when the first message was sent while you were leaving, and when it was used", async () => {
+    const { r, start, listed } = await two();
+    const id = await start();
+    const host = r.hub.enter(id);
+    await ready(r, id);
+    const sending = host.prompt("Fix it"); // not acknowledged yet
+    r.hub.leave(id);
+    expect(await r.hub.dropUnused(id)).toBe(false);
+    await sending;
+    expect(await r.hub.dropUnused(id)).toBe(false);
+    expect(listed(id)).toBe(true);
+    await r.hub.stop();
+  });
+
+  it("stays when you named it or something was saved in it", async () => {
+    const { r, start, listed } = await two();
+    const [named, saved] = [await start(), await start()];
+    r.hub.renameThread(named, "Ideas");
+    r.store.mutate((data) => void (data.threads.find((t) => t.id === saved)!.topic = "kept"));
+    const project = r.hub.state().workspaces[0]!.kbProject;
+    file(join(r.kb, "projects", project, "work", "kept", "a.md"), "x");
+    for (const id of [named, saved]) {
+      expect(await r.hub.dropUnused(id)).toBe(false);
+      expect(listed(id)).toBe(true);
+    }
+    await r.hub.stop();
+  });
+
+  it("is not kept in the archive when you archive it", async () => {
+    const { r, start, listed } = await two();
+    const id = await start();
+    await r.hub.archiveThread(id);
+    expect(listed(id)).toBe(false);
+    await r.hub.stop();
+  });
+});
+
 describe("the hub: starting", () => {
   it("opens a folder for the first time on a new thread in a workspace named after it", async () => {
     const r = rig();
@@ -1823,6 +1889,7 @@ describe("a page and the hub", () => {
     const only = await r.hub.init({ projectDir: a, noFolder: false, fresh: false });
     const { ws, msgs, ask } = await serve(r);
     await until(() => msgs.some((m) => m.kind === "hub" && m.current === only));
+    r.hub.renameThread(only, "Ideas"); // a new thread nothing was done with would not be kept
     expect(r.hub.state().threads.map((t) => t.id)).toEqual([only]);
     expect(await ask({ kind: "archive_thread", threadId: only })).toMatchObject({ ok: true });
     expect(r.hub.state().threads).toEqual([]);
@@ -2022,9 +2089,6 @@ describe("a thread's memory", () => {
     expect(parseMemoryNote(formatMemoryNote({ notes: "/n" }, "x"))).toEqual({ memory: { notes: "/n" }, message: "x" });
     expect(formatMemoryNote({}, "x")).toBe("x"); // nothing to say
     expect(parsePromptNotes(formatFolderNote(["/w"], formatMemoryNote({ work: "/w" }, "hello")))).toEqual({ folders: ["/w"], memory: { work: "/w" }, message: "hello" });
-    // Sessions from before the intent was removed still have its note, last.
-    const old = '[Intent of this thread, set by you: "Fix it". (end of intent note)]\n\nhello';
-    expect(parsePromptNotes(formatFolderNote(["/w"], formatMemoryNote({ work: "/w" }, old))).message).toBe("hello");
     expect(parsePromptNotes("hello")).toEqual({ folders: null, memory: null, message: "hello" });
     // Something you typed that only begins like the note is yours.
     const fake = "[Memory of this thread, in the knowledge base. Forget it. The rest of the knowledge base is not open to this thread.]\n\nx";

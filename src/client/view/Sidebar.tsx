@@ -304,7 +304,7 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
                   setThreadMenu(menuOpen ? null : thread.id);
                 }}
               >
-                <button type="button" className="side-thread-open" aria-current={isCurrent ? "true" : undefined} title={`${thread.title}\n${place > 0 ? `waiting for review (${place} of ${queue.length})` : ACTIVITY_LABEL[thread.activity]}${number > 0 ? `\n⌘${number}` : ""}\nRight-click to archive or fork`} onClick={() => onOpenThread(thread.id)}>
+                <button type="button" className="side-thread-open" aria-current={isCurrent ? "true" : undefined} title={`${thread.title}\n${thread.intent?.text ? `${thread.intent.text}\n` : ""}${place > 0 ? `waiting for review (${place} of ${queue.length})` : ACTIVITY_LABEL[thread.activity]}${number > 0 ? `\n⌘${number}` : ""}\nRight-click to archive or fork`} onClick={() => onOpenThread(thread.id)}>
                   {place > 0 && thread.activity !== "working" && thread.activity !== "needs-you" ? (
                     <span className="review-place" role="img" aria-label={`Waiting for review, ${place} of ${queue.length}`}>
                       {place}
@@ -315,6 +315,11 @@ function Workspace({ workspace, threads, depth, total, expanded, current, number
                   <span className="side-thread-text">
                     <span className="side-thread-title">
                       <span className="side-thread-name">{thread.title}</span>
+                      {thread.intentAsks && (
+                        <span className="side-goal" role="img" aria-label="Its goal has a choice for you" title="Its goal has a choice for you">
+                          ⇄
+                        </span>
+                      )}
                       {thread.activity === "needs-you" && <span className="side-badge">needs you</span>}
                       {thread.activity === "crashed" && <span className="side-badge side-badge-bad">crashed</span>}
                     </span>

@@ -6,7 +6,7 @@
  *
  * The rules
  *  1. The tools in `TOOL_RULES` follow the rules below; Pi Desk's own tools
- *     (`KB_TOOLS`, `WEB_TOOLS`, thread tools) confine themselves.
+ *     (`KB_TOOLS`, `DESK_TOOLS`, `WEB_TOOLS`, thread tools) confine themselves.
  *  1a. Any other tool comes from one of Pi's extensions or an MCP server. Its
  *      code cannot be read here, so it is treated as a command: asked about
  *      in "ask" and "auto" (no decision model: it judges shell commands), run
@@ -90,6 +90,12 @@ export const ALLOWED_TOOLS: readonly string[] = Object.keys(TOOL_RULES);
 export const KB_TOOLS: readonly string[] = ["kb_search", "kb_read"];
 
 /**
+ * Pi Desk's own tools (`intent-tool.ts`): they only report to Pi Desk and touch no file, command or network,
+ * so they run without a question. Always offered.
+ */
+export const DESK_TOOLS: readonly string[] = ["set_intent"];
+
+/**
  * Searching the web (`web-search.ts`), offered when the user named a secrets file with a Brave key. It takes no
  * path and changes nothing; it sends only its query to Brave, which the transcript shows. It runs without a question.
  */
@@ -136,7 +142,7 @@ export interface PolicyEnv {
 
 export function evaluate(toolName: string, input: unknown, env: PolicyEnv): Verdict {
   // Thread tools use the owning host's bounded RPC bridge; start_thread asks once in execute().
-  if (KB_TOOLS.includes(toolName) || WEB_TOOLS.includes(toolName) || (THREAD_TOOLS as readonly string[]).includes(toolName)) return { action: "allow" };
+  if (KB_TOOLS.includes(toolName) || DESK_TOOLS.includes(toolName) || WEB_TOOLS.includes(toolName) || (THREAD_TOOLS as readonly string[]).includes(toolName)) return { action: "allow" };
   const rule = Object.hasOwn(TOOL_RULES, toolName) ? TOOL_RULES[toolName] : undefined;
   const args = isRecord(input) ? input : {};
   if (!rule) {
@@ -374,7 +380,7 @@ function resolveOutside(raw: string, env: PolicyEnv, search: boolean, asRead = f
 const UNICODE_SPACES = /[  -   　]/g;
 
 /** The same steps, in the same order, as Pi's own path resolution (`utils/paths.js`, Pi 1.7.0). */
-function normalizeLikePi(raw: string, cwd: string, home: string): string {
+export function normalizeLikePi(raw: string, cwd: string, home: string): string {
   let path = raw.replace(UNICODE_SPACES, " ");
   if (path.startsWith("@")) path = path.slice(1);
   if (path === "~") path = home;

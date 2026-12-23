@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import type { RefObject } from "react";
 import { keepVideoPlace, videoPlace } from "../view-model/video-place.ts";
 import type { VideoPlaces } from "../view-model/video-place.ts";
 
@@ -9,8 +10,9 @@ const places: VideoPlaces = new Map();
  * A video that starts where you stopped it: leave the thread (or the artifact) in the middle,
  * come back, and it is at the same place, paused. Until the app quits.
  */
-export function PlacedVideo({ src, className, playsInline }: { src: string; className: string; playsInline?: boolean }) {
-  const video = useRef<HTMLVideoElement>(null);
+export function PlacedVideo({ src, className, playsInline, controls = true, videoRef, onChange }: { src: string; className: string; playsInline?: boolean; controls?: boolean; videoRef?: RefObject<HTMLVideoElement | null>; /** It started, stopped or moved. */ onChange?: () => void }) {
+  const own = useRef<HTMLVideoElement>(null);
+  const video = videoRef ?? own;
   useEffect(() => {
     const element = video.current;
     if (element === null) return;
@@ -39,7 +41,7 @@ export function PlacedVideo({ src, className, playsInline }: { src: string; clas
       element.removeEventListener("seeked", keep);
       element.removeEventListener("ended", keep);
     };
-  }, [src]);
+  }, [src, video]);
   // biome-ignore lint/a11y/useMediaCaption: the file is the user's own; its captions, if any, are in it
-  return <video ref={video} className={className} src={src} controls preload="metadata" playsInline={playsInline} />;
+  return <video ref={video} className={className} src={src} controls={controls} preload="metadata" playsInline={playsInline} onPlay={onChange} onPause={onChange} onEnded={onChange} onSeeked={onChange} onTimeUpdate={onChange} />;
 }

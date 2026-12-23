@@ -53,6 +53,20 @@ export function attachReducer(state: AttachState, action: AttachAction): AttachS
 export const readyImages = (state: AttachState): ImageRef[] => state.items.flatMap((item) => (item.status === "ready" ? [item.image] : []));
 export const isUploading = (state: AttachState): boolean => state.items.some((item) => item.status === "uploading");
 
+/** What is written in a thread's message box and not sent. The window keeps it, so it is there when you come back; not on disk. */
+export interface Draft {
+  text: string;
+  attachments: AttachState;
+}
+export type Drafts = Map<string, Draft>;
+
+/** Keep what is in the box, or nothing when that is nothing. An upload that is not done ends with the box. */
+export function keepDraft(drafts: Drafts, threadId: string, { text, attachments }: Draft): void {
+  const items = attachments.items.filter((item) => item.status === "ready");
+  if (text.trim() === "" && !attachments.items.some((item) => item.status !== "failed")) drafts.delete(threadId);
+  else drafts.set(threadId, { text, attachments: { items, notice: null } });
+}
+
 /** The part of a `File` the rules look at. */
 export interface OfferedFile {
   name: string;

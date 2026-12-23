@@ -168,7 +168,7 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
     await inPage(`${current}?.setAttribute('data-before-reopen', 'true')`);
     hooks.answerFolderDialog(() => shared);
     await inPage("document.querySelector('.side-quiet')?.click()");
-    const showing = "[...document.querySelectorAll('.side-workspace')].some((s) => s.querySelector('h2')?.textContent === 'shared-folder' && s.querySelectorAll('.side-thread').length === 2 && s.querySelector('.side-thread.current:not([data-before-reopen])'))";
+    const showing = "[...document.querySelectorAll('.side-workspace')].some((s) => s.querySelector('h2')?.textContent === 'shared-folder' && s.querySelectorAll('.side-thread').length === 1 && s.querySelector('.side-thread.current:not([data-before-reopen])'))";
     let there = false;
     for (let i = 0; i < 50 && !there; i++) {
       await sleep(100);
@@ -177,7 +177,7 @@ export async function runSelfCheck(win: BrowserWindow, ses: Session, hooks: Self
     hooks.answerFolderDialog(null);
     const notice = await inPage<string>("[...document.querySelectorAll('.notice')].map((n) => n.textContent).join(' | ')").catch(() => "");
     const count = ((await sidebarText()).match(/shared-folder/g) ?? []).length;
-    check("Open project again selects a fresh thread without duplicating the project", there && count === 1 && notice === "", `showing its thread: ${there}; notices: ${notice || "(none)"}; shared-folder sections: ${count}`);
+    check("Open project again selects a fresh thread, without the unused one before it or a second project", there && count === 1 && notice === "", `showing its thread: ${there}; notices: ${notice || "(none)"}; shared-folder sections: ${count}`);
   };
 
   // What the page itself complains about, to explain a failed check.

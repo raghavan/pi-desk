@@ -15,6 +15,7 @@ import { buildFileIndex, linkifyText } from "../src/client/view-model/linkify.ts
 import { cardFile, joinPath, outputLineLink } from "../src/client/view-model/links.ts";
 import { frontPanel, panelOrder } from "../src/client/view-model/panels.ts";
 import { titleFromMessage } from "../src/shared/hub.ts";
+import { MAX_INTENT_CHARS, normalizeIntentCall } from "../src/shared/intent.ts";
 import { formatViewing, parseViewing } from "../src/shared/viewing.ts";
 
 describe("state: errors left on screen", () => {
@@ -105,6 +106,12 @@ describe("wording of figures and titles", () => {
     expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(title)).toBe(false);
   });
 
+  it("an intent cut at its longest never ends in half an emoji, and is no longer than allowed", () => {
+    const call = normalizeIntentCall({ change: "set", intent: `${"a".repeat(MAX_INTENT_CHARS - 2)}😀 and more` });
+    expect(call?.intent).toBeDefined();
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(call?.intent ?? "")).toBe(false);
+    expect((call?.intent ?? "").length).toBeLessThanOrEqual(MAX_INTENT_CHARS);
+  });
 });
 
 // ---- contrast, computed from the stylesheet's own variables --------------------------------
@@ -144,8 +151,8 @@ function textColourOf(selector: string): string | null {
 describe("contrast of small text that carries information (WCAG AA: 4.5:1)", () => {
   // What these say: "You allowed this once." / "Blocked by Pi Desk's rules. You were not asked." (.tool-remark),
   // "Stopped by you." / "The response was cut off." (.ending), "Paused after Pi stopped." (.queue-state),
-  // the first line of an empty thread (.empty).
-  for (const selector of [".tool-remark", ".ending", ".queue-state", ".empty"]) {
+  // the first line of an empty thread (.empty), the intent Pi replaced (.intent-was).
+  for (const selector of [".tool-remark", ".ending", ".queue-state", ".empty", ".intent-was"]) {
     it(`${selector} can be read on the page background, in the dark and the light scheme`, () => {
       const variable = textColourOf(selector);
       expect(variable).not.toBeNull();
@@ -180,7 +187,7 @@ describe("keys: answering the open permission question (⌘↵, ⇧⌘↵, ⌘D)
   });
 
   it("does not answer from a text field or the code editor, where the same keys are the field's own", () => {
-    expect(mayAnswerQuestion(press({ place: "field" }))).toBe(false); // a rename box, the thread title
+    expect(mayAnswerQuestion(press({ place: "field" }))).toBe(false); // the intent editor, a rename box, the thread title
     expect(mayAnswerQuestion(press({ place: "code-editor" }))).toBe(false); // ⌘D there selects the next match
   });
 
@@ -200,7 +207,7 @@ describe("keys: Esc stops Pi's run only when it was pressed for that", () => {
     expect(PLACES.filter((place) => mayStopRun(press({ place })))).toEqual(["page", "composer", "empty-composer"]);
   });
 
-  it("does not stop when Esc closed something (a menu, a rename box), cancelled a composition, or was for a dialog", () => {
+  it("does not stop when Esc closed something (a menu, the intent editor), cancelled a composition, or was for a dialog", () => {
     expect(mayStopRun(press({ handled: true }))).toBe(false);
     expect(mayStopRun(press({ composing: true }))).toBe(false);
     expect(mayStopRun(press({ dialogOpen: true }))).toBe(false);

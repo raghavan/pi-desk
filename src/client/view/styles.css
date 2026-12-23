@@ -2455,7 +2455,7 @@ button.icon:focus-visible,
   fill: currentColor;
 }
 
-/* Something new behind a closed panel: a new artifact. */
+/* Something new behind a closed panel: a new artifact, or an intent that asks for you. */
 .header-dot {
   width: 6px;
   height: 6px;
@@ -4274,6 +4274,7 @@ button.icon:focus-visible,
   white-space: nowrap;
 }
 
+.receipt .btn-try,
 .receipt .btn-review {
   margin-left: 0.5rem;
   padding: 0.2rem 0.7rem;
@@ -4312,6 +4313,352 @@ button.icon:focus-visible,
 
 .box.under-review {
   border-radius: 0 0 8px 8px;
+}
+
+/* ---- What the thread is for: the card at the top of the artifacts panel, and the row on the message box (StoryCard.tsx) ---- */
+
+.dock-roll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.dock-roll > * {
+  flex: none;
+}
+
+.dock-roll > .dock-scroll {
+  overflow-y: visible;
+}
+
+.dock-roll-fixed {
+  overflow: hidden;
+}
+
+.dock-roll-fixed > .dock-view {
+  flex: 1;
+}
+
+.dock-roll-fixed > .story {
+  max-height: 45%;
+  overflow-y: auto;
+}
+
+.story {
+  --story-bg: #0b0d12;
+  position: relative;
+  border-bottom: 1px solid var(--border);
+  background: var(--story-bg);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+}
+
+.story-words {
+  position: relative;
+  padding: 1rem var(--dock-gutter, 1rem) 1.1rem;
+}
+
+.story.editing {
+  padding: 1rem var(--dock-gutter, 1rem) 1.1rem;
+}
+
+.story-video {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+}
+
+.story-video video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--story-bg);
+}
+
+.story-poster {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* At rest the words come up over the lower third of the picture, on a fade into the card. */
+.story-rest .story-words {
+  margin-top: -6rem;
+  padding-top: 2.6rem;
+  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--story-bg) 88%, transparent) 2.6rem, var(--story-bg) 5rem);
+  pointer-events: none;
+}
+
+.story-rest .story-words > * {
+  pointer-events: auto;
+}
+
+.story-play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 0 0 3.5rem;
+  border: 0;
+  background: none;
+  color: #fff;
+  cursor: pointer;
+}
+
+.story-play svg {
+  width: 3.1rem;
+  height: 3.1rem;
+  padding: 0.95rem 0.85rem 0.95rem 1.05rem;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.6);
+}
+
+.story-play:hover svg {
+  background: rgb(0 0 0 / 0.8);
+}
+
+.story-play:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+
+.story-bar {
+  position: absolute;
+  top: 0.65rem;
+  right: 0.75rem;
+  left: 0.75rem;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 0.28);
+  pointer-events: none;
+}
+
+.story-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: #fff;
+}
+
+.story-caption {
+  margin: 0.7rem 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.intent-title {
+  display: block;
+  width: 100%;
+  margin: 0.5rem 0 0.25rem;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #fff;
+  font: inherit;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  text-align: left;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+
+.intent-sub {
+  margin: 0.2rem 0 0;
+  color: #b9b8c0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* The same tab as the receipt (.receipt): either may lie on the box, or this one on the receipt. */
+.goal-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  padding: 0.4rem 0.6rem 0.4rem 0.9rem;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  background: var(--warn-bg);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  font-size: 13px;
+}
+
+.goal-row + .receipt {
+  border-radius: 0;
+}
+
+.goal-row-text {
+  flex: 1 1 14rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.goal-row-label {
+  color: var(--warn);
+}
+
+.goal-row .intent-actions {
+  margin-top: 0;
+}
+
+.goal-row .intent-pill {
+  padding: 0.15rem 0.7rem;
+}
+
+.goal-row .intent-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.side-goal {
+  flex: none;
+  color: var(--warn);
+  font-size: 12px;
+}
+
+.intent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.15rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--add-bg);
+  color: var(--add);
+  font: inherit;
+  font-size: 11px;
+}
+
+.intent-chip.warn,
+.intent-chip.drifting {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+button.intent-chip {
+  cursor: pointer;
+}
+
+button.intent-chip:hover {
+  border-color: var(--warn);
+}
+
+.intent-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.intent-title:hover {
+  text-decoration: underline dotted var(--faint);
+  text-underline-offset: 4px;
+}
+
+.intent-was {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  text-decoration: line-through;
+}
+
+.intent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.65rem;
+}
+
+.intent-pill {
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.intent-pill:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+
+.intent-pill.primary {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+.intent-pill:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.intent-card {
+  margin-top: 0.7rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+  border-radius: 10px;
+  background: var(--warn-bg);
+}
+
+.intent-card-label {
+  color: var(--warn);
+  font-size: 11px;
+}
+
+.intent-card-text {
+  margin: 0.25rem 0 0.2rem;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.intent-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 0.55rem;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.intent-field textarea,
+.intent-field input {
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  resize: vertical;
+}
+
+.intent-field textarea:focus,
+.intent-field input:focus,
+.intent-pill:focus-visible,
+.intent-title:focus-visible,
+button.intent-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.intent-error {
+  margin: 0.5rem 0 0;
+  color: var(--bad);
+  font-size: 12px;
 }
 
 /* ---- folders in play: adding, removing, read only -------------------------------------------- */

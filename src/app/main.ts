@@ -42,6 +42,13 @@ app.setName("Pi Desk");
 for (const [name, value] of CHROMIUM_SWITCHES) app.commandLine.appendSwitch(name, value);
 app.enableSandbox();
 if (checking) app.dock?.hide();
+// With a state folder of its own (the checks, `npm run try`), the window's data and the log are in it too:
+// nothing of the Pi Desk you use is read or written.
+const ownState = process.env["PI_DESK_STATE_DIR"];
+if (ownState) {
+  app.setPath("userData", join(ownState, "app"));
+  app.setAppLogsPath(join(ownState, "logs"));
+}
 
 let win: BrowserWindow | null = null;
 let server: RunningServer | null = null;

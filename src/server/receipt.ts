@@ -7,18 +7,20 @@
  * they are what git is asked about.
  */
 import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, relative, resolve } from "node:path";
+import { normalizeLikePi } from "../pi-extension/policy.ts";
 import { checkName, checkOutcome, isCheckCommand, isCodeFile } from "../shared/checks.ts";
 import type { Receipt, ReceiptCheck, ReceiptMerge } from "../shared/receipt.ts";
 import type { AppState } from "../shared/state/app-state.ts";
+import { hasTryScript } from "./try-out.ts";
 import { ask, currentBranch } from "./worktrees.ts";
 
 /** More files than this are counted by git no further, and the page lists no more. */
 const MAX_FILES = 200;
 
-/** The files Pi changed and the last check after the last change of code. Null when it changed none. */
-export function workOf(state: Pick<AppState, "timeline" | "tools">, cwd: string, home: string, counts: (path: string) => boolean = () => true): { files: string[]; check: ReceiptCheck | null } | null {
-  const files = new Set<string>();
+/** The files Pi changed, with when it last did (0: not known), and the last check after the last change of code. Null when it changed none. */
+export function workOf(state: Pick<AppState, "timeline" | "tools">, cwd: string, home: string, counts: (path: string) => boolean = () => true): { files: Map<string, number>; check: ReceiptCheck | null } | null {
+  const files = new Map<string, number>();
   let check: ReceiptCheck | null = null;
   for (const item of state.timeline) {
     if (item.kind !== "assistant") continue;
@@ -28,10 +30,9 @@ export function workOf(state: Pick<AppState, "timeline" | "tools">, cwd: string,
       if (run === undefined || run.permission === "denied" || run.permission === "blocked") continue;
       const args = (run.args ?? block.args) as Record<string, unknown> | null | undefined;
       if ((block.name === "edit" || block.name === "write") && run.status === "done" && typeof args?.["path"] === "string") {
-        const given = args["path"].replace(/^@/, "");
-        const path = given.startsWith("~/") ? resolve(home, given.slice(2)) : isAbsolute(given) ? given : resolve(cwd, given);
+        const path = normalizeLikePi(args["path"], cwd, home);
         if (!counts(path)) continue;
-        files.add(path);
+        files.set(path, item.ts ?? 0);
         if (isCodeFile(path)) check = { outcome: "none" };
       } else if (block.name === "bash" && check !== null && (run.status === "done" || run.status === "error") && isCheckCommand(args?.["command"])) {
         const command = args!["command"] as string;
@@ -42,14 +43,15 @@ export function workOf(state: Pick<AppState, "timeline" | "tools">, cwd: string,
       }
     }
   }
-  return files.size === 0 ? null : { files: [...files].slice(0, MAX_FILES), check };
+  return files.size === 0 ? null : { files, check };
 }
 
 interface Place {
   /** The checkout's folder, and the repository's main one. */
   top: string;
   main: string;
-  files: string[];
+  /** Each with when Pi last changed it. */
+  files: Map<string, number>;
 }
 
 export interface ReceiptOptions {
@@ -65,31 +67,35 @@ export async function receiptOf(state: Pick<AppState, "timeline" | "tools">, opt
   const left = options.leaveOut.map(real);
   const work = workOf(state, options.cwd, options.home, (path) => !left.some((folder) => inside(folder, nearestReal(path))));
   if (work === null) return null;
-  const { files, check } = work;
-  const places = await placesOf(files);
+  const { check } = work;
+  const files = [...work.files.keys()].slice(0, MAX_FILES);
+  const more = work.files.size - files.length;
+  const places = await placesOf(new Map(files.map((path) => [path, work.files.get(path)!])));
   const found = await Promise.all(places.map((place) => mergeOf(place, options.own)));
   // Work in several repositories is as far as the part that is furthest behind.
   const order = ["uncommitted", "unmerged", "merged"];
   const known = found.filter((entry) => entry !== null);
   const last = known.sort((a, b) => order.indexOf(a.merge.state) - order.indexOf(b.merge.state))[0];
-  const complete = places.reduce((sum, place) => sum + place.files.length, 0) === files.length && known.length === places.length;
+  const complete = more === 0 && places.reduce((sum, place) => sum + place.files.size, 0) === files.length && known.length === places.length;
   const ran = known.map((entry) => entry.running).filter((running) => running !== null);
   // Notes in a folder of their own: nothing to check and nowhere to merge, so nothing to say.
   if (check === null && last === undefined) return null;
   return {
     files: files.map((path) => ({ path, name: basename(path) })),
+    ...(more > 0 ? { more } : {}),
     ...(last?.branch !== undefined ? { branch: last.branch } : {}),
     check,
     // One part git cannot speak for, and "merged" would be a guess about it.
     merge: last === undefined || (!complete && last.merge.state === "merged") ? null : last.merge,
+    ...(last !== undefined && last.merge.state !== "merged" && check?.outcome === "passed" && hasTryScript(last.top) ? { tryIn: last.top } : {}),
     running: last?.merge.state === "merged" && complete && ran.length > 0 ? ran.every(Boolean) : null,
   };
 }
 
 /** The checkouts the files are in. A file whose folder is gone, or that is in no repository, is in none. */
-async function placesOf(files: readonly string[]): Promise<Place[]> {
+async function placesOf(files: ReadonlyMap<string, number>): Promise<Place[]> {
   const byFolder = new Map<string, string[]>();
-  for (const path of files) byFolder.set(dirname(path), [...(byFolder.get(dirname(path)) ?? []), path]);
+  for (const path of files.keys()) byFolder.set(dirname(path), [...(byFolder.get(dirname(path)) ?? []), path]);
   const places = new Map<string, Place>();
   await Promise.all(
     [...byFolder].map(async ([folder, paths]) => {
@@ -98,31 +104,55 @@ async function placesOf(files: readonly string[]): Promise<Place[]> {
       if (!top) return;
       const main = /^worktree (.+)$/m.exec((await ask(top, ["worktree", "list", "--porcelain"])) ?? "")?.[1];
       if (main === undefined) return;
-      const place = places.get(top) ?? { top, main, files: [] };
-      place.files.push(...paths.map((path) => resolve(real(folder), basename(path))));
+      const place = places.get(top) ?? { top, main, files: new Map<string, number>() };
+      for (const path of paths) place.files.set(resolve(real(folder), basename(path)), files.get(path)!);
       places.set(top, place);
     }),
   );
   return [...places.values()];
 }
 
-async function mergeOf(place: Place, own: ReceiptOptions["own"]): Promise<{ merge: ReceiptMerge; branch: string | undefined; running: boolean | null } | null> {
+async function mergeOf(place: Place, own: ReceiptOptions["own"]): Promise<{ top: string; merge: ReceiptMerge; branch: string | undefined; running: boolean | null } | null> {
   const into = await currentBranch(place.main);
   if (into === undefined || into.startsWith("(")) return null; // no branch there to merge into
-  const [branch, status] = await Promise.all([currentBranch(place.top), ask(place.top, ["status", "--porcelain", "--untracked-files=all", "--", ...place.files.map((path) => `:(literal)${relative(place.top, path)}`)])]);
+  const [branch, status] = await Promise.all([currentBranch(place.top), ask(place.top, ["status", "--porcelain", "--untracked-files=all", "--", ...literal(place)])]);
   if (status === null) return null;
-  if (status.trim() !== "") return { merge: { into, state: "uncommitted" }, branch, running: null };
+  if (status.trim() !== "") return { top: place.top, merge: { into, state: "uncommitted" }, branch, running: null };
   if (place.top !== place.main) {
     const behind = Number((await ask(place.top, ["rev-list", "--count", `refs/heads/${into}..HEAD`]))?.trim() || NaN);
     if (Number.isNaN(behind)) return null;
-    if (behind > 0) return { merge: { into, state: "unmerged", commits: behind }, branch, running: null };
+    if (behind > 0) return { top: place.top, merge: { into, state: "unmerged", commits: behind }, branch, running: null };
   }
-  return { merge: { into, state: "merged" }, branch, running: own !== undefined && real(own.folder) === place.main ? await runs(place, own.commit) : null };
+  if (!(await arrived(place, into))) return null;
+  return { top: place.top, merge: { into, state: "merged" }, branch, running: own !== undefined && real(own.folder) === place.main ? await runs(place, own.commit) : null };
 }
+
+/**
+ * Did every file get into `into` after Pi changed it? A clean checkout alone does not say so: the work may be on
+ * another branch, stashed, ignored by git or thrown away, and then "merged" would be untrue.
+ */
+async function arrived(place: Place, into: string): Promise<boolean> {
+  // Merges are compared with the branch they went into, so a change made while merging counts too.
+  const first = Math.floor(Math.min(...place.files.values()) / 1000);
+  const since = first > 1e9 ? [`--since=@${first}`] : []; // spares git the history before the work
+  const log = await ask(place.top, ["log", "-z", ...since, "--diff-merges=first-parent", "--no-renames", "--name-only", "--format=@%ct", `refs/heads/${into}`, "--", ...literal(place)]);
+  if (log === null) return false;
+  const last = new Map<string, number>();
+  let when = 0;
+  for (const part of log.split(/[\0\n]/)) {
+    if (/^@\d+$/.test(part)) when = Number(part.slice(1));
+    else if (part !== "") last.set(part, Math.max(last.get(part) ?? 0, when));
+  }
+  // Git keeps whole seconds.
+  return [...place.files].every(([path, changed]) => (last.get(relative(place.top, path)) ?? -1) >= Math.floor(changed / 1000));
+}
+
+/** The files as git takes them: by name, not as a pattern. */
+const literal = (place: Place): string[] => [...place.files.keys()].map((path) => `:(literal)${relative(place.top, path)}`);
 
 /** Was the last commit that touched these files there when Pi Desk started? */
 async function runs(place: Place, started: string): Promise<boolean | null> {
-  const last = (await ask(place.top, ["log", "-1", "--format=%H", "HEAD", "--", ...place.files.map((path) => `:(literal)${relative(place.top, path)}`)]))?.trim();
+  const last = (await ask(place.top, ["log", "-1", "--format=%H", "HEAD", "--", ...literal(place)]))?.trim();
   if (!last) return null;
   const missing = (await ask(place.top, ["rev-list", "--count", `${started}..${last}`]))?.trim();
   return missing === undefined ? null : missing === "0";

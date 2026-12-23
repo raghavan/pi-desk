@@ -547,14 +547,25 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
         }
         break;
       }
+      case "drop_unused":
+        await needHub().dropUnused(msg.threadId);
+        break;
       case "restore_thread":
         needHub().restoreThread(msg.threadId);
         break;
       case "branch_thread":
         context.show(await needHub().branchThread(msg.threadId));
         break;
+      case "intent_action": {
+        const child = await needHub().intentAction(msg.threadId, msg.intent);
+        if (child !== undefined) context.show(child);
+        break;
+      }
       case "mark_reviewed":
         needHub().markReviewed(msg.threadId);
+        break;
+      case "try_work":
+        await needHub().tryWork(msg.threadId);
         break;
       case "set_folder_access":
         needHub().setFolderAccess(hubAndThread(context).threadId, msg.path, msg.access);

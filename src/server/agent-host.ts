@@ -13,6 +13,8 @@
  */
 import { BlobStore } from "./blob-store.ts";
 import { MODEL_CHANGED_STATUS } from "../shared/model-fallback.ts";
+import { INTENT_STATUS_KEY, decodeIntentCall } from "../shared/intent.ts";
+import type { IntentCall } from "../shared/intent.ts";
 import { decodeThreadToolRequest } from "../shared/thread-tool-wire.ts";
 import type { ThreadToolRequest } from "../shared/thread-tool-wire.ts";
 import { DECISION_STATUS_KEY, DEFAULT_CHOICES, GATE_READY, GATE_STATUS_KEY, JUDGE_STATUS_KEY, decodeAsk, decodeDecision, decodeJudge } from "../shared/permission-wire.ts";
@@ -92,6 +94,10 @@ export interface AgentHostOptions {
   threadKey?: string;
   /** Can commands be run without the user's logins on this machine? Default: whether macOS's sandbox is there. */
   canSandbox?: boolean;
+  /** What Pi is told about the thread's intent, asked before each prompt (`formatIntentNote`). Default: nothing. */
+  intentNote?: () => string;
+  /** Pi called `set_intent` (see `intent-tool.ts`). */
+  onIntent?: (call: IntentCall) => void;
 }
 
 /** How much of a session's first message is sent to the browser as a reminder of what it was about. */
@@ -322,7 +328,10 @@ export class AgentHost {
     const memoryKey = memory.work === undefined && memory.notes === undefined ? "" : JSON.stringify([memory.work ?? null, memory.notes ?? null]);
     const tellMemory = memoryKey !== this.memoryTold; // also when it had one and has none now
     const memoryNote = tellMemory ? formatMemoryNote(memory, "", true) : "";
-    const note = tell ? formatFolderNote(this.state.folders, memoryNote) : memoryNote;
+    const folderNote = tell ? formatFolderNote(this.state.folders, memoryNote) : memoryNote;
+    // And what the thread is for, with every prompt: Pi keeps it current (`shared/intent.ts`).
+    const intentNote = this.options.intentNote?.() ?? "";
+    const note = [folderNote, intentNote].filter((part) => part !== "").join("\n\n");
     // The note is not put into what you typed: it is left for the gate, which hands it to Pi as a context
     // message when the run starts (`prompt-context.ts`). The prompt goes to Pi exactly as written. A note
     // is always written, "" when there is nothing to say, so no older one can be handed over by mistake.
@@ -811,6 +820,7 @@ export class AgentHost {
     const pi = this.pi;
     this.pi = null;
     this.awaitingRun = false;
+    this.forgetGiven();
     this.setQueue(this.state.queue, true); // nothing is sent to a new process unasked
     this.generation++; // its exit is expected: do not report it as a crash
     if (pi?.isRunning) this.letGo(pi);
@@ -876,6 +886,9 @@ export class AgentHost {
           for (const wake of this.gateWaiters.splice(0)) wake();
         } else if (request.statusKey === MODEL_CHANGED_STATUS) {
           void this.refreshSession(pi).catch(() => { /* Best effort; next session refresh also updates the picker. */ });
+        } else if (request.statusKey === INTENT_STATUS_KEY) {
+          const call = decodeIntentCall(request.statusText);
+          if (call) this.options.onIntent?.(call);
         } else if (request.statusKey === JUDGE_STATUS_KEY) {
           const judge = decodeJudge(request.statusText);
           if (judge !== undefined) {
@@ -940,15 +953,20 @@ export class AgentHost {
   private onExit(info: PiExitInfo): void {
     this.pi = null;
     this.awaitingRun = false;
-    this.withPi = [];
-    this.piHolds = 0;
-    for (const message of this.state.queue) if (message.sent) this.markSent(message.id, false); // it died before taking them in
+    this.forgetGiven();
     this.setQueue(this.state.queue, true);
     const how = info.spawnError ?? (info.signal ? `killed by ${info.signal}` : `exited with code ${info.code}`);
     this.dispatch({
       type: "agent_status",
       status: { phase: "crashed", code: info.code, signal: info.signal, detail: `Pi ${how}`, stderrTail: info.stderrTail },
     });
+  }
+
+  /** This Pi is gone, and with it the messages it was given and had not taken in: they wait here again. */
+  private forgetGiven(): void {
+    this.withPi = [];
+    this.piHolds = 0;
+    for (const message of this.state.queue) if (message.sent) this.markSent(message.id, false);
   }
 
   /** The only place state changes. Reduce, number, broadcast. */

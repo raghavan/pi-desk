@@ -11,7 +11,7 @@
  * No Electron imports: ordinary Node code, tested directly.
  */
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 
 export type Step = "packages" | "ui";
@@ -38,10 +38,15 @@ export function newest(path: string): number {
   return latest;
 }
 
+/** A worktree has the main checkout's packages, linked in. Installing there would change them under the app that runs from it. */
+function sharesPackages(root: string): boolean {
+  return lstatSync(join(root, "node_modules"), { throwIfNoEntry: false })?.isSymbolicLink() === true;
+}
+
 /** What is out of date in `root`, in the order it must be done. */
 export function staleSteps(root: string): Step[] {
   const steps: Step[] = [];
-  if (newest(join(root, "package-lock.json")) > newest(join(root, ...INSTALLED))) steps.push("packages");
+  if (!sharesPackages(root) && newest(join(root, "package-lock.json")) > newest(join(root, ...INSTALLED))) steps.push("packages");
   const built = newest(join(root, ...BUILT));
   if (built === 0 || Math.max(...UI_INPUTS.map((input) => newest(join(root, input)))) > built) steps.push("ui");
   return steps;

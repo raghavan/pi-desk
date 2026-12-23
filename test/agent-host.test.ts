@@ -489,6 +489,15 @@ describe("AgentHost", () => {
       expect(waiting(host)).toEqual(["urgent"]);
       expect(host.getState().queuePaused).toBe(true);
     });
+
+    it("keeps it, waiting, when Pi is restarted before taking it in", async () => {
+      const { host } = await running(steerable());
+      host.enqueue("urgent");
+      await host.sendQueuedNow(host.getState().queue[0]!.id);
+      await host.restart();
+      expect(waiting(host)).toEqual(["urgent"]);
+      expect(host.getState().queuePaused).toBe(true);
+    });
   });
 
   describe("permission gate", () => {

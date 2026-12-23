@@ -26,11 +26,13 @@ import type { GateDecision, PermissionAsk, PermissionChoice } from "../shared/pe
 import { registerBash } from "./bash-tool.ts";
 import type { BashPlan } from "./bash-tool.ts";
 import { FOLDERS_FILE_ENV, readFolderList } from "./folder-list.ts";
+import { registerIntentTool } from "./intent-tool.ts";
 import { KB_ROOT_ENV, registerKbTools } from "./kb-tools.ts";
 import { WEB_SEARCH_KEYS_ENV, registerWebSearch } from "./web-search.ts";
 import type { FolderList } from "./folder-list.ts";
 import { findJudge, fits, judgeName, lastRequest } from "./judge.ts";
 import type { JudgeInput, JudgeModel, JudgeRegistry } from "./judge.ts";
+import { registerOwnChecks } from "./own-checks.ts";
 import { PERMISSIONS_FILE_ENV, THREAD_ENV, readPermissionSettings } from "./permission-settings.ts";
 import type { PermissionSettings } from "./permission-settings.ts";
 import { evaluate } from "./policy.ts";
@@ -98,6 +100,12 @@ function ownPlaces(): { kbRoot?: string; serverPort?: number; keyFiles?: string[
   // The secrets file `web_search` reads its key from holds other keys too: a command without logins does not read it.
   const keys = process.env[WEB_SEARCH_KEYS_ENV];
   return { ...(kbRoot !== undefined && kbRoot !== "" ? { kbRoot } : {}), ...(Number.isInteger(port) && port > 0 ? { serverPort: port } : {}), ...(keys !== undefined && keys !== "" ? { keyFiles: [keys] } : {}) };
+}
+
+/** Pi Desk's settings folder, where the server said it is. */
+function ownSealed(): string[] {
+  const file = process.env[PERMISSIONS_FILE_ENV];
+  return file ? [dirname(file)] : [];
 }
 
 const DENIED = "The user denied permission for this call. Do not retry it or try to reach the same result another way. Tell the user what you wanted to do and ask how to proceed.";
@@ -298,6 +306,8 @@ export default function permissionGate(pi: ExtensionAPI): void {
   // Searching the web with Brave, when the server named the secrets file that holds the key.
   const webKeys = process.env[WEB_SEARCH_KEYS_ENV];
   if (webKeys !== undefined && webKeys !== "") registerWebSearch(pi, webKeys);
+  // Keeping the thread's intent current; it only reports to Pi Desk.
+  registerIntentTool(pi);
   if (process.env[THREAD_TOOLS_ENV] === "1") registerThreadTools(pi);
   const gate = createGate({ onBash: bash.plan });
   pi.on("tool_call", (event, ctx) => gate(event, ctx));
@@ -306,6 +316,8 @@ export default function permissionGate(pi: ExtensionAPI): void {
   registerModelFallback(pi);
   // A prompt that changed code is sent back once to run the project's check before it answers.
   registerVerifyGate(pi);
+  // Then your own checks look at the files it changed. They may write nowhere Pi Desk or your logins are.
+  registerOwnChecks(pi, { profileFor: (cwd) => sandboxProfile({ sealed: ownSealed(), writable: [cwd], ...ownPlaces() }) });
   // Proof of life for the app, sent only after the handler above is registered.
   // Only in RPC mode, where Pi Desk reads it; anywhere else it would be a stray line in a status bar.
   pi.on("session_start", async (_event, ctx) => {

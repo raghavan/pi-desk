@@ -131,6 +131,8 @@ if (single) {
       sealedFolders: spec.sealedFolders,
       onFolders: spec.onFolders,
       memory: spec.memory,
+      intentNote: spec.intentNote,
+      onIntent: spec.onIntent,
       permissionsFile,
       // A thread resumes its own session and nothing else: never "the folder's last one", which may be another thread's.
       launch: (resumeSessionFile) => {
