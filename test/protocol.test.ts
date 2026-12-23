@@ -25,6 +25,8 @@ describe("parseClientMsg", () => {
   it("accepts the queue's three intents, with the same limits as a prompt", () => {
     expect(parseClientMsg('{"kind":"queue_prompt","reqId":"c1","text":"later"}')).toEqual({ kind: "queue_prompt", reqId: "c1", text: "later" });
     expect(parseClientMsg('{"kind":"unqueue_prompt","reqId":"c2","id":"q1"}')).toEqual({ kind: "unqueue_prompt", reqId: "c2", id: "q1" });
+    expect(parseClientMsg('{"kind":"send_queued_now","reqId":"c2","id":"q1"}')).toEqual({ kind: "send_queued_now", reqId: "c2", id: "q1" });
+    expect(parseClientMsg('{"kind":"send_queued_now","reqId":"c2"}')).toBeNull();
     expect(parseClientMsg('{"kind":"resume_queue","reqId":"c3"}')).toEqual({ kind: "resume_queue", reqId: "c3" });
     expect(parseClientMsg('{"kind":"queue_prompt","reqId":"c1","text":"  "}')).toBeNull();
     expect(parseClientMsg('{"kind":"unqueue_prompt","reqId":"c2"}')).toBeNull();

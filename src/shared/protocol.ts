@@ -8,8 +8,6 @@
  * Browser → server is a small set of intents. Each carries a `reqId` and gets
  * exactly one `result` back, so the UI can show a failure next to its cause.
  */
-import { parseIntentAction } from "./intent.ts";
-import type { IntentAction } from "./intent.ts";
 import { MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, isKbProject, isKbTopic } from "./hub.ts";
 import type { FolderAccess, HubState, MemoryChoice, NewThreadFolder } from "./hub.ts";
 import { MAX_IMAGES_PER_PROMPT, isBlobId } from "./images.ts";
@@ -20,7 +18,7 @@ import type { Query } from "./queries.ts";
 import type { AppAction, AppState } from "./state/app-state.ts";
 import { isRecord } from "./is-record.ts";
 
-export const PROTOCOL_VERSION = 14;
+export const PROTOCOL_VERSION = 15;
 
 export type ServerMsg =
   | { kind: "snapshot"; protocol: number; seq: number; state: AppState }
@@ -49,6 +47,8 @@ export type ClientMsg =
   /** Take one message out of the queue. */
   | { kind: "unqueue_prompt"; reqId: string; id: string }
   /** Send the next queued message now, after the queue stopped (Pi must be idle). */
+  /** Give a waiting message to Pi now, in the middle of its run. */
+  | { kind: "send_queued_now"; reqId: string; id: string }
   | { kind: "resume_queue"; reqId: string }
   | { kind: "restart_agent"; reqId: string }
   /** The user's answer to an open question from the permission gate. */
@@ -83,8 +83,6 @@ export type ClientMsg =
   | { kind: "restore_thread"; reqId: string; threadId: string }
   /** Make a thread that begins as a copy of this one's conversation, and show it. */
   | { kind: "branch_thread"; reqId: string; threadId: string }
-  /** Something done in the intent panel of a thread: edit it, keep or undo Pi's change, answer Pi's question, split off a detour. */
-  | { kind: "intent_action"; reqId: string; threadId: string; intent: IntentAction }
   /** Take a thread out of the review queue: you have seen what Pi did. */
   | { kind: "mark_reviewed"; reqId: string; threadId: string }
   /** May Pi change files in an added folder of the thread shown, or only read them? */
@@ -137,6 +135,10 @@ export function parseClientMsg(raw: string): ClientMsg | null {
       const id = shortString(value["id"], 40);
       return id === null ? null : { kind: "unqueue_prompt", reqId, id };
     }
+    case "send_queued_now": {
+      const id = shortString(value["id"], 40);
+      return id === null ? null : { kind: "send_queued_now", reqId, id };
+    }
     case "resume_queue":
       return { kind: "resume_queue", reqId };
     case "prompt":
@@ -183,11 +185,6 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     case "mark_reviewed": {
       const threadId = idString(value["threadId"]);
       return threadId === null ? null : { kind: value["kind"], reqId, threadId };
-    }
-    case "intent_action": {
-      const threadId = idString(value["threadId"]);
-      const intent = parseIntentAction(value["intent"]);
-      return threadId === null || intent === null ? null : { kind: "intent_action", reqId, threadId, intent };
     }
     case "rename_thread": {
       const threadId = idString(value["threadId"]);

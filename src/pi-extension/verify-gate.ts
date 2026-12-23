@@ -1,4 +1,5 @@
 import type { AgentBeforeSettleEvent, AgentBeforeSettleEventResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isCheckCommand, isCodeFile } from "../shared/checks.ts";
 
 /**
  * Verify gate: a prompt that changed code does not end before a check ran.
@@ -15,25 +16,6 @@ import type { AgentBeforeSettleEvent, AgentBeforeSettleEventResult, ExtensionAPI
 
 export const VERIFY_MESSAGE = "pi-desk:verify-gate";
 export const MAX_NUDGES = 2;
-
-/** Files whose change can break a build or a test. Docs and data are left alone. */
-const CODE_EXT = /\.(py|ts|tsx|js|jsx|mjs|cjs|sh|swift|go|rs|java|kt|rb|c|h|cc|cpp|hpp|sql|vue|svelte)$/i;
-
-/** Commands that check code. The same list the session miner (`pi-session-miner/mine.py`) counts, plus a few runners. */
-const CHECK = new RegExp(
-  String.raw`\b(pytest|vitest|jest|mocha|playwright|(npm|pnpm|yarn|bun)\s+(run\s+)?(test|build|lint|typecheck|check|verify)\b|` +
-    String.raw`npx\s+(tsc|vitest|eslint|playwright|jest)|tsc\b|cargo\s+(test|build|check)|go\s+(test|build|vet)|make\b|` +
-    String.raw`swift\s+(build|test)|xcodebuild|ruff|mypy|pyright|eslint|biome|no-mistakes|unittest|python3?\s+\S*test\S*\.py|(node|bun|deno\s+run|tsx)\s+\S*test\S*\.[cm]?[jt]s\b|` +
-    String.raw`node\s+--test|deno\s+(test|check|lint)|mvn\s+\S*(test|verify|compile)|gradlew?\s+\S*(test|build|check)|shellcheck|bash\s+-n)`,
-);
-
-export function isCodeFile(path: unknown): boolean {
-  return typeof path === "string" && CODE_EXT.test(path);
-}
-
-export function isCheckCommand(command: unknown): boolean {
-  return typeof command === "string" && CHECK.test(command);
-}
 
 export function nudgeText(files: string[]): string {
   const shown = files.slice(0, 5).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");

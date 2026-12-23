@@ -214,8 +214,8 @@ describe("permission gate", () => {
       on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(name, handler),
       registerTool: (tool: { name: string }) => tools.push(tool.name),
     } as never);
-    // `bash` is replaced by Pi Desk's own, which runs a call only as the gate said to; `set_intent` keeps the thread's intent.
-    expect(tools).toEqual(["bash", "set_intent"]);
+    // `bash` is replaced by Pi Desk's own, which runs a call only as the gate said to.
+    expect(tools).toEqual(["bash"]);
     expect([...handlers.keys()].sort()).toEqual(["agent_before_settle", "before_agent_start", "session_start", "tool_call", "tool_result"]);
     const statuses: unknown[] = [];
     await handlers.get("session_start")!({}, { mode: "rpc", ui: { setStatus: (...args: unknown[]) => statuses.push(args) } });
@@ -271,8 +271,8 @@ describe("how Pi is launched", () => {
   const valueOf = (flag: string) => launch.args[launch.args.indexOf(flag) + 1];
 
   it("adds the tools the policy knows to Pi's defaults, leaving tools of extensions and MCP servers on", () => {
-    expect(valueOf("--tools")).toBe([...ALLOWED_TOOLS, "set_intent"].map((tool) => `+${tool}`).join(","));
-    expect(valueOf("--tools")).toBe("+read,+ls,+grep,+find,+write,+edit,+bash,+set_intent");
+    expect(valueOf("--tools")).toBe(ALLOWED_TOOLS.map((tool) => `+${tool}`).join(","));
+    expect(valueOf("--tools")).toBe("+read,+ls,+grep,+find,+write,+edit,+bash");
     expect(launch.args).not.toContain("--no-mcp");
   });
 

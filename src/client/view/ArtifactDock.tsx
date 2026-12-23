@@ -6,11 +6,9 @@ import { freshArtifacts, leadVideo, rememberOpened, spaceGoesToVideo } from "../
 import type { OpenedArtifacts } from "../view-model/hub.ts";
 import { ArtifactBody, ArtifactsByContent, kbUrl } from "./Artifacts.tsx";
 import { Explainer } from "./Explainer.tsx";
-import { IntentHeader } from "./IntentHeader.tsx";
 import { PlacedVideo } from "./PlacedVideo.tsx";
 import { getPref, setPref } from "../net/prefs.ts";
 import { keptDockWidth } from "../view-model/video-place.ts";
-import { needsYou } from "../../shared/intent.ts";
 
 /** The narrowest it is dragged to, and about what the stylesheet gives it (30rem) until it is dragged. */
 const MIN_WIDTH = 280;
@@ -25,10 +23,7 @@ export interface ArtifactDockProps {
   signal: string;
   /** Changes when the user asks for the panel (⌘J): shown if hidden, hidden if shown. */
   toggleSignal: number;
-  /** Your messages in the thread so far (the intent's rules count in them). */
-  turn: number;
-  /** `asks`: the intent asks for you, which the header marks since the panel does not open for it. */
-  onStatus: (status: { open: boolean; count: number; fresh: number; asks: boolean }) => void;
+  onStatus: (status: { open: boolean; count: number; fresh: number }) => void;
   /** Whether you left the panel open: the window's choice, so another thread opens with the panel as you left it. */
   startOpen?: boolean;
   /** You opened or closed the panel (⌘J, the header's icon, ×). */
@@ -48,15 +43,13 @@ export interface ArtifactDockProps {
  *
  * It is a column beside the conversation, and its left edge can be dragged.
  * It starts closed and never opens by itself: open it from the header's artifacts icon or ⌘J,
- * close it with × or ⌘J. Open, it stays open when you change threads, until you close it. A new artifact, or an intent that asks for you, puts a dot on that icon instead.
+ * close it with × or ⌘J. Open, it stays open when you change threads, until you close it. A new artifact puts a dot on that icon instead.
  * A new artifact is marked as new in the list and does not replace what is open, so a video that is
  * playing keeps playing; a new video, explainer or not, shows in its place at the top of the list.
  * What you open stays open in its thread: go to another thread and back, and it is open again (until the app quits),
  * and a video you stopped in the middle is at the same place (`PlacedVideo`). The width you drag it to is the same in every thread.
- *
- * At the top is the thread's intent (`IntentHeader`).
  */
-export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, onStatus, startOpen = false, onOpenChange, openedByThread }: ArtifactDockProps) {
+export function ArtifactDock({ thread, connection, signal, toggleSignal, onStatus, startOpen = false, onOpenChange, openedByThread }: ArtifactDockProps) {
   const [artifacts, setArtifacts] = useState<ArtifactInfo[] | null>(null);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   /** The artifact opened in the panel, by its `rel`; null is the list. */
@@ -130,11 +123,11 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
     if (asked.current === toggleSignal) return;
     asked.current = toggleSignal;
     // The same test as the one that draws the panel (below): a panel that is on screen is hidden by the first press, not the second.
-    const visible = shown === "open" && ((artifacts?.length ?? 0) > 0 || wanted || needsYou(thread.intent) !== null || (thread.intent?.text ?? "") !== "");
+    const visible = shown === "open" && ((artifacts?.length ?? 0) > 0 || wanted);
     setWanted(!visible);
     setShown(visible ? "hidden" : "open");
     onOpenChange?.(!visible);
-  }, [toggleSignal, shown, artifacts, wanted, thread.intent, onOpenChange]);
+  }, [toggleSignal, shown, artifacts, wanted, onOpenChange]);
 
   const pick = (rel: string) => {
     setOpened(rel);
@@ -166,15 +159,10 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
   const current = opened === null ? undefined : list.find((artifact) => artifact.rel === opened);
   const now = Date.now();
 
-  // The intent asks for you (Pi changed it, suggests a change, or has a question): the header's icon says so.
-  const asks = needsYou(thread.intent);
-
-  // An intent is something to show too, so a thread that has one has the panel unless you closed it.
-  const hasIntent = thread.intent !== undefined && thread.intent.text !== "";
-  const visible = shown === "open" && (list.length > 0 || wanted || asks !== null || hasIntent);
+  const visible = shown === "open" && (list.length > 0 || wanted);
   useEffect(() => {
-    onStatus({ open: visible, count: list.length, fresh: fresh.size, asks: asks !== null });
-  }, [onStatus, visible, list.length, fresh.size, asks]);
+    onStatus({ open: visible, count: list.length, fresh: fresh.size });
+  }, [onStatus, visible, list.length, fresh.size]);
 
   // Space plays or pauses the panel's video: the one playing, else the first shown. Not while a dialog is open,
   // and not where space already means something (typing, a button, a focused video).
@@ -246,7 +234,6 @@ export function ArtifactDock({ thread, connection, signal, toggleSignal, turn, o
           ×
         </button>
       </div>
-      <IntentHeader thread={thread} connection={connection} turn={turn} artifacts={list.length} />
       {artifacts === null ? null : list.length === 0 ? (
         // Only once the list has come: until then (a thread just opened) the panel does not say it is empty.
         <p className="dock-empty">

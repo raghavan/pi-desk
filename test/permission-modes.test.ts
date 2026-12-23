@@ -422,6 +422,17 @@ describe.skipIf(!sandboxAvailable())("bash, run as the gate planned", () => {
     await expect(execute(first.id, { command: "echo twice" }, undefined, undefined, ctx)).rejects.toThrow("did not see this call");
   });
 
+  it("a check in a pipe fails when the check does, whatever the pipe ends in, and any other command is left as it is", async () => {
+    writeFileSync(join(project, "failing-test.sh"), "echo 1 failed; exit 3\n");
+    for (const profile of [null, without()]) {
+      // `bash -n` counts as a check; the file is not valid shell.
+      writeFileSync(join(project, "broken.sh"), "if then\n");
+      expect((await bash("bash -n broken.sh 2>&1 | tail -5", profile)).failed).toBe(true);
+      expect((await bash("bash -n failing-test.sh 2>&1 | tail -5", profile)).failed).toBe(false);
+      expect((await bash("bash failing-test.sh | tail -5", profile)).failed).toBe(false);
+    }
+  });
+
   it("without logins, still works: files, pipes, quotes, the network on this machine, the rest of the home folder", async () => {
     const port = (server.address() as AddressInfo).port;
     const result = await bash(`echo 'it'"'"'s local' > made.txt && cat made.txt | tr a-z A-Z && curl -s -m 5 http://127.0.0.1:${port}/ && cat ${JSON.stringify(join(home, "notes.txt"))}`, without());

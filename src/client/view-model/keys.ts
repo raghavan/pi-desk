@@ -13,7 +13,7 @@
  * Where the key was pressed.
  *  - `page`: nothing that takes text (the body, a button, the conversation).
  *  - `composer` / `empty-composer`: the message box, with or without something written in it.
- *  - `field`: any other place text is typed or chosen (a rename box, the intent editor, a filter, a select).
+ *  - `field`: any other place text is typed or chosen (a rename box, a filter, a select).
  *  - `code-editor`: the reader's editor, including its own find box.
  */
 export type KeyPlace = "page" | "composer" | "empty-composer" | "field" | "code-editor";

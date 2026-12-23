@@ -331,6 +331,166 @@ describe("AgentHost", () => {
     });
   });
 
+  describe("send now", () => {
+    /** A Pi that keeps what it is steered with, as the real one does, until `take` or `clear_queue`. */
+    const steerable = (more: (c: Command, child: FakeChild) => boolean = () => false) => {
+      const held: string[] = [];
+      const changed = (child: FakeChild) => child.emitRecord({ type: "queue_update", steering: [...held], followUp: [] });
+      const made = makeHost((child) => {
+        healthy(child);
+        const usual = child.onCommand!;
+        child.onCommand = (c: Command) => {
+          if (more(c, child)) return;
+          if (c.type === "steer") {
+            held.push(String(c["message"]));
+            changed(child);
+            child.ok(c, { disposition: "queued" });
+          } else if (c.type === "clear_queue") {
+            const steering = held.splice(0);
+            changed(child);
+            child.ok(c, { steering, followUp: [] });
+          } else usual(c);
+        };
+      });
+      const take = () => {
+        const text = held.shift()!;
+        changed(made.children[0]!);
+        made.children[0]!.emitRecord({ type: "message_start", message: userMessage(text, 1500) });
+      };
+      return { ...made, held, take };
+    };
+    const running = async (made: ReturnType<typeof steerable>) => {
+      await made.host.start();
+      await made.host.prompt("first");
+      await until(() => made.host.getState().run.phase === "running");
+      return made;
+    };
+    const sent = (child: FakeChild, type: string) => child.received.filter((c) => c.type === type).map((c) => c["message"]);
+    const waiting = (host: AgentHost) => host.getState().queue.map((m) => `${m.text}${m.sent ? " (sent)" : ""}`);
+    const settle = (child: FakeChild, extra: Record<string, unknown> = {}) => {
+      child.emitRecord({ type: "message_end", message: assistantMessage("Hello", extra) });
+      child.emitRecord({ type: "agent_settled", aborted: false });
+    };
+
+    it("gives one message to Pi in its run, shows it until Pi takes it in, and never sends it again", async () => {
+      const { host, children, take } = await running(steerable());
+      const client = replica(host);
+      host.enqueue("later");
+      host.enqueue("urgent");
+      await host.sendQueuedNow(host.getState().queue[1]!.id);
+      await flush();
+      expect(sent(children[0]!, "steer")).toEqual(["urgent"]);
+      expect(waiting(host)).toEqual(["later", "urgent (sent)"]);
+      // It is Pi's now: not taken out, not sent twice.
+      const id = host.getState().queue[1]!.id;
+      expect(() => host.unqueue(id)).toThrow(HostError);
+      await expect(host.sendQueuedNow(id)).rejects.toThrow(HostError);
+
+      take();
+      await flush();
+      expect(waiting(host)).toEqual(["later"]);
+      expect(host.getState().timeline.filter((item) => item.kind === "user").map((item) => item.kind === "user" && item.text)).toEqual(["first", "urgent"]);
+      settle(children[0]!);
+      await until(() => sent(children[0]!, "prompt").length === 2);
+      expect(sent(children[0]!, "prompt")).toEqual(["first", "later"]);
+      expect(client.state()).toEqual(host.getState());
+    });
+
+    it("tells apart two messages with the same words", async () => {
+      const { host, take } = await running(steerable());
+      host.enqueue("go on");
+      host.enqueue("go on");
+      for (const { id } of host.getState().queue) await host.sendQueuedNow(id);
+      const second = host.getState().queue[1]!.id;
+      take();
+      await flush();
+      expect(host.getState().queue.map((m) => m.id)).toEqual([second]);
+    });
+
+    it("sends the images along", async () => {
+      const { host, children } = await running(steerable());
+      const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+      const { ref } = host.blobs.put(png)!;
+      host.enqueue("look", [ref]);
+      await host.sendQueuedNow(host.getState().queue[0]!.id);
+      expect(children[0]!.received.find((c) => c.type === "steer")!["images"]).toEqual([{ type: "image", data: png.toString("base64"), mimeType: "image/png" }]);
+    });
+
+    it("puts it back in its place when Pi refuses", async () => {
+      const { host } = await running(steerable((c, child) => c.type === "steer" && (child.fail(c, "no"), true)));
+      host.enqueue("a");
+      host.enqueue("b");
+      await expect(host.sendQueuedNow(host.getState().queue[0]!.id)).rejects.toThrow("no");
+      expect(waiting(host)).toEqual(["a", "b"]);
+    });
+
+    it("takes it back from Pi on Stop, so it does not go along with a later prompt", async () => {
+      const { host, children, held } = await running(steerable());
+      host.enqueue("urgent");
+      await host.sendQueuedNow(host.getState().queue[0]!.id);
+      await host.abort();
+      await flush();
+      expect(held).toEqual([]);
+      expect(waiting(host)).toEqual(["urgent"]);
+      expect(host.getState().queuePaused).toBe(true);
+      expect(sent(children[0]!, "prompt")).toEqual(["first"]);
+    });
+
+    it("takes it back when the run fails, and sends it as a prompt when the run ended before Pi took it", async () => {
+      const failed = await running(steerable());
+      failed.host.enqueue("urgent");
+      await failed.host.sendQueuedNow(failed.host.getState().queue[0]!.id);
+      settle(failed.children[0]!, { stopReason: "error", errorMessage: "no credit" });
+      await until(() => failed.host.getState().queuePaused);
+      expect(waiting(failed.host)).toEqual(["urgent"]);
+      expect(failed.held).toEqual([]);
+
+      const ended = await running(steerable());
+      ended.host.enqueue("urgent");
+      await ended.host.sendQueuedNow(ended.host.getState().queue[0]!.id);
+      settle(ended.children[0]!);
+      await until(() => sent(ended.children[0]!, "prompt").length === 2);
+      expect(sent(ended.children[0]!, "prompt")).toEqual(["first", "urgent"]);
+      expect(ended.held).toEqual([]);
+      expect(waiting(ended.host)).toEqual([]);
+    });
+
+    it("does not lose it when the run ends while it is on its way", async () => {
+      let answer: (() => void) | undefined;
+      const made = await running(
+        steerable((c, child) => {
+          if (c.type !== "steer" || answer) return false;
+          answer = () => {
+            made.held.push(String(c["message"]));
+            child.emitRecord({ type: "queue_update", steering: [...made.held], followUp: [] });
+            child.ok(c, { disposition: "queued" });
+          };
+          return true;
+        }),
+      );
+      made.host.enqueue("urgent");
+      const sending = made.host.sendQueuedNow(made.host.getState().queue[0]!.id);
+      await flush();
+      settle(made.children[0]!);
+      await until(() => made.host.getState().run.phase === "idle");
+      answer!();
+      await sending;
+      await until(() => sent(made.children[0]!, "prompt").length === 2);
+      expect(sent(made.children[0]!, "prompt")).toEqual(["first", "urgent"]);
+      expect(made.held).toEqual([]);
+    });
+
+    it("keeps it, waiting, when Pi dies before taking it in", async () => {
+      const { host, children } = await running(steerable());
+      host.enqueue("urgent");
+      await host.sendQueuedNow(host.getState().queue[0]!.id);
+      children[0]!.exit(1, null);
+      await until(() => host.getState().agent.phase === "crashed");
+      expect(waiting(host)).toEqual(["urgent"]);
+      expect(host.getState().queuePaused).toBe(true);
+    });
+  });
+
   describe("permission gate", () => {
     const ask = (id: string, payload: Record<string, unknown>) => ({
       type: "extension_ui_request",

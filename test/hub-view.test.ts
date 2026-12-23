@@ -186,7 +186,7 @@ describe("the artifacts panel: open across threads", () => {
   // Each thread gets a new panel (the conversation's window is keyed by thread). Left open, it must open open.
   const render = (startOpen: boolean | undefined) =>
     renderToStaticMarkup(
-      createElement(ArtifactDock, { thread: thread("t2", "a"), connection: {} as Connection, signal: "", toggleSignal: 0, turn: 0, onStatus: () => undefined, ...(startOpen === undefined ? {} : { startOpen }) }),
+      createElement(ArtifactDock, { thread: thread("t2", "a"), connection: {} as Connection, signal: "", toggleSignal: 0, onStatus: () => undefined, ...(startOpen === undefined ? {} : { startOpen }) }),
     );
 
   it("opens a thread with the panel open when you left it open, even with nothing saved yet", () => {

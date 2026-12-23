@@ -13,8 +13,6 @@
  */
 import { BlobStore } from "./blob-store.ts";
 import { MODEL_CHANGED_STATUS } from "../shared/model-fallback.ts";
-import { INTENT_STATUS_KEY, decodeIntentCall } from "../shared/intent.ts";
-import type { IntentCall } from "../shared/intent.ts";
 import { decodeThreadToolRequest } from "../shared/thread-tool-wire.ts";
 import type { ThreadToolRequest } from "../shared/thread-tool-wire.ts";
 import { DECISION_STATUS_KEY, DEFAULT_CHOICES, GATE_READY, GATE_STATUS_KEY, JUDGE_STATUS_KEY, decodeAsk, decodeDecision, decodeJudge } from "../shared/permission-wire.ts";
@@ -94,10 +92,6 @@ export interface AgentHostOptions {
   threadKey?: string;
   /** Can commands be run without the user's logins on this machine? Default: whether macOS's sandbox is there. */
   canSandbox?: boolean;
-  /** What Pi is told about the thread's intent, asked before each prompt (`formatIntentNote`). Default: nothing. */
-  intentNote?: () => string;
-  /** Pi called `set_intent` (see `intent-tool.ts`). */
-  onIntent?: (call: IntentCall) => void;
 }
 
 /** How much of a session's first message is sent to the browser as a reminder of what it was about. */
@@ -143,6 +137,11 @@ export class AgentHost {
   private foldersSession: string | null = null;
   /** For the ids of queued messages. */
   private nextQueued = 1;
+  /** Ids of the queued messages Pi was given with "Send now" and has not taken in, oldest first. */
+  private withPi: string[] = [];
+  /** How many given messages Pi last said it holds. */
+  private piHolds = 0;
+  private takingBack = false;
   /** A prompt is on its way to Pi and its run has not started yet: Pi is not idle, whatever `run` says. */
   private awaitingRun = false;
 
@@ -314,11 +313,7 @@ export class AgentHost {
   /** `imageRefs` name images already in the blob store (uploaded by the page). */
   async prompt(text: string, imageRefs: readonly string[] = []): Promise<void> {
     const pi = this.readyPi();
-    const images = imageRefs.map((ref) => {
-      const image = this.blobs.get(ref);
-      if (!image) throw new HostError("An attached image is no longer available. Attach it again.");
-      return { type: "image" as const, data: image.bytes.toString("base64"), mimeType: image.mimeType };
-    });
+    const images = this.imagesFor(imageRefs);
     // Pi cannot see the list of added folders. When it has changed since Pi was last told, it is told with this prompt.
     const folders = JSON.stringify(this.state.folders);
     const tell = folders !== this.foldersTold && !(this.state.folders.length === 0 && this.foldersTold === "");
@@ -327,10 +322,7 @@ export class AgentHost {
     const memoryKey = memory.work === undefined && memory.notes === undefined ? "" : JSON.stringify([memory.work ?? null, memory.notes ?? null]);
     const tellMemory = memoryKey !== this.memoryTold; // also when it had one and has none now
     const memoryNote = tellMemory ? formatMemoryNote(memory, "", true) : "";
-    const folderNote = tell ? formatFolderNote(this.state.folders, memoryNote) : memoryNote;
-    // And what the thread is for, with every prompt: Pi keeps it current (`shared/intent.ts`).
-    const intentNote = this.options.intentNote?.() ?? "";
-    const note = [folderNote, intentNote].filter((part) => part !== "").join("\n\n");
+    const note = tell ? formatFolderNote(this.state.folders, memoryNote) : memoryNote;
     // The note is not put into what you typed: it is left for the gate, which hands it to Pi as a context
     // message when the run starts (`prompt-context.ts`). The prompt goes to Pi exactly as written. A note
     // is always written, "" when there is nothing to say, so no older one can be handed over by mistake.
@@ -357,6 +349,15 @@ export class AgentHost {
     if (!canTell || !started) return;
     if (tell) this.foldersTold = folders;
     if (tellMemory) this.memoryTold = memoryKey;
+  }
+
+  /** Images as Pi takes them, from the blob store. */
+  private imagesFor(imageRefs: readonly string[]) {
+    return imageRefs.map((ref) => {
+      const image = this.blobs.get(ref);
+      if (!image) throw new HostError("An attached image is no longer available. Attach it again.");
+      return { type: "image" as const, data: image.bytes.toString("base64"), mimeType: image.mimeType };
+    });
   }
 
   // ---- the queue: messages written while Pi works -----------------------------
@@ -391,11 +392,73 @@ export class AgentHost {
   }
 
   unqueue(id: string): void {
-    if (!this.state.queue.some((m) => m.id === id)) throw new HostError("That message is no longer waiting: Pi has taken it.");
+    if (!this.state.queue.some((m) => m.id === id && !m.sent)) throw new HostError("That message is no longer waiting: Pi has taken it.");
     this.setQueue(
       this.state.queue.filter((m) => m.id !== id),
       this.state.queuePaused,
     );
+  }
+
+  /**
+   * Give a waiting message to Pi in the middle of its run (Pi's "steer"). Pi takes it in when the step it is on
+   * ends: the tools it has started finish first. Until then it stays in the list, marked, so it is never out of sight.
+   */
+  async sendQueuedNow(id: string): Promise<void> {
+    const pi = this.readyPi();
+    const message = this.state.queue.find((m) => m.id === id);
+    if (!message || message.sent) throw new HostError("That message is no longer waiting: Pi has taken it.");
+    if (!this.awaitingRun && this.state.run.phase === "idle") {
+      // The run ended a moment ago: it is an ordinary prompt, ahead of the others.
+      this.setQueue([message, ...this.state.queue.filter((m) => m.id !== id)], false);
+      return this.sendNextQueued();
+    }
+    const images = this.imagesFor(message.images?.map((image) => image.ref) ?? []);
+    this.markSent(id, true);
+    try {
+      const answer: { disposition?: string } | undefined = await pi.request({ type: "steer", message: message.text, ...(images.length > 0 ? { images } : {}) });
+      if (answer?.disposition === "handled") return this.setQueue(this.state.queue.filter((m) => m.id !== id), this.state.queuePaused); // an extension took it
+      this.withPi.push(id);
+      this.dropTaken(this.piHolds);
+      // The run ended while this was on its way: nothing would take it in any more.
+      if (this.state.run.phase === "idle" && !this.awaitingRun) {
+        await this.takeBack(pi);
+        this.sendNextQueued(); // not while the queue is stopped
+      }
+    } catch (err) {
+      this.markSent(id, false);
+      throw err;
+    }
+  }
+
+  private markSent(id: string, sent: boolean): void {
+    this.setQueue(
+      this.state.queue.map((m) => {
+        if (m.id !== id) return m;
+        const { sent: _, ...rest } = m;
+        return sent ? { ...rest, sent: true as const } : rest;
+      }),
+      this.state.queuePaused,
+    );
+  }
+
+  /** Pi holds `left` of the messages it was given and has taken the older ones into the conversation. */
+  private dropTaken(left: number): void {
+    const taken = new Set(this.withPi.splice(0, Math.max(0, this.withPi.length - left)));
+    if (taken.size > 0) this.setQueue(this.state.queue.filter((m) => !taken.has(m.id)), this.state.queuePaused);
+  }
+
+  /** Get back what Pi was given and has not taken in: after Stop or a failure it would go along with a later prompt. */
+  private async takeBack(pi: PiProcess): Promise<void> {
+    if (this.withPi.length === 0) return;
+    this.takingBack = true; // Pi reports its list as empty now, which is not "taken into the conversation"
+    try {
+      const { steering } = await pi.request({ type: "clear_queue" });
+      this.dropTaken(steering.length);
+    } finally {
+      this.takingBack = false;
+      this.piHolds = 0;
+      for (const id of this.withPi.splice(0)) this.markSent(id, false);
+    }
   }
 
   /** Go on after the queue stopped: send the next message now. */
@@ -413,10 +476,10 @@ export class AgentHost {
 
   /** Send the oldest queued message, if Pi is idle and nothing is on its way already. */
   private sendNextQueued(): void {
-    const next = this.state.queue[0];
+    const next = this.state.queue.find((m) => !m.sent);
     if (next === undefined || this.awaitingRun || this.state.queuePaused) return;
     if (!this.pi?.isRunning || this.state.agent.phase !== "ready" || this.state.run.phase !== "idle") return;
-    this.setQueue(this.state.queue.slice(1), false);
+    this.setQueue(this.state.queue.filter((m) => m !== next), false);
     this.prompt(next.text, next.images?.map((image) => image.ref) ?? []).catch(
       (err: unknown) => {
         // Not sent: it goes back to the front, and the queue waits for the user.
@@ -429,6 +492,8 @@ export class AgentHost {
   /** A run ended. Pi finished on its own: the next message goes. Stopped, or ended in an error: the queue waits. */
   private afterRun(aborted: boolean): void {
     if (this.state.queue.length === 0) return;
+    // Pi settled with a message it was given still in its hands: that one waits here again, with the others.
+    if (this.withPi.length > 0 && this.pi) return void this.takeBack(this.pi).catch(() => undefined).then(() => this.afterRun(aborted));
     const last = this.state.timeline.findLast((item) => item.kind === "assistant");
     const failed = last?.kind === "assistant" && last.status === "error";
     if (aborted || failed) return this.setQueue(this.state.queue, true);
@@ -443,6 +508,8 @@ export class AgentHost {
     // reports only the latter). Sending "cancelled" first would reach the gate
     // before the abort did, and the card would claim you denied the call.
     // Pi answers `abort` only once the session is idle again.
+    // Before that, what Pi was given with "Send now" and has not taken in: you stopped it, so it waits for you.
+    const back = this.takeBack(pi).catch(() => undefined);
     const aborted = pi.request({ type: "abort" }, { timeoutMs: 60_000 });
     // Then withdraw the questions on our side as well, so nothing can be left
     // waiting if a dialog was opened without the abort signal attached.
@@ -450,7 +517,7 @@ export class AgentHost {
       pi.sendUiResponse({ type: "extension_ui_response", id: open.requestId, cancelled: true });
       this.dispatch({ type: "permission_closed", requestId: open.requestId });
     }
-    await aborted;
+    await Promise.all([aborted, back]);
   }
 
   // ---- sessions, models, usage ------------------------------------------------
@@ -766,6 +833,10 @@ export class AgentHost {
         // After each model turn and at the end of a run, the figures have moved.
         if (record.event.type === "turn_end" || record.event.type === "agent_settled") void this.refreshUsage();
         if (record.event.type === "agent_start" || record.event.type === "agent_settled") this.awaitingRun = false;
+        if (record.event.type === "queue_update" && !this.takingBack) {
+          this.piHolds = record.event.steering.length;
+          this.dropTaken(this.piHolds);
+        }
         if (record.event.type === "agent_settled") this.afterRun(record.event.aborted);
         return;
       case "unknown":
@@ -805,9 +876,6 @@ export class AgentHost {
           for (const wake of this.gateWaiters.splice(0)) wake();
         } else if (request.statusKey === MODEL_CHANGED_STATUS) {
           void this.refreshSession(pi).catch(() => { /* Best effort; next session refresh also updates the picker. */ });
-        } else if (request.statusKey === INTENT_STATUS_KEY) {
-          const call = decodeIntentCall(request.statusText);
-          if (call) this.options.onIntent?.(call);
         } else if (request.statusKey === JUDGE_STATUS_KEY) {
           const judge = decodeJudge(request.statusText);
           if (judge !== undefined) {
@@ -872,6 +940,9 @@ export class AgentHost {
   private onExit(info: PiExitInfo): void {
     this.pi = null;
     this.awaitingRun = false;
+    this.withPi = [];
+    this.piHolds = 0;
+    for (const message of this.state.queue) if (message.sent) this.markSent(message.id, false); // it died before taking them in
     this.setQueue(this.state.queue, true);
     const how = info.spawnError ?? (info.signal ? `killed by ${info.signal}` : `exited with code ${info.code}`);
     this.dispatch({

@@ -18,6 +18,8 @@ interface ComposerProps {
   /** The queue waits for you (after Stop, or a failure) instead of going on by itself. */
   queuePaused: boolean;
   onUnqueue: (id: string) => void;
+  /** Give a waiting message to Pi in the middle of its run. */
+  onSendNow: (id: string) => void;
   onResumeQueue: () => void;
   busy: boolean;
   stopping: boolean;
@@ -32,13 +34,13 @@ interface ComposerProps {
   imageInput?: boolean | undefined;
   /** The conversation's settings (folders, permissions, model), shown under the box. */
   settings?: ReactNode;
-  /** The review bar of a thread waiting for review, attached to the top of the box. */
+  /** The receipt line (how far the work got, and "Reviewed"), attached to the top of the box. */
   review?: ReactNode;
 }
 
 const carriesFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes("Files") ?? false;
 
-export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onResumeQueue, busy, stopping, onSend, onStop, viewing, attached, onToggleAttached, imageInput, settings, review }: ComposerProps) {
+export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onSendNow, onResumeQueue, busy, stopping, onSend, onStop, viewing, attached, onToggleAttached, imageInput, settings, review }: ComposerProps) {
   const [text, setText] = useState("");
   const [attachments, dispatch] = useReducer(attachReducer, noAttachments);
   const [dropping, setDropping] = useState(false);
@@ -57,7 +59,7 @@ export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onR
   }, [text]);
 
   // Return focus to the box when a run ends, so you can keep typing. Only when the focus is nowhere:
-  // not out of a rename box, the intent editor or a dialog you are in the middle of.
+  // not out of a rename box or a dialog you are in the middle of.
   useEffect(() => {
     if (busy) return;
     const active = document.activeElement;
@@ -171,9 +173,20 @@ export function Composer({ canSend, canQueue, queue, queuePaused, onUnqueue, onR
                     </span>
                     <span className="queued-text">{shown || "(images only)"}</span>
                     {pictures > 0 && <span className="queued-images">{pictures === 1 ? "1 image" : `${pictures} images`}</span>}
-                    <button type="button" className="attachment-remove" aria-label={`Remove queued message ${index + 1}`} onClick={() => onUnqueue(message.id)}>
-                      ×
-                    </button>
+                    {message.sent ? (
+                      <span className="queued-sent">Pi reads it after this step</span>
+                    ) : (
+                      <>
+                        {busy && (
+                          <button type="button" className="queued-now" aria-label={`Send queued message ${index + 1} now`} disabled={stopping} title="Pi reads it as soon as the step it is on ends, and keeps working" onClick={() => onSendNow(message.id)}>
+                            Send now
+                          </button>
+                        )}
+                        <button type="button" className="attachment-remove" aria-label={`Remove queued message ${index + 1}`} onClick={() => onUnqueue(message.id)}>
+                          ×
+                        </button>
+                      </>
+                    )}
                   </li>
                 );
               })}

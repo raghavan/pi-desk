@@ -124,6 +124,11 @@ function git(dir: string, args: readonly string[], timeoutMs = GIT_TIMEOUT_MS, m
   });
 }
 
+/** Ask git something in `dir` (see `runGit` for what it may not do). Null when it failed. */
+export function ask(dir: string, args: readonly string[]): Promise<string | null> {
+  return git(dir, args);
+}
+
 /** The branch checked out in `dir`, or a short commit id when none is; undefined when it is not in a repository. */
 export async function currentBranch(dir: string): Promise<string | undefined> {
   const branch = (await git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]))?.trim();

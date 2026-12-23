@@ -24,8 +24,6 @@ import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from
 import { dirname } from "node:path";
 import { MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, NO_FOLDER_WORKSPACE, isKbProject, isKbTopic } from "../shared/hub.ts";
 import type { FolderAccess } from "../shared/hub.ts";
-import { parseIntent } from "../shared/intent.ts";
-import type { ThreadIntent } from "../shared/intent.ts";
 import { isRecord } from "../shared/is-record.ts";
 
 export interface StoredWorkspace {
@@ -79,8 +77,6 @@ export interface StoredThread {
   reviewedAt?: string;
   /** When a window last showed it. The app reopens on the thread shown last, so a restart or an update puts you back where you were. */
   viewedAt?: string;
-  /** What the conversation is for (see `shared/intent.ts`). */
-  intent?: ThreadIntent;
 }
 
 export interface StoreData {
@@ -234,11 +230,9 @@ function parseThread(value: unknown): StoredThread | null {
     ...(isTime(value["queuedAt"]) ? { queuedAt: value["queuedAt"] } : {}),
     ...(isTime(value["reviewedAt"]) ? { reviewedAt: value["reviewedAt"] } : {}),
     ...(isTime(value["viewedAt"]) ? { viewedAt: value["viewedAt"] } : {}),
-    ...withIntent(parseIntent(value["intent"])),
   };
 }
 
-const withIntent = (intent: ThreadIntent | null) => (intent === null ? {} : { intent });
 
 function trim(data: StoreData): void {
   if (data.threads.length <= MAX_THREADS) return;

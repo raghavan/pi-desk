@@ -32,7 +32,7 @@ import type { ProposalInfo } from "./ProposalDiff.tsx";
 import { QuickOpen } from "./QuickOpen.tsx";
 import { Reader } from "./Reader.tsx";
 import { registerFileLinks } from "../view-model/file-links.ts";
-import { ReviewBar } from "./ReviewBar.tsx";
+import { ReceiptLine, useReceipt } from "./ReceiptLine.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { Timeline } from "./Timeline.tsx";
 
@@ -320,6 +320,8 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
   useEffect(() => {
     if (ready && runPhase === "idle") refreshFiles();
   }, [ready, runPhase, refreshFiles]);
+  // How far the thread's work got. Read again after each run, and once a run's messages are all in.
+  const receipt = useReceipt(connection, ready && runPhase === "idle" && chrome?.thread != null, String(app?.timeline.length ?? 0));
   // A folder was added or removed: its files join or leave the list.
   const folderList = app?.folders.join("\n") ?? "";
   useEffect(() => {
@@ -350,7 +352,7 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
     if (putAway(".dock-docked")) setDockAsked((n) => n + 1);
     else setDockToggle((n) => n + 1);
   }, []);
-  const [dockStatus, setDockStatus] = useState({ open: false, count: 0, fresh: 0, asks: false });
+  const [dockStatus, setDockStatus] = useState({ open: false, count: 0, fresh: 0 });
   const [attached, setAttached] = useState(true);
   const viewing = reader.visible && reader.current !== null && reader.current.proposal === undefined ? reader.viewing : null;
   // While Pi works, what you send waits in the conversation's queue instead.
@@ -520,10 +522,10 @@ function Workbench({ store, connection, chrome }: { store: Store<UiState, UiActi
             place={readingThread ? chrome?.readingPlaces.get(readingThread) : undefined}
             onPlace={onReadingPlace}
           />
-          <Composer canSend={canPrompt(ui)} canQueue={canQueue(ui)} queue={app?.queue ?? NO_QUEUE} queuePaused={app?.queuePaused ?? false} onUnqueue={connection.unqueuePrompt} onResumeQueue={connection.resumeQueue} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} settings={<ComposerSettings ui={ui} connection={connection} busy={busy} chrome={chrome} />} review={chrome?.thread?.review ? <ReviewBar key={chrome.thread.id} thread={chrome.thread} connection={connection} /> : undefined} />
+          <Composer canSend={canPrompt(ui)} canQueue={canQueue(ui)} queue={app?.queue ?? NO_QUEUE} queuePaused={app?.queuePaused ?? false} onUnqueue={connection.unqueuePrompt} onSendNow={connection.sendQueuedNow} onResumeQueue={connection.resumeQueue} busy={busy} stopping={stopping} onSend={send} onStop={stop} viewing={viewing} attached={attached} imageInput={ui.app?.session?.model?.imageInput} onToggleAttached={() => setAttached((on) => !on)} settings={<ComposerSettings ui={ui} connection={connection} busy={busy} chrome={chrome} />} review={chrome?.thread && (chrome.thread.review || receipt?.receipt) ? <ReceiptLine key={chrome.thread.id} thread={chrome.thread} connection={connection} answer={receipt} /> : undefined} />
         </div>
         {readerShown && reader.current && <Reader state={reader} dispatch={readerDispatch} ask={connection.query} proposalOf={proposalOf} cwd={cwd} changeSignal={fileChanges} />}
-        {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} turn={app.timeline.filter((item) => item.kind === "user").length} onStatus={setDockStatus} startOpen={chrome.dockOpen} onOpenChange={chrome.onDockOpen} openedByThread={chrome.dockOpened} />}
+        {chrome?.thread && app !== null && <ArtifactDock thread={chrome.thread} connection={connection} signal={`${refreshKey}:${toolsDone}`} toggleSignal={dockToggle} onStatus={setDockStatus} startOpen={chrome.dockOpen} onOpenChange={chrome.onDockOpen} openedByThread={chrome.dockOpened} />}
         {contextShown && chrome?.thread && app !== null && <ContextDock key={chrome.thread.id} hub={chrome.hub} thread={chrome.thread} connection={connection} app={app} refreshKey={refreshKey} onOpenArtifact={chrome.onOpenArtifact} onClose={chrome.onToggleContext} />}
       </div>
       {quickOpen && <QuickOpen files={files} onPick={(path) => openFile({ path })} onClose={() => setQuickOpen(false)} />}

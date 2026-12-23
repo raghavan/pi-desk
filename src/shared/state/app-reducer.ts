@@ -15,6 +15,7 @@
  *    but Pi may still retry, compact, or process queued messages.
  */
 import { CONTEXT_MESSAGE_TYPE } from "../folders.ts";
+import { PIPEFAIL_DETAIL } from "../checks.ts";
 import { MODEL_FALLBACK_MESSAGE } from "../model-fallback.ts";
 import { parseImageRef } from "../images.ts";
 import type { ImageRef } from "../images.ts";
@@ -471,7 +472,7 @@ function mapOfTools(runs: readonly ToolRun[]): Record<string, ToolRun> {
   return Object.fromEntries(runs.map((run) => [run.toolCallId, run]));
 }
 
-type ResultFields = Pick<ToolRun, "output" | "clippedChars" | "images" | "truncation" | "patch" | "exitCode">;
+type ResultFields = Pick<ToolRun, "output" | "clippedChars" | "images" | "truncation" | "patch" | "exitCode" | "pipefail">;
 
 /**
  * Read a tool result (final or partial). Its shape belongs to the tool, not to
@@ -502,6 +503,7 @@ function resultFields(result: unknown): ResultFields {
     ...(truncation ? { truncation } : {}),
     ...(typeof patch === "string" && patch !== "" ? { patch } : {}),
     ...(typeof exitCode === "number" ? { exitCode } : {}),
+    ...(details[PIPEFAIL_DETAIL] === true ? { pipefail: true as const } : {}),
   };
 }
 

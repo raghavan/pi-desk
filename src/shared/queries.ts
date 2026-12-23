@@ -14,6 +14,7 @@
  */
 
 import type { ArchivedConversation, ArchivedThread, ArtifactInfo, ExplainerAnswer, MemoryPlaces, OverviewAnswer } from "./hub.ts";
+import type { Receipt } from "./receipt.ts";
 
 export interface CodePosition {
   line: number;
@@ -36,6 +37,8 @@ export type Query =
   | { type: "models" }
   /** The thread shown: its context, memory files, folders and artifacts. */
   | { type: "overview" }
+  /** How far the work of the thread shown got: changed, checked, merged, running. Null when it changed no files. */
+  | { type: "receipt" }
   /** Artifacts in the knowledge base: the thread's own, or all of them. */
   | { type: "artifacts"; scope: "thread" | "all" }
   /** The text of an artifact (markdown, JSON, …). `path` is absolute, inside the knowledge base. */
@@ -123,6 +126,7 @@ export interface Answers {
   /** Type and documentation as plain text, or null when there is nothing to say. */
   hover: string | null;
   overview: OverviewAnswer;
+  receipt: { receipt: Receipt | null; finishedAt?: string };
   artifacts: ArtifactInfo[];
   artifact: { path: string; text: string };
   explainer: ExplainerAnswer;
@@ -141,7 +145,7 @@ const MAX_SEARCH_CHARS = 200;
 export function parseQuery(value: unknown): Query | null {
   if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
-  if (v["type"] === "files" || v["type"] === "sessions" || v["type"] === "models" || v["type"] === "overview" || v["type"] === "memory_places") return { type: v["type"] };
+  if (v["type"] === "files" || v["type"] === "sessions" || v["type"] === "models" || v["type"] === "overview" || v["type"] === "receipt" || v["type"] === "memory_places") return { type: v["type"] };
   if (v["type"] === "archived_threads") return typeof v["text"] === "string" && v["text"].length <= MAX_SEARCH_CHARS ? { type: "archived_threads", text: v["text"] } : null;
   if (v["type"] === "archived_conversation") return typeof v["threadId"] === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(v["threadId"]) ? { type: "archived_conversation", threadId: v["threadId"] } : null;
   if (v["type"] === "artifacts") return v["scope"] === "thread" || v["scope"] === "all" ? { type: "artifacts", scope: v["scope"] } : null;

@@ -295,7 +295,7 @@ describe("the knowledge base: from reading the same code", () => {
     expect(r.hub.state().workspaces.find((w) => w.id === other)).toMatchObject({ id: "project", kbProject: "project" });
   });
 
-  it("keeps a title Pi wrote out of the knowledge base's folder names: a thread started by Pi's tool, and a detour split off", async () => {
+  it("keeps a title Pi wrote out of the knowledge base's folder names: a thread started by Pi's tool", async () => {
     const r = rig();
     const project = dir("app");
     const source = await r.hub.init({ projectDir: project, noFolder: false, fresh: false });
@@ -307,19 +307,6 @@ describe("the knowledge base: from reading the same code", () => {
     // A title you typed still names the folder.
     const yours = await r.hub.createThread({ workspaceId: "app", title: "Pricing page", folders: [{ path: project, access: "write" }] });
     expect(r.store.read().threads.find((t) => t.id === yours)).toMatchObject({ topic: "pricing-page" });
-
-    // Pi suggested other words for what the thread is about; splitting them off names the new thread after them.
-    r.store.mutate((data) => {
-      const thread = data.threads.find((t) => t.id === yours)!;
-      thread.intent = { text: "Pricing page", by: "you", setTurn: 0, checkedTurn: 0, suggestion: { text: "Dispute with the landlord", turn: 0 } };
-    });
-    (r.hub as unknown as { refresh(): void }).refresh(); // the hub reads the list again: it now knows the suggestion
-    const child = await r.hub.intentAction(yours, { action: "split" });
-    expect(child).toBeDefined();
-    r.hub.prepareForPrompt(child!);
-    const split = r.store.read().threads.find((t) => t.id === child);
-    expect(split).toMatchObject({ title: "Dispute with the landlord", titleAuto: true });
-    expect(split?.topic).toMatch(/^thread-\d{4}-\d\d-\d\d-/);
     await r.hub.stop();
   });
 

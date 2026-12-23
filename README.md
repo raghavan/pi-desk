@@ -112,7 +112,7 @@ Prefer to run the commands yourself? See [manual setup](#run).
 Everything below is reference. Read what you need, when you need it.
 
 **Working**  
-[How Pi Desk sits on Pi](#how-pi-desk-sits-on-pi) · [Projects and threads](#projects-and-threads) · [The header](#the-header) · [Keys](#keys) · [Queued messages](#queued-messages) · [Images](#images) · [Folders](#folders) · [The reader](#the-reader)
+[How Pi Desk sits on Pi](#how-pi-desk-sits-on-pi) · [Projects and threads](#projects-and-threads) · [The header](#the-header) · [Keys](#keys) · [The receipt line](#the-receipt-line) · [Queued messages](#queued-messages) · [Images](#images) · [Folders](#folders) · [The reader](#the-reader)
 
 **Trust**  
 [What leaves your machine](#what-leaves-your-machine) · [What the agent may do](#what-the-agent-may-do) · [What the app window may do](#what-the-app-window-may-do) · [Keeping personal data out of the repository](#keeping-personal-data-out-of-the-repository)
@@ -355,11 +355,26 @@ Sessions and the model cannot be changed while Pi is working. Sessions are store
 
 Pi's replies are drawn as Markdown: headings, lists, code blocks, tables. A file name in a reply opens in the reader.
 
+## The receipt line
+
+When Pi has finished in a thread that changed files, a line on top of the message box says how far the work got:
+changed, checked, merged, and the one thing left. Click it for what it was read from: the files, the command that
+checked them, the branch. It comes from what Pi's tools did and from git, never from what Pi says about it.
+
+- **Checked** is the last test, build or lint after the last edit. A command that hides the check's result
+  (`npm test; echo done`) is shown as not recorded. Pi Desk runs checks with the shell's `pipefail`, so
+  `npm test | tail` counts as failed when the tests fail.
+- **Merged** means the files are committed and in the branch checked out in the repository's main folder. Work in a
+  worktree is found by the files Pi edited there.
+- **Running** is there only for work on Pi Desk itself: whether this Pi Desk was started after the merge.
+- Files changed by a command, and not by Pi's edit and write tools, are not counted.
+
 ## Queued messages
 
 You can keep writing while Pi works. A message sent then waits above the message box, and up to three can wait in
 a conversation. Each is sent in turn when Pi finishes a run on its own, also while you look at another thread. Take
-one out with its ×. After Stop, or a run that ends in an error, the queue is paused: choose **Send next**, or send
+one out with its ×, or press **Send now** to give it to Pi in the middle of its run: Pi reads it when the step it is
+on ends, and goes on working. After Stop, or a run that ends in an error, the queue is paused: choose **Send next**, or send
 something else, and it goes on when that run ends well. The queue is kept while Pi Desk runs, not on disk.
 
 ## Images

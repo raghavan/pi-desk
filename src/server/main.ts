@@ -7,6 +7,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { INSTALL_ROOT } from "../pi-extension/sandbox.ts";
 import { permissionsFileIn, readPermissionSettings } from "../pi-extension/permission-settings.ts";
 import { AgentHost } from "./agent-host.ts";
 import { BlobStore } from "./blob-store.ts";
@@ -14,6 +15,7 @@ import { FolderStore, stateDir } from "./folder-store.ts";
 import { resolveKbRoot } from "./knowledge.ts";
 import { hasParent, onParentGone, onParentMessage, tellParent } from "./parent-link.ts";
 import { buildDemoLaunch, buildPiLaunch, findDefaultModel, findSecretsFile } from "./pi-launch.ts";
+import { commitOf } from "./receipt.ts";
 import { ReaderService } from "./reader/reader-service.ts";
 import { openInBrowser, projectFolderProblem } from "./startup.ts";
 import { ThreadHub } from "./thread-hub.ts";
@@ -129,8 +131,6 @@ if (single) {
       sealedFolders: spec.sealedFolders,
       onFolders: spec.onFolders,
       memory: spec.memory,
-      intentNote: spec.intentNote,
-      onIntent: spec.onIntent,
       permissionsFile,
       // A thread resumes its own session and nothing else: never "the folder's last one", which may be another thread's.
       launch: (resumeSessionFile) => {
@@ -147,6 +147,8 @@ if (single) {
     // Where the app starts conversations that have no folder; the same place whichever folder this server was started in.
     conversationsDir: values["without-folder"] ? projectDir : join(stateDir(), "conversations"),
     foldersDir,
+    // Read now: what is merged later is not what this server runs.
+    own: commitOf(INSTALL_ROOT).then((commit) => (commit === undefined ? undefined : { folder: INSTALL_ROOT, commit })),
     folderDialog: hasParent(),
     makeHost,
     makeReader: (dir: string, sealed: () => readonly string[]) => {

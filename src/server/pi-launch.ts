@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KB_ROOT_ENV } from "../pi-extension/kb-tools.ts";
-import { ALLOWED_TOOLS, DESK_TOOLS, KB_TOOLS, WEB_TOOLS } from "../pi-extension/policy.ts";
+import { ALLOWED_TOOLS, KB_TOOLS, WEB_TOOLS } from "../pi-extension/policy.ts";
 import { WEB_SEARCH_KEYS_ENV } from "../pi-extension/web-search.ts";
 import { THREAD_TOOLS, THREAD_TOOLS_ENV } from "../shared/thread-tool-wire.ts";
 
@@ -101,7 +101,7 @@ const PERMISSION_GATE = fileURLToPath(new URL("../pi-extension/permission-gate.t
  * extension or MCP server cannot be put there, so it is asked about every time.
  */
 function safetyArgs(kb: boolean, threads: boolean, web: boolean): string[] {
-  const tools = [...ALLOWED_TOOLS, ...DESK_TOOLS, ...(kb ? KB_TOOLS : []), ...(threads ? THREAD_TOOLS : []), ...(web ? WEB_TOOLS : [])];
+  const tools = [...ALLOWED_TOOLS, ...(kb ? KB_TOOLS : []), ...(threads ? THREAD_TOOLS : []), ...(web ? WEB_TOOLS : [])];
   return ["--tools", tools.map((tool) => `+${tool}`).join(","), "--no-approve", "--no-themes", "--extension", PERMISSION_GATE];
 }
 

@@ -371,6 +371,11 @@ async function answerQuery(reqId: string, query: Query, context: ClientContext):
         data = await hub.overview(threadId);
         break;
       }
+      case "receipt": {
+        const { hub, threadId } = hubAndThread(context);
+        data = await hub.receipt(threadId);
+        break;
+      }
       case "artifacts": {
         if (!options.hub) throw new Error(NO_HUB);
         data = query.scope === "all" ? options.hub.artifacts() : options.hub.artifacts(hubAndThread(context).threadId);
@@ -461,6 +466,9 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
       case "unqueue_prompt":
         context.agent().unqueue(msg.id);
         break;
+      case "send_queued_now":
+        await context.agent().sendQueuedNow(msg.id);
+        break;
       case "resume_queue":
         context.agent().resumeQueue();
         break;
@@ -545,11 +553,6 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
       case "branch_thread":
         context.show(await needHub().branchThread(msg.threadId));
         break;
-      case "intent_action": {
-        const child = await needHub().intentAction(msg.threadId, msg.intent);
-        if (child !== undefined) context.show(child);
-        break;
-      }
       case "mark_reviewed":
         needHub().markReviewed(msg.threadId);
         break;

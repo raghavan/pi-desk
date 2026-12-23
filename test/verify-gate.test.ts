@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { MAX_NUDGES, VERIFY_MESSAGE, isCheckCommand, isCodeFile, registerVerifyGate } from "../src/pi-extension/verify-gate.ts";
+import { isCheckCommand, isCodeFile } from "../src/shared/checks.ts";
+import { MAX_NUDGES, VERIFY_MESSAGE, registerVerifyGate } from "../src/pi-extension/verify-gate.ts";
 
 function setup() {
   const handlers: Record<string, (event: any, ctx: any) => any> = {};

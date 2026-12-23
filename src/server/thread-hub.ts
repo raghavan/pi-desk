@@ -21,14 +21,14 @@
  * idle-eviction policy, in front of a small repository.
  */
 import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
+import type { Answers } from "../shared/queries.ts";
 import { parseThreadToolRequest } from "../shared/thread-tool-wire.ts";
 import type { ThreadToolRequest } from "../shared/thread-tool-wire.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { MAX_FOLDERS, checkFolder } from "../pi-extension/folder-list.ts";
 import { folderName } from "../shared/folders.ts";
-import { answerMessage, applyIntentAction, applyIntentCall, areaOf, formatIntentNote, intentForPage, noteChangedFolder, splitIntent } from "../shared/intent.ts";
-import type { IntentAction, IntentCall, ThreadIntent } from "../shared/intent.ts";
 import type { MemoryPaths } from "../shared/folders.ts";
 import { DEFAULT_THREAD_TITLE, MAX_CHANGED_LISTED, MAX_THREAD_FOLDERS, MAX_TITLE_CHARS, MAX_WORKSPACES, NO_FOLDER_PROJECT, NO_FOLDER_WORKSPACE, defaultMemoryProject, isKbProject, isKbTopic, slugify, titleFromMessage } from "../shared/hub.ts";
 import type {
@@ -60,6 +60,7 @@ import { forkStoredSession, listStoredSessions } from "./session-list.ts";
 import type { StoredSession } from "./session-list.ts";
 import type { QueryAnswerer } from "./web-server.ts";
 import type { StoreData, StoredFolder, StoredThread, StoredWorkspace, WorkspaceStore } from "./workspace-store.ts";
+import { receiptOf } from "./receipt.ts";
 import { changedFiles, currentBranch } from "./worktrees.ts";
 
 /** What the hub needs to build one thread's `AgentHost`. `main.ts` turns this into the real thing; tests into a scripted one. */
@@ -82,10 +83,6 @@ export interface HostSpec {
   memory: () => MemoryPaths;
   /** The session file to resume, if the thread has one. */
   sessionFile: () => string | undefined;
-  /** What Pi is told about the thread's intent with the next prompt. */
-  intentNote: () => string;
-  /** Pi called `set_intent`. */
-  onIntent: (call: IntentCall) => void;
 }
 
 export interface ReaderLike extends QueryAnswerer {
@@ -115,6 +112,8 @@ export interface HubOptions {
   now?: () => Date;
   /** The folders a session had before threads existed (`folder-store.ts`), for sessions taken in as threads. */
   legacyFolders?: (sessionId: string) => string[];
+  /** Pi Desk's own folder and the commit it was at when the server started, where it runs from its repository. */
+  own?: Promise<{ folder: string; commit: string } | undefined>;
   /** Builds narration. Tests replace it. */
   narrate?: typeof buildNarration;
 }
@@ -353,7 +352,6 @@ export class ThreadHub {
       activity: this.live.get(thread.id)?.activity ?? "asleep",
       ...(thread.parentId !== undefined && this.data.threads.some((t) => t.id === thread.parentId) ? { parentId: thread.parentId } : {}),
       ...(waitsForReview(thread) ? { review: { finishedAt: thread.turnEndedAt ?? thread.queuedAt!, queuedAt: thread.queuedAt! } } : {}),
-      ...(thread.intent !== undefined ? { intent: intentForPage(thread.intent) } : {}),
     };
   }
 
@@ -637,15 +635,11 @@ export class ThreadHub {
       onFolders: (folders) => reader?.setFolders(folders),
       memory: () => this.memoryPaths(threadId),
       sessionFile: () => this.data.threads.find((t) => t.id === threadId)?.sessionFile,
-      // The prompt being sent is your next message: one more than the conversation holds now.
-      intentNote: () => formatIntentNote(this.data.threads.find((t) => t.id === threadId)?.intent, this.turnOf(threadId) + 1),
-      onIntent: (call) => this.onIntentCall(threadId, call),
     });
     const entry: Live = { host, reader, started: Promise.resolve(), unsubscribe: () => undefined, activity: "starting", viewers: 0, leftAt: Date.now(), sealedKey: "[]", lastViewed: ++this.clock };
     this.live.set(threadId, entry);
     const { unsubscribe } = host.subscribe((msg) => {
       if (msg.kind !== "action" || this.live.get(threadId) !== entry) return;
-      if (msg.action.type === "pi_event") this.watchForDrift(threadId, msg.action.event);
       this.onHostAction(threadId, entry, msg.action.type);
     });
     entry.unsubscribe = unsubscribe;
@@ -1295,75 +1289,6 @@ export class ThreadHub {
     this.update(id, (t) => void delete t.archived);
   }
 
-  // ---- the intent -------------------------------------------------------------------------
-
-  /** Your messages in the thread so far: the "turn" the intent's rules count in. */
-  private turnOf(threadId: string): number {
-    const host = this.live.get(threadId)?.host;
-    if (host === undefined) {
-      const intent = this.data.threads.find((t) => t.id === threadId)?.intent;
-      return intent === undefined ? 0 : Math.max(intent.setTurn, intent.checkedTurn);
-    }
-    return host.getState().timeline.filter((item) => item.kind === "user").length;
-  }
-
-  /** Pi called `set_intent`: apply it under the ownership rules (`applyIntentCall`). */
-  private onIntentCall(threadId: string, call: IntentCall): void {
-    if (!this.data.threads.some((t) => t.id === threadId)) return;
-    const turn = this.turnOf(threadId);
-    this.update(threadId, (thread) => void (thread.intent = applyIntentCall(thread.intent, call, turn)));
-  }
-
-  /** Pi changed a file: note the folder, so a change somewhere new asks Pi to check the intent (`noteChangedFolder`). */
-  private watchForDrift(threadId: string, event: { type: string; toolName?: unknown; args?: unknown }): void {
-    if (event.type !== "tool_execution_start" || (event.toolName !== "write" && event.toolName !== "edit")) return;
-    const path = typeof event.args === "object" && event.args !== null ? (event.args as { path?: unknown }).path : undefined;
-    const thread = this.data.threads.find((t) => t.id === threadId);
-    if (typeof path !== "string" || thread?.intent === undefined) return;
-    const cwd = thread.cwd === "" ? this.options.conversationsDir : thread.cwd;
-    const next = noteChangedFolder(thread.intent, areaOf(isAbsolute(path) ? path : join(cwd, path), cwd));
-    if (next !== thread.intent) this.update(threadId, (t) => void (t.intent = next));
-  }
-
-  /**
-   * Something you did in the intent panel. An answer goes to Pi as a message; a split branches the thread into
-   * one about the detour and returns its id, so the page can show it.
-   */
-  async intentAction(threadId: string, action: IntentAction): Promise<string | undefined> {
-    const thread = this.thread(threadId);
-    const turn = this.turnOf(threadId);
-    let next: ThreadIntent;
-    try {
-      next = applyIntentAction(thread.intent, action, turn);
-    } catch (err) {
-      throw new HostError(err instanceof Error ? err.message : String(err));
-    }
-    if (action.action === "answer") {
-      const question = thread.intent?.question;
-      if (question === undefined) throw new HostError("That question was already answered.");
-      const host = this.ensureLive(threadId).host;
-      await host.send(answerMessage(question.text, action.answer));
-      this.update(threadId, (t) => void (t.intent = next));
-      return undefined;
-    }
-    if (action.action === "split") {
-      const detour = splitIntent(thread.intent);
-      if (detour === null) throw new HostError("There is nothing to split off.");
-      const child = await this.branchThread(threadId);
-      this.update(child, (t) => {
-        t.title = detour.text.slice(0, MAX_TITLE_CHARS);
-        // Words Pi wrote are part of the conversation: they are the title, and never a folder's name in the knowledge base.
-        if (detour.by === "pi") t.titleAuto = true;
-        else delete t.titleAuto;
-        t.intent = { text: detour.text, ...(detour.doneWhen !== undefined ? { doneWhen: detour.doneWhen } : {}), by: detour.by, setTurn: turn, checkedTurn: turn, areas: [] };
-      });
-      this.update(threadId, (t) => void (t.intent = next));
-      return child;
-    }
-    this.update(threadId, (t) => void (t.intent = next));
-    return undefined;
-  }
-
   /**
    * Start a new thread from a thread as it stands: a copy of its conversation
    * in a session file of its own, with the same folders. What is said in one
@@ -1615,6 +1540,15 @@ export class ThreadHub {
       workDir: work ?? workDir(this.options.kbRoot, this.kbProjectOf(thread), "…"),
       workDirExists: work !== null && isDir(work),
     };
+  }
+
+  /** How far the thread's work got (`shared/receipt.ts`), and when Pi last finished in it. */
+  async receipt(threadId: string): Promise<Answers["receipt"]> {
+    const thread = this.thread(threadId);
+    const state = this.live.get(threadId)?.host.getState();
+    const cwd = thread.cwd === "" ? this.options.conversationsDir : thread.cwd;
+    const receipt = state ? await receiptOf(state, { cwd, home: homedir(), leaveOut: [this.options.kbRoot], own: await this.options.own }) : null;
+    return { receipt, ...(thread.turnEndedAt !== undefined ? { finishedAt: thread.turnEndedAt } : {}) };
   }
 
   private now(): Date {

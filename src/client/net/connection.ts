@@ -25,6 +25,7 @@ export interface Connection {
   /** Keep a message until Pi has finished what it is doing. */
   queuePrompt(text: string, images?: readonly string[]): void;
   unqueuePrompt(id: string): void;
+  sendQueuedNow(id: string): void;
   resumeQueue(): void;
   restartAgent(): void;
   answerPermission(requestId: string, choice: PermissionChoice): void;
@@ -137,6 +138,7 @@ export function connect(store: Store<UiState, UiAction>, url = defaultUrl()): Co
     abort: () => void send({ kind: "abort" }),
     queuePrompt: (text, images = []) => void send(images.length > 0 ? { kind: "queue_prompt", text, images: [...images] } : { kind: "queue_prompt", text }),
     unqueuePrompt: (id) => void send({ kind: "unqueue_prompt", id }),
+    sendQueuedNow: (id) => void send({ kind: "send_queued_now", id }),
     resumeQueue: () => void send({ kind: "resume_queue" }),
     restartAgent: () => void send({ kind: "restart_agent" }),
     answerPermission: (requestId, choice) => void send({ kind: "permission", requestId, choice }),

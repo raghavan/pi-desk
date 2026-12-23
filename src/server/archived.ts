@@ -8,7 +8,7 @@
  * earlier branch that was left is not part of it). Only your messages and
  * Pi's text are kept; Pi's tools are counted, and their output left out.
  * What Pi Desk put in front of your messages (the notes on folders, memory
- * and intent) is taken off, as the conversation view does.
+ * and, in older sessions, the intent) is taken off, as the conversation view does.
  */
 import { readFileSync, statSync } from "node:fs";
 import { parsePromptNotes } from "../shared/folders.ts";

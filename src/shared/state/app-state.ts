@@ -120,6 +120,8 @@ export interface ToolRun {
   /** Unified patch of the change, when the tool reports one (the `edit` tool does). */
   patch?: string;
   exitCode?: number;
+  /** A command that ran with the shell's `pipefail`: its status covers every part of a pipe (`bash-tool.ts`). */
+  pipefail?: true;
   durationMs?: number;
   /** On whose authority the call ran or was refused, when the permission gate had to decide. */
   permission?: GateDecision;
@@ -220,6 +222,8 @@ export interface QueuedMessage {
   id: string;
   text: string;
   images?: ImageRef[];
+  /** "Send now" was chosen: Pi has it, and takes it in when the step it is on ends. */
+  sent?: true;
 }
 
 // ---- root -----------------------------------------------------------------
