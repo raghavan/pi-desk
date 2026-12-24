@@ -1,13 +1,14 @@
 /**
  * Where Pi lives and how we start it. All launch policy is in this one file.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KB_ROOT_ENV } from "../pi-extension/kb-tools.ts";
 import { ALLOWED_TOOLS, DESK_TOOLS, KB_TOOLS, WEB_TOOLS } from "../pi-extension/policy.ts";
 import { WEB_SEARCH_KEYS_ENV } from "../pi-extension/web-search.ts";
+import { isModelRef } from "../shared/protocol.ts";
 import { THREAD_TOOLS, THREAD_TOOLS_ENV } from "../shared/thread-tool-wire.ts";
 
 export interface PiLaunch {
@@ -60,16 +61,53 @@ export function findSecretsFile(settingsDir: string): string | undefined {
  * sealed against Pi, so a thread cannot change it). Neither set: Pi's own default.
  */
 export function findDefaultModel(settingsDir: string): string | undefined {
-  const fromEnv = process.env["PI_DESK_DEFAULT_MODEL"];
-  if (fromEnv) return fromEnv;
+  return defaultModelSetting(settingsDir).model ?? undefined;
+}
+
+const DEFAULT_MODEL_ENV = "PI_DESK_DEFAULT_MODEL";
+
+/** What the settings page shows: the default model, and whether `PI_DESK_DEFAULT_MODEL` sets it (then the page cannot). */
+export function defaultModelSetting(settingsDir: string): { model: string | null; fromEnv: boolean } {
+  const fromEnv = process.env[DEFAULT_MODEL_ENV];
+  if (fromEnv) return { model: fromEnv, fromEnv: true };
+  const model = readSettings(settingsDir)["defaultModel"];
+  return { model: typeof model === "string" && model !== "" ? model : null, fromEnv: false };
+}
+
+/**
+ * Set the model new conversations start on (`null`: Pi's own default), keeping
+ * every other entry of `settings.json`. Threads already running keep theirs.
+ */
+export function writeDefaultModel(settingsDir: string, model: string | null): void {
+  if (model !== null && !isModelRef(model)) throw new Error("A model is named as provider/id.");
+  const file = join(settingsDir, "settings.json");
+  let settings: Record<string, unknown> = {};
+  if (existsSync(file)) {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not an object");
+      settings = parsed as Record<string, unknown>;
+    } catch {
+      // Never overwrite a file we cannot read: what else it holds would be lost.
+      throw new Error(`${file} is not valid JSON. Fix it by hand first.`);
+    }
+  }
+  if (model === null) delete settings["defaultModel"];
+  else settings["defaultModel"] = model;
+  mkdirSync(settingsDir, { recursive: true });
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+  renameSync(temporary, file);
+}
+
+function readSettings(settingsDir: string): Record<string, unknown> {
   try {
     const settings: unknown = JSON.parse(readFileSync(join(settingsDir, "settings.json"), "utf8"));
-    const model = typeof settings === "object" && settings !== null ? (settings as Record<string, unknown>)["defaultModel"] : undefined;
-    if (typeof model === "string" && model !== "") return model;
+    if (typeof settings === "object" && settings !== null && !Array.isArray(settings)) return settings as Record<string, unknown>;
   } catch {
     // no settings file, or not JSON: nothing was configured there
   }
-  return undefined;
+  return {};
 }
 
 const PERMISSION_GATE = fileURLToPath(new URL("../pi-extension/permission-gate.ts", import.meta.url));

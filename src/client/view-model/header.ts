@@ -149,3 +149,18 @@ export function searchModels(models: readonly ModelChoice[], query: string): Arr
     .sort(([a], [b]) => providerRank(a) - providerRank(b) || a.localeCompare(b))
     .map(([provider, list]) => ({ provider, models: list.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)) }));
 }
+
+/** `provider/id`: how Pi's `--model` and Pi Desk's default model name a model. */
+export const modelRef = (model: Pick<ModelChoice, "provider" | "id">): string => `${model.provider}/${model.id}`;
+
+/**
+ * The default model's row when the model menu's short list does not have it, so the default is always in
+ * sight (it may be one you found by search). Null when there is no default, Pi does not list it, or the
+ * short list already shows it.
+ */
+export function defaultOutsidePinned(models: readonly ModelChoice[], chosen: string | null): ModelChoice | null {
+  if (chosen === null) return null;
+  const model = models.find((m) => modelRef(m) === chosen);
+  if (model === undefined) return null;
+  return pinnedModels(models).some((group) => group.models.includes(model)) ? null : model;
+}

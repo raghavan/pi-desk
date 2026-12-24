@@ -8,7 +8,7 @@ import type { ModelChoice, ModelsAnswer, SessionSummary } from "../../shared/que
 import { parseViewing } from "../../shared/viewing.ts";
 import type { Connection } from "../net/connection.ts";
 import type { UiState } from "../state/ui-reducer.ts";
-import { pinnedModels, relativeTime, searchModels, sessionTitle, usageSummary } from "../view-model/header.ts";
+import { defaultOutsidePinned, modelRef, pinnedModels, relativeTime, searchModels, sessionTitle, usageSummary } from "../view-model/header.ts";
 import { folderLabel, tildePath } from "../view-model/hub.ts";
 import { plural } from "../view-model/tool-card.ts";
 
@@ -455,24 +455,109 @@ function ModelMenu({ connection, busy, thinkingLevel, onDone }: { connection: Co
   const [answer, setAnswer] = useState<ModelsAnswer | null>(null);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  // The model new threads start on: Pi Desk's setting, not this thread's. Null until read, or where the server keeps none.
+  const [standard, setStandard] = useState<DefaultModel | null>(null);
+  const readDefault = () => void connection.query({ type: "default_model" }).then(setStandard, () => setStandard(null));
   useEffect(() => {
     connection.query({ type: "models" }).then(setAnswer, (err: Error) => setError(err.message));
+    readDefault();
   }, [connection]);
+  return (
+    <ModelMenuView
+      answer={answer}
+      error={error}
+      standard={standard}
+      busy={busy}
+      thinkingLevel={thinkingLevel}
+      query={query}
+      onQuery={setQuery}
+      onChoose={(model) => {
+        connection.setModel(model.provider, model.id);
+        onDone();
+      }}
+      // Setting the default changes no running thread, so it is allowed while Pi works. The menu stays open to show it.
+      onDefault={(model) => {
+        setError("");
+        connection.call({ kind: "set_default_model", model }).then(readDefault, (err: Error) => setError(err.message));
+      }}
+      onThinking={(level) => {
+        connection.setThinking(level);
+        onDone();
+      }}
+    />
+  );
+}
+
+/** The model new threads start on (`provider/id`, null: Pi's own default), and whether `PI_DESK_DEFAULT_MODEL` sets it. */
+export interface DefaultModel {
+  model: string | null;
+  fromEnv: boolean;
+}
+
+export interface ModelMenuViewProps {
+  answer: ModelsAnswer | null;
+  error: string;
+  /** Null: not known (yet), and the menu offers no "make default". */
+  standard: DefaultModel | null;
+  busy: boolean;
+  thinkingLevel: string;
+  query: string;
+  onQuery: (query: string) => void;
+  /** This thread's model. */
+  onChoose: (model: ModelChoice) => void;
+  /** Every new thread's model; null goes back to Pi's own default. */
+  onDefault: (model: string | null) => void;
+  onThinking: (level: string) => void;
+}
+
+/**
+ * The model menu: click a model and this thread uses it; its "make default"
+ * tag (on hover, in the short list and in search results alike) makes it the
+ * model every new thread starts on. The default's tag stays in sight, and
+ * clicking it goes back to Pi's own default.
+ */
+export function ModelMenuView({ answer, error, standard, busy, thinkingLevel, query, onQuery, onChoose, onDefault, onThinking }: ModelMenuViewProps) {
   const models = answer?.models ?? [];
   const found = searchModels(models, query);
+  const chosen = standard?.model ?? null;
+  const extra = defaultOutsidePinned(models, chosen);
   const choose = (model: ModelChoice | undefined) => {
     if (model === undefined || busy || model.current) return;
-    connection.setModel(model.provider, model.id);
-    onDone();
+    onChoose(model);
   };
-  const row = (model: ModelChoice) => (
-    <button key={`${model.provider}/${model.id}`} type="button" className={`panel-row${model.current ? " current" : ""}`} disabled={busy || model.current} onClick={() => choose(model)}>
-      <span className="panel-main">
-        {model.name}
-        {model.current ? <span className="panel-sub"> · current</span> : null}
-      </span>
-    </button>
-  );
+  const setDefault = onDefault;
+  const row = (model: ModelChoice) => {
+    const ref = modelRef(model);
+    const isDefault = ref === chosen;
+    return (
+      <div key={ref} className={`panel-pair${isDefault ? " is-default" : ""}`}>
+        <button type="button" className={`panel-row${model.current ? " current" : ""}`} disabled={busy || model.current} onClick={() => choose(model)}>
+          <span className="panel-main">
+            {model.name}
+            {model.current ? <span className="panel-sub"> · this thread</span> : null}
+          </span>
+        </button>
+        {standard !== null &&
+          (isDefault ? (
+            <button
+              type="button"
+              className="default-tag on"
+              disabled={standard.fromEnv}
+              title={standard.fromEnv ? "PI_DESK_DEFAULT_MODEL sets the default. Unset it to change it here." : "New threads start on this model. Click to go back to Pi's own default."}
+              onClick={() => setDefault(null)}
+            >
+              default
+            </button>
+          ) : (
+            !standard.fromEnv && (
+              <button type="button" className="default-tag" title={`Start every new thread on ${model.name}. This thread keeps its model.`} onClick={() => setDefault(ref)}>
+                make default
+              </button>
+            )
+          ))}
+      </div>
+    );
+  };
   return (
     <>
       {busy && <p className="panel-note">Pi is working. Stop it to change the model.</p>}
@@ -485,7 +570,7 @@ function ModelMenu({ connection, busy, thinkingLevel, onDone }: { connection: Co
           value={query}
           placeholder={`Search all ${models.length} models…`}
           aria-label="Search models"
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => onQuery(event.target.value)}
           onKeyDown={(event) => {
             if (event.key !== "Enter") return;
             event.preventDefault();
@@ -494,6 +579,12 @@ function ModelMenu({ connection, busy, thinkingLevel, onDone }: { connection: Co
         />
       )}
       <div className="panel-list">
+        {query.trim() === "" && extra !== null && (
+          <div role="group" aria-label="Default">
+            <p className="panel-heading">Default for new threads</p>
+            {row(extra)}
+          </div>
+        )}
         {query.trim() === "" ? (
           pinnedModels(models).map(({ label, models: family }) => (
             <div key={label} role="group" aria-label={label || "Auto"}>
@@ -513,6 +604,15 @@ function ModelMenu({ connection, busy, thinkingLevel, onDone }: { connection: Co
           </>
         )}
       </div>
+      {standard !== null && answer !== null && (
+        <p className="panel-note panel-foot">
+          {standard.fromEnv
+            ? `New threads start on ${chosen} (set by PI_DESK_DEFAULT_MODEL).`
+            : chosen !== null && !models.some((m) => modelRef(m) === chosen)
+              ? `New threads start on ${chosen}, which Pi does not list. Click a model: this thread. “make default”: every new thread.`
+              : "Click a model: this thread. “make default”: every new thread."}
+        </p>
+      )}
       {answer && answer.thinkingLevels.length > 1 && (
         <div className="panel-levels" role="group" aria-label="Thinking level">
           <span className="panel-sub">Thinking</span>
@@ -523,10 +623,7 @@ function ModelMenu({ connection, busy, thinkingLevel, onDone }: { connection: Co
               className={`level${level === thinkingLevel ? " current" : ""}`}
               aria-pressed={level === thinkingLevel}
               disabled={busy || level === thinkingLevel}
-              onClick={() => {
-                connection.setThinking(level);
-                onDone();
-              }}
+              onClick={() => onThinking(level)}
             >
               {level}
             </button>

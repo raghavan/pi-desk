@@ -66,6 +66,8 @@ export type ClientMsg =
   | { kind: "switch_session"; reqId: string; path: string }
   | { kind: "set_model"; reqId: string; provider: string; modelId: string }
   | { kind: "set_thinking"; reqId: string; level: string }
+  /** The model new threads start on, as `provider/id`; null: Pi's own default. Pi Desk's setting, not the thread's. */
+  | { kind: "set_default_model"; reqId: string; model: string | null }
   /** Ask the app to show its folder dialog and add what is chosen (the Mac app only; the page never names the path). */
   | { kind: "choose_folder"; reqId: string }
   /** Add a folder by path (the browser form only, where there is no dialog to ask). */
@@ -112,6 +114,11 @@ export type ClientMsg =
   | { kind: "resync" };
 
 export const MAX_PROMPT_CHARS = 1_000_000;
+
+/** A model as Pi's `--model` takes it: `provider/id`. Never starting with "-", so it cannot be read as an option. */
+export function isModelRef(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 200 && /^[A-Za-z0-9][\w.-]*\/[^\s/]\S*$/.test(value);
+}
 
 const shortString = (v: unknown, max: number): string | null => (typeof v === "string" && v !== "" && v.length <= max ? v : null);
 
@@ -272,6 +279,8 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     }
     case "set_read_only_internet":
       return typeof value["on"] === "boolean" ? { kind: "set_read_only_internet", reqId, on: value["on"] } : null;
+    case "set_default_model":
+      return value["model"] === null || isModelRef(value["model"]) ? { kind: "set_default_model", reqId, model: value["model"] } : null;
     case "set_read_anywhere":
       return typeof value["on"] === "boolean" ? { kind: "set_read_anywhere", reqId, on: value["on"] } : null;
     case "permission": {

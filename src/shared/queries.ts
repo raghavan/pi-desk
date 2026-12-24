@@ -35,6 +35,8 @@ export type Query =
   | { type: "sessions" }
   /** The models that can be chosen, and the thinking levels of the current one. */
   | { type: "models" }
+  /** The model new threads start on (Pi Desk's settings, not the thread's). */
+  | { type: "default_model" }
   /** The thread shown: its context, memory files, folders and artifacts. */
   | { type: "overview" }
   /** How far the work of the thread shown got: changed, checked, merged, running. Null when it changed no files. */
@@ -118,6 +120,8 @@ export interface Answers {
   files: string[];
   sessions: SessionSummary[];
   models: ModelsAnswer;
+  /** `model` null: Pi's own default. `fromEnv`: `PI_DESK_DEFAULT_MODEL` sets it, and the page cannot change it. */
+  default_model: { model: string | null; fromEnv: boolean };
   file: FileAnswer;
   preview_image: { ref: string };
   outline: OutlineItem[];
@@ -145,7 +149,7 @@ const MAX_SEARCH_CHARS = 200;
 export function parseQuery(value: unknown): Query | null {
   if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
-  if (v["type"] === "files" || v["type"] === "sessions" || v["type"] === "models" || v["type"] === "overview" || v["type"] === "receipt" || v["type"] === "memory_places") return { type: v["type"] };
+  if (v["type"] === "files" || v["type"] === "sessions" || v["type"] === "models" || v["type"] === "default_model" || v["type"] === "overview" || v["type"] === "receipt" || v["type"] === "memory_places") return { type: v["type"] };
   if (v["type"] === "archived_threads") return typeof v["text"] === "string" && v["text"].length <= MAX_SEARCH_CHARS ? { type: "archived_threads", text: v["text"] } : null;
   if (v["type"] === "archived_conversation") return typeof v["threadId"] === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(v["threadId"]) ? { type: "archived_conversation", threadId: v["threadId"] } : null;
   if (v["type"] === "artifacts") return v["scope"] === "thread" || v["scope"] === "all" ? { type: "artifacts", scope: v["scope"] } : null;

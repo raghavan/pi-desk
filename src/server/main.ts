@@ -253,6 +253,8 @@ const serve = (onPort: number) =>
     dev: values.dev,
     clientDir: join(repoRoot, "dist", "client"),
     prefsFile: join(stateDir(), "ui-prefs.json"),
+    // Where the default model is kept. The recording changes nothing on disk.
+    ...(values.demo ? {} : { settingsDir: dirname(permissionsFile) }),
     ...(chooseFolder ? { chooseFolder } : {}),
   });
 const portWasChosen = values.port !== undefined || process.env["PORT"] !== undefined;

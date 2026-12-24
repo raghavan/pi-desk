@@ -43,6 +43,7 @@ import type { BlobStore } from "./blob-store.ts";
 import { KB_MIME, KB_PAGE, kbFile } from "./knowledge.ts";
 import { MAX_PAGE_BYTES, PageStore, isPageId } from "./page-store.ts";
 import type { ThreadHub } from "./thread-hub.ts";
+import { defaultModelSetting, writeDefaultModel } from "./pi-launch.ts";
 import { applyUiPref, readUiPrefs, writeUiPrefs } from "./ui-prefs.ts";
 
 export const BIND_HOST = "127.0.0.1";
@@ -73,6 +74,8 @@ export interface WebServerOptions {
   chooseFolder?: (purpose?: string) => void;
   /** The file for the page's small view settings (`/prefs`, see `ui-prefs.ts`). Without it they are not kept. */
   prefsFile?: string;
+  /** Pi Desk's settings folder (beside `settings.json`), sealed against Pi. Without it the default model cannot be read or set here. */
+  settingsDir?: string;
 }
 
 /** The one thing the web server needs from the reader service. */
@@ -230,6 +233,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
 
 /** Thrown where a message needs a thread and the page is showing none. */
 const NO_THREAD = "No thread is open. Choose one in the sidebar.";
+const NO_SETTINGS = "This server keeps no settings.";
 const NO_HUB = "This server runs one conversation only: it has no workspaces or threads.";
 
 /**
@@ -364,6 +368,10 @@ async function answerQuery(reqId: string, query: Query, context: ClientContext):
         break;
       case "models":
         data = await context.agent().listModels();
+        break;
+      case "default_model":
+        if (!options.settingsDir) throw new Error(NO_SETTINGS);
+        data = defaultModelSetting(options.settingsDir);
         break;
       // Questions about workspaces, threads and the knowledge base go to the hub.
       case "overview": {
@@ -517,6 +525,11 @@ async function handleClientMsg(msg: Exclude<ClientMsg, { kind: "query" }>, conte
         break;
       case "set_read_only_internet":
         context.agent().setReadOnlyInternet(msg.on);
+        break;
+      case "set_default_model":
+        if (!context.options.settingsDir) throw new Error(NO_SETTINGS);
+        if (defaultModelSetting(context.options.settingsDir).fromEnv) throw new Error("PI_DESK_DEFAULT_MODEL sets the default model. Unset it to choose one here.");
+        writeDefaultModel(context.options.settingsDir, msg.model);
         break;
       case "set_read_anywhere":
         context.agent().setReadAnywhere(msg.on);

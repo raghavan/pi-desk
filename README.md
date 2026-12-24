@@ -336,6 +336,10 @@ The settings of a conversation are in a row under the message box:
 | Model name | Click to choose another model and how much it thinks. The foot of the panel says how full the context is and the tokens used this session |
 
 A model or thinking level chosen here applies to the session. It does not change your Pi defaults.
+In the same panel, hover a model (in the short list or in search results) and click **make default**: every new
+thread starts on it. The default keeps its **default** tag; click the tag to go back to Pi's own default. It is
+kept as `"defaultModel"` in `permissions/settings.json` in Pi Desk's settings folder, where Pi cannot change it;
+`PI_DESK_DEFAULT_MODEL=provider/id` overrides it. Threads already started keep their model.
 Sessions and the model cannot be changed while Pi is working. Sessions are stored where Pi keeps them.
 
 ## Keys
@@ -882,7 +886,7 @@ src/client/     browser
   state/              store + UI reducer (replica of the server state)
   view-model/         what a tool card says, how a diff is laid out, which text is a file link (pure)
   reader/             loads the Monaco editor, lazily
-  view/               React components (Markdown.tsx draws replies; Header.tsx has the session and model menus; the model menu pins Auto and the newest Opus, OpenAI and Kimi models and finds the rest by search)
+  view/               React components (Markdown.tsx draws replies; Header.tsx has the session and model menus, where the default model for new threads is set too; the model menu pins Auto and the newest Opus, OpenAI and Kimi models and finds the rest by search)
 scripts/        smoke test, app check, app bundle, release (make-release.ts, next-version.ts, ship.ts, git-guard.ts), thread worktrees (thread.ts, thread-check.ts) and icon builders, recording tools
   pii-check.ts        the PII check (files, staged changes, commits)
   pii/                its rules, and what it reads about this machine

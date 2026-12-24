@@ -1,6 +1,6 @@
 /**
- * The story card's video (`view/StoryCard.tsx`): at rest it is a picture under the words, while it plays it is the
- * video alone, and stopped in the middle it is a still you may be reading, so nothing lies over it.
+ * The story card's video (`view/StoryCard.tsx`), under the words: at rest it is a picture with a play button; once
+ * started (playing, or stopped in the middle) it has the player's own controls.
  */
 export type StoryPhase = "rest" | "playing" | "paused";
 

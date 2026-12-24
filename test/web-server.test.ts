@@ -18,7 +18,7 @@ afterEach(async () => {
   running = null;
 });
 
-async function boot(reader?: { answer(query: Query): Promise<unknown> }, prefsFile?: string) {
+async function boot(reader?: { answer(query: Query): Promise<unknown> }, prefsFile?: string, settingsDir?: string) {
   const clientDir = mkdtempSync(join(tmpdir(), "pi-desk-client-"));
   writeFileSync(join(clientDir, "index.html"), "<!doctype html><title>Pi Desk</title>");
   const spawner = fakeSpawner((child) => {
@@ -34,7 +34,7 @@ async function boot(reader?: { answer(query: Query): Promise<unknown> }, prefsFi
   });
   const agent = new AgentHost({ projectDir: "/project", spawn: spawner.spawn, launch: () => ({ command: "pi", args: [], env: {} }), shutdownGraceMs: 20 });
   await agent.start();
-  running = await startWebServer({ port: 0, agent, clientDir, dev: false, token: TOKEN, ...(reader ? { reader } : {}), ...(prefsFile ? { prefsFile } : {}) });
+  running = await startWebServer({ port: 0, agent, clientDir, dev: false, token: TOKEN, ...(reader ? { reader } : {}), ...(prefsFile ? { prefsFile } : {}), ...(settingsDir ? { settingsDir } : {}) });
   const origin = `http://127.0.0.1:${running.port}`;
   return { agent, spawner, origin, port: running.port, cookie: `pidesk_${running.port}=${running.session}` };
 }
@@ -273,5 +273,44 @@ describe("web server: WebSocket", () => {
     await until(() => received.some((m) => m.kind === "result"));
     expect(received.find((m) => m.kind === "result")).toEqual({ kind: "result", reqId: "c9", ok: false, error: "The agent is not running." });
     ws!.close();
+  });
+});
+
+describe("web server: the default model", () => {
+  it("is read and set from the page, in settings.json, without reaching Pi", async () => {
+    const settingsDir = mkdtempSync(join(tmpdir(), "pi-desk-settings-"));
+    writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({ secretsFile: "/x/secrets.env" }));
+    const { port, origin, cookie, spawner } = await boot(undefined, undefined, settingsDir);
+    const { ws } = await openSocket(port, { Origin: origin, Cookie: cookie });
+    const received: ServerMsg[] = [];
+    ws!.on("message", (data) => received.push(JSON.parse(data.toString()) as ServerMsg));
+    const piSaw = spawner.children[0]!.received.length;
+    ws!.send(JSON.stringify({ kind: "set_default_model", reqId: "c1", model: "anthropic/claude-opus-5-5" }));
+    await until(() => received.some((m) => m.kind === "result"));
+    expect(received.find((m) => m.kind === "result")).toEqual({ kind: "result", reqId: "c1", ok: true });
+    ws!.send(JSON.stringify({ kind: "query", reqId: "q1", query: { type: "default_model" } }));
+    await until(() => received.some((m) => m.kind === "answer"));
+    expect(received.find((m) => m.kind === "answer")).toEqual({ kind: "answer", reqId: "q1", ok: true, data: { model: "anthropic/claude-opus-5-5", fromEnv: false } });
+    expect(JSON.parse(readFileSync(join(settingsDir, "settings.json"), "utf8"))).toEqual({ secretsFile: "/x/secrets.env", defaultModel: "anthropic/claude-opus-5-5" });
+    expect(spawner.children[0]!.received.length).toBe(piSaw); // the running thread keeps its model
+    ws!.close();
+  });
+
+  it("cannot be changed from the page while PI_DESK_DEFAULT_MODEL sets it", async () => {
+    const settingsDir = mkdtempSync(join(tmpdir(), "pi-desk-settings-"));
+    process.env["PI_DESK_DEFAULT_MODEL"] = "openai/gpt-x";
+    try {
+      const { port, origin, cookie } = await boot(undefined, undefined, settingsDir);
+      const { ws } = await openSocket(port, { Origin: origin, Cookie: cookie });
+      const received: ServerMsg[] = [];
+      ws!.on("message", (data) => received.push(JSON.parse(data.toString()) as ServerMsg));
+      ws!.send(JSON.stringify({ kind: "set_default_model", reqId: "c1", model: null }));
+      await until(() => received.some((m) => m.kind === "result"));
+      expect(received.find((m) => m.kind === "result")).toMatchObject({ kind: "result", reqId: "c1", ok: false, error: expect.stringContaining("PI_DESK_DEFAULT_MODEL") });
+      expect(existsSync(join(settingsDir, "settings.json"))).toBe(false);
+      ws!.close();
+    } finally {
+      delete process.env["PI_DESK_DEFAULT_MODEL"];
+    }
   });
 });

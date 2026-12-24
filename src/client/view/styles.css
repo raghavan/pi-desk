@@ -1293,6 +1293,59 @@ button.icon:focus-visible,
   cursor: pointer;
 }
 
+/* A model row and its "make default" tag, side by side (a button cannot hold another). */
+.panel-pair {
+  display: flex;
+  align-items: center;
+}
+
+.panel-pair > .panel-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.panel-pair:hover {
+  background: var(--surface-2);
+}
+
+.default-tag {
+  flex: none;
+  margin-right: 0.6rem;
+  padding: 0 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: none;
+  color: var(--faint);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  visibility: hidden;
+}
+
+.panel-pair:hover .default-tag,
+.default-tag:focus-visible,
+.default-tag.on {
+  visibility: visible;
+}
+
+.default-tag:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.default-tag.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.default-tag:disabled {
+  cursor: default;
+}
+
+.panel-foot {
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+}
+
 .panel-row:hover:not(:disabled) {
   background: var(--surface-2);
 }
@@ -4382,18 +4435,6 @@ button.icon:focus-visible,
   position: absolute;
   inset: 0;
   pointer-events: none;
-}
-
-/* At rest the words come up over the lower third of the picture, on a fade into the card. */
-.story-rest .story-words {
-  margin-top: -6rem;
-  padding-top: 2.6rem;
-  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--story-bg) 88%, transparent) 2.6rem, var(--story-bg) 5rem);
-  pointer-events: none;
-}
-
-.story-rest .story-words > * {
-  pointer-events: auto;
 }
 
 .story-play {

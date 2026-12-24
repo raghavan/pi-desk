@@ -80,8 +80,8 @@ function Choices({ intent, act: { busy, act }, short = false }: { intent: Thread
 /**
  * The top of the artifacts panel: what this conversation is for (`shared/intent.ts`), over its latest video.
  *
- * At rest the sentence lies over the lower part of the video. While the video plays the words are gone; stopped in the
- * middle, the picture stays whole and the words are under it. A thread with no video has the same card with the words alone.
+ * The sentence is always at the top, above the video, whether the video is at rest, playing or stopped: the words never
+ * cover the picture and never move. A thread with no video has the same card with the words alone.
  *
  * It asks for you only when Pi changed its own intent (Keep new / Undo / Split), when Pi thinks the work moved away
  * from yours (a suggestion under your words), or when Pi could not tell what you want (a question with answers). A
@@ -147,15 +147,12 @@ export function StoryCard({ thread, connection, video }: { thread: ThreadInfo; c
   }
 
   const folded = suggestion !== undefined && !thread.intentAsks && !unfolded;
-  const asks = question !== undefined || changed !== undefined || (suggestion !== undefined && !folded);
   const who = intent.by === "you" ? "Yours" : "Set by Pi";
   // Without what the question adds, so its buttons are not drawn twice.
   const { question: _question, ...rest } = intent;
   return (
-    <section className={`story${video ? ` story-${phase}` : ""}`} aria-label="What this thread is for">
-      {video && <StoryPlayer key={video.src} video={video} phase={phase} onPhase={setPhase} />}
-      {(video === undefined || phase !== "playing" || asks) && (
-        <div className="story-words">
+    <section className="story" aria-label="What this thread is for">
+      <div className="story-words">
           {changed !== undefined ? (
             <span className="intent-chip warn">
               <span aria-hidden="true">⇄</span> Goal changed
@@ -198,8 +195,8 @@ export function StoryCard({ thread, connection, video }: { thread: ThreadInfo; c
               {video.title} · {video.detail}
             </p>
           )}
-        </div>
-      )}
+      </div>
+      {video && <StoryPlayer key={video.src} video={video} phase={phase} onPhase={setPhase} />}
     </section>
   );
 }

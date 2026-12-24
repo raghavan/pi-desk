@@ -53,16 +53,17 @@ describe("the story card", () => {
     expect(html.match(/Type my own/g)).toHaveLength(1);
   });
 
-  it("lies over the video at rest, with a picture from inside it and no player controls yet", () => {
+  it("sits above the video, which at rest is a picture from inside it with no player controls yet", () => {
     const html = card(thread({ intent: intent() }), video);
-    expect(html).toContain("story-rest");
+    expect(html.indexOf("Illustrate every new book")).toBeLessThan(html.indexOf("<video"));
+    expect(html).not.toContain("story-rest");
     expect(html).toContain('aria-label="Play How it works"');
     expect(html).toContain('src="/kb/a.mp4?v=1#t=8"');
     expect(html).not.toContain("controls");
     expect(html).toContain("How it works · saved 4 min ago");
   });
 
-  it("goes by what the video does: words away while it plays, the still kept clear when stopped in the middle", () => {
+  it("goes by what the video does: controls once started, a picture at rest and at the end", () => {
     expect(storyPhase({ paused: true, ended: false, currentTime: 0 })).toBe("rest");
     expect(storyPhase({ paused: false, ended: false, currentTime: 0 })).toBe("playing");
     expect(storyPhase({ paused: true, ended: false, currentTime: 30 })).toBe("paused");
